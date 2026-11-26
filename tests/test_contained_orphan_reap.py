@@ -838,7 +838,7 @@ async def test_a_cancelled_bring_up_keeps_the_heartbeat_until_its_teardown_ends(
     discard = asyncio.get_running_loop().create_task(_slow_discard())
 
     async def _cancelled_creation(*_a: Any, **_k: Any) -> dict[str, Any]:
-        session_manager._DISCARD_TASKS.add(discard)  # what _create_or_discard leaves behind
+        session_manager._track_discard("scan-cx", discard)  # what _create_or_discard leaves behind
         raise asyncio.CancelledError
 
     monkeypatch.setattr(session_manager, "create_or_reuse", _cancelled_creation)
@@ -861,7 +861,7 @@ async def test_a_cancelled_bring_up_keeps_the_heartbeat_until_its_teardown_ends(
         assert not beating(), "once the discard has ended the heartbeat stops"
     finally:
         release.set()
-        session_manager._DISCARD_TASKS.discard(discard)
+        session_manager._DISCARD_TASKS.pop("scan-cx", None)
 
 
 def test_each_attempt_gets_its_own_ca_volume_name(
@@ -1090,3 +1090,74 @@ async def test_a_status_sink_that_raises_after_setup_leaves_the_heartbeat_stoppe
         )
     assert cleaned == ["scan-sink"], "the sandbox must be torn down, not left cached"
     assert "heartbeat-scan-sink" not in {t.name for t in threading.enumerate()}
+
+
+def test_a_staging_helper_does_not_make_a_dead_boundary_look_alive(tmp_path: Any) -> None:
+    gw = _container(GW, _with_heartbeat(tmp_path, age=3600) | {"recon.role": "egress-gateway"})
+    # The helper carries no heartbeat, which alone reads as "owner unverifiable".
+    helper = _container(
+        "recon-gwstage-helper", {**OWNER, "recon.role": gateway_staging.HELPER_ROLE}
+    )
+    dc = MagicMock()
+    dc.networks.list.return_value = [_net()]
+    dc.volumes.list.return_value = []
+    dc.containers.list.side_effect = lambda **kw: (
+        [gw, helper] if "label" in (kw.get("filters") or {}) else []
+    )
+    backends._reap_orphaned_boundary(dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW)
+    gw.remove.assert_called_once_with(force=True)
+    helper.remove.assert_called_once_with(force=True)  # still reaped, just not counted as an owner
+
+
+def test_a_live_gateway_still_blocks_the_reap_next_to_a_staging_helper(tmp_path: Any) -> None:
+    gw = _container(GW, _with_heartbeat(tmp_path, age=5) | {"recon.role": "egress-gateway"})
+    helper = _container(
+        "recon-gwstage-helper", {**OWNER, "recon.role": gateway_staging.HELPER_ROLE}
+    )
+    dc = MagicMock()
+    dc.networks.list.return_value = [_net()]
+    dc.volumes.list.return_value = []
+    dc.containers.list.side_effect = lambda **kw: (
+        [gw, helper] if "label" in (kw.get("filters") or {}) else []
+    )
+    with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+        backends._reap_orphaned_boundary(
+            dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW
+        )
+    gw.remove.assert_not_called()
+    helper.remove.assert_not_called()
+
+
+async def test_another_scans_teardown_does_not_hold_this_scans_heartbeat_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    release = asyncio.Event()
+
+    async def _slow_discard() -> None:
+        await release.wait()
+
+    other = asyncio.get_running_loop().create_task(_slow_discard())
+    session_manager._track_discard("scan-other", other)
+
+    async def _cancelled_creation(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise asyncio.CancelledError  # this scan has no discard of its own
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _cancelled_creation)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await runner._run_scan(
+                scan_config={"targets": [], "scan_mode": "deep"},
+                scan_id="scan-mine",
+                image="img",
+                coordinator=runner.AgentCoordinator(),
+            )
+        await asyncio.sleep(0.05)
+        assert "heartbeat-scan-mine" not in {t.name for t in threading.enumerate()}, (
+            "an unrelated scan's pending discard kept this heartbeat running"
+        )
+        assert session_manager.pending_discards("scan-other") == {other}
+    finally:
+        release.set()
+        await other
+    assert "scan-other" not in session_manager._DISCARD_TASKS, "finished discards are forgotten"

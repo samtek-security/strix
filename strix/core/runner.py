@@ -369,13 +369,13 @@ class _SandboxHeartbeat:
 _HEARTBEAT_STOPS: set[asyncio.Task[None]] = set()
 
 
-def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat) -> None:
-    """Stop ``heartbeat`` once any sandbox teardown still running for it has finished.
+def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -> None:
+    """Stop ``heartbeat`` once any sandbox teardown still running for ``scan_id`` has finished.
 
     A cancelled bring-up leaves the shielded creation running and discards it afterwards. Until that
     delete ends the boundary is still in use, so it must keep looking live to the reaper.
     """
-    pending = set(session_manager._DISCARD_TASKS)
+    pending = session_manager.pending_discards(scan_id)
 
     async def _stop() -> None:
         if pending:
@@ -623,7 +623,7 @@ async def _run_scan(
         )
     except BaseException:
         if started_heartbeat:
-            _stop_heartbeat_after_discards(heartbeat)
+            _stop_heartbeat_after_discards(heartbeat, scan_id)
         raise
     heartbeat.alive = heartbeat_alive
     bundle["_heartbeat"] = heartbeat
