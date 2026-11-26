@@ -1204,6 +1204,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             "report_id": report_id,
             "severity": severity,
             "cvss_score": cvss_score,
+            # A downgraded report is a lead: the card must not show its severity as validated.
+            "proof_status": proof_status,
         }
 
 
