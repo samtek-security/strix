@@ -100,6 +100,11 @@ UPDATABLE_REPORT_FIELDS = frozenset(
         "proof_signal",
         "auth_role",
         "authz_bypass",
+        "proof_status",
+        "proof_status_reason",
+        "proof_source",
+        "capture_integrity_sha256",
+        "captured_at",
     }
 )
 
@@ -151,6 +156,10 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
         ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
         _PROOF_BOUND_FIELDS,
     ),
+    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at"),
+    # The hash and capture time belong to the cited capture, so a revision that replaces the
+    # ids and carries no new hash leaves none behind.
+    "http_exchange_ids": ("capture_integrity_sha256", "captured_at"),
 }
 
 
@@ -640,7 +649,7 @@ class ReportState:
             entry["agent_id"] = updated_by_agent_id
         if updated_by_agent_name:
             entry["agent_name"] = updated_by_agent_name
-        for key in ("severity", "cvss", "confidence"):
+        for key in ("severity", "cvss", "confidence", "proof_status"):
             if key in changed and report.get(key) is not None:
                 entry[f"previous_{key}"] = report[key]
 
