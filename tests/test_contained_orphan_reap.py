@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 import inspect
 import os
+import shutil
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -997,3 +999,68 @@ async def test_an_accepted_call_installs_its_liveness_callback(
         assert beat.alive is None
     finally:
         await beat.stop()
+
+
+async def test_a_cold_retry_leaves_the_old_attempts_heartbeat_readable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    run_dir = tmp_path / "recon_runs" / "scan-cold"
+    monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: run_dir)
+    monkeypatch.setattr(runner, "runtime_state_dir", lambda d: d / ".state")
+    passed: dict[str, str] = {}
+
+    async def _create_or_reuse(*_a: Any, **kw: Any) -> dict[str, Any]:
+        passed["path"] = kw["heartbeat_path"]
+        return {"client": object(), "session": object(), "caido_client": None}
+
+    async def _root(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _create_or_reuse)
+    monkeypatch.setattr(runner, "run_agent_loop", _root)
+    await runner.run_strix_scan(
+        scan_config={"targets": [], "scan_mode": "deep"},
+        scan_id="scan-cold",
+        image="img",
+        coordinator=runner.AgentCoordinator(),
+    )
+    heartbeat = Path(passed["path"])
+    assert run_dir not in heartbeat.parents, "the heartbeat must not live in the run directory"
+    assert heartbeat.exists()
+    shutil.rmtree(run_dir)  # what a cold retry does to the run directory
+    assert heartbeat.exists() and heartbeat.read_text().isdigit()
+    # The dead attempt's file ages out on its own and is what the reaper reads.
+    past = time.time() - backends._heartbeat_stale_sec() - 60
+    os.utime(heartbeat, (past, past))
+    gw = _container(
+        GW, {**OWNER, "recon.role": "egress-gateway", "recon.heartbeat_path": str(heartbeat)}
+    )
+    _reap_directly(_net(), gw)
+    gw.remove.assert_called_once_with(force=True)
+
+
+async def test_a_status_sink_that_raises_after_setup_leaves_the_heartbeat_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    cleaned: list[str] = []
+
+    async def _cleanup(scan_id: str, *_a: Any, **_k: Any) -> None:
+        cleaned.append(scan_id)
+
+    def _sink(phase: str) -> None:
+        if phase == "Waiting for the first model response":
+            raise RuntimeError("sink broke")
+
+    monkeypatch.setattr(session_manager, "cleanup", _cleanup)
+    with pytest.raises(RuntimeError):
+        await runner.run_strix_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-sink",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+            status_sink=_sink,
+        )
+    assert cleaned == ["scan-sink"], "the sandbox must be torn down, not left cached"
+    assert not [t for t in asyncio.all_tasks() if t.get_name().startswith("heartbeat-")]
