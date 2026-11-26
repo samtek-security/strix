@@ -260,6 +260,11 @@ def _created_before(attrs: dict[str, Any], key: str, now: float, window: int) ->
 
 def _owners_gone(containers: list[Any], net: Any, volumes: list[Any]) -> bool:
     now = time.time()
+    # A staging helper is a short-lived chore container of one bring-up. It carries no engine
+    # heartbeat, so it says nothing about whether the engine behind the boundary is alive.
+    containers = [
+        c for c in containers if (c.labels or {}).get("recon.role") != gateway_staging.HELPER_ROLE
+    ]
     if containers:
         return all(_owner_is_dead(c, now) for c in containers)
     # No owner container yet: a retry overlapping the first worker between creating the network and
