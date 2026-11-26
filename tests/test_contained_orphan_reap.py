@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 import inspect
 import os
+import shutil
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -915,3 +917,199 @@ def test_a_resource_already_removed_by_the_old_teardown_is_not_a_failure(
     )  # must not raise
     for res in (gw, vol, net):
         res.remove.assert_called_once()
+
+
+async def test_a_cold_retry_leaves_the_old_attempts_heartbeat_readable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    run_dir = tmp_path / "recon_runs" / "scan-cold"
+    monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: run_dir)
+    monkeypatch.setattr(runner, "runtime_state_dir", lambda d: d / ".state")
+    passed: dict[str, str] = {}
+
+    async def _create_or_reuse(*_a: Any, **kw: Any) -> dict[str, Any]:
+        passed["path"] = kw["heartbeat_path"]
+        return {"client": object(), "session": object(), "caido_client": None}
+
+    async def _root(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _create_or_reuse)
+    monkeypatch.setattr(runner, "run_agent_loop", _root)
+    await runner.run_strix_scan(
+        scan_config={"targets": [], "scan_mode": "deep"},
+        scan_id="scan-cold",
+        image="img",
+        coordinator=runner.AgentCoordinator(),
+    )
+    heartbeat = Path(passed["path"])
+    assert run_dir not in heartbeat.parents, "the heartbeat must not live in the run directory"
+    assert heartbeat.exists()
+    shutil.rmtree(run_dir)  # what a cold retry does to the run directory
+    assert heartbeat.exists() and heartbeat.read_text().isdigit()
+    # The dead attempt's file ages out on its own and is what the reaper reads.
+    past = time.time() - backends._heartbeat_stale_sec() - 60
+    os.utime(heartbeat, (past, past))
+    gw = _container(
+        GW, {**OWNER, "recon.role": "egress-gateway", "recon.heartbeat_path": str(heartbeat)}
+    )
+    _reap_directly(_net(), gw)
+    gw.remove.assert_called_once_with(force=True)
+
+
+def test_expired_heartbeats_are_swept_across_every_scan_and_recent_ones_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.delenv("RECON_SANDBOX_MAX_TTL_SEC", raising=False)
+    root = tmp_path / ".heartbeats"
+    finished, running = root / "scan-done", root / "scan-running"
+    finished.mkdir(parents=True)
+    running.mkdir()
+    old, recent = finished / ".heartbeat-old", running / ".heartbeat-recent"
+    for f in (old, recent):
+        f.write_text("0")
+    stale = time.time() - runner._heartbeat_keep_sec(root) - 60
+    os.utime(old, (stale, stale))
+    os.utime(finished, (stale, stale))  # its last file was added long ago
+    fresh = runner._attempt_heartbeat_path(root / "scan-new")
+    assert not old.exists() and not finished.exists(), "a finished scan's expired file and dir stay"
+    assert recent.exists() and fresh.parent == root / "scan-new"
+
+
+def test_a_directory_another_worker_just_created_survives_the_sweep(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.delenv("RECON_SANDBOX_MAX_TTL_SEC", raising=False)
+    root = tmp_path / ".heartbeats"
+    (root / "scan-other").mkdir(parents=True)  # created, first heartbeat not yet written
+    runner._attempt_heartbeat_path(root / "scan-mine")
+    assert (root / "scan-other").is_dir()
+
+
+def test_heartbeats_are_kept_past_a_lowered_sandbox_ttl(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", "60")  # lowered since the attempt started
+    directory = tmp_path / ".heartbeats" / "scan-lowered"
+    directory.mkdir(parents=True)
+    owner = directory / ".heartbeat-dead-owner"
+    owner.write_text("0")
+    five_days = time.time() - 5 * 24 * 3600
+    os.utime(owner, (five_days, five_days))
+    runner._attempt_heartbeat_path(directory)
+    assert owner.exists()
+
+
+def test_heartbeats_are_kept_past_a_sandbox_ttl_longer_than_a_day(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", str(6 * 24 * 3600))
+    directory = tmp_path / ".heartbeats" / "scan-long"
+    directory.mkdir(parents=True)
+    owner = directory / ".heartbeat-dead-owner"
+    owner.write_text("0")
+    ten_days = time.time() - 10 * 24 * 3600
+    os.utime(owner, (ten_days, ten_days))  # past a week, inside twice the 6-day TTL
+    runner._attempt_heartbeat_path(directory)
+    assert owner.exists(), "the reaper still needs this file until the TTL deadline passes"
+
+
+async def test_a_status_sink_that_raises_after_setup_leaves_the_heartbeat_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    cleaned: list[str] = []
+
+    async def _cleanup(scan_id: str, *_a: Any, **_k: Any) -> None:
+        cleaned.append(scan_id)
+
+    def _sink(phase: str) -> None:
+        if phase == "Waiting for the first model response":
+            raise RuntimeError("sink broke")
+
+    monkeypatch.setattr(session_manager, "cleanup", _cleanup)
+    with pytest.raises(RuntimeError):
+        await runner.run_strix_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-sink",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+            status_sink=_sink,
+        )
+    assert cleaned == ["scan-sink"], "the sandbox must be torn down, not left cached"
+    assert not [t for t in asyncio.all_tasks() if t.get_name().startswith("heartbeat-")]
+
+
+async def test_a_refused_second_invocation_leaves_the_first_phases_callback_in_place(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    first_phase = lambda: True  # noqa: E731
+    beat = runner._SandboxHeartbeat(tmp_path / ".heartbeat-phase1", interval=0.01)
+    beat.alive = first_phase
+    beat.start("heartbeat-scan-two")
+    monkeypatch.setitem(
+        session_manager._SESSION_CACHE,
+        "scan-two",
+        {"_heartbeat": beat, "_heartbeat_path": str(beat.path)},
+    )
+
+    async def _refuse(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise RuntimeError("cached session belongs to a different engagement")
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _refuse)
+    try:
+        for second in (None, lambda: False):
+            with pytest.raises(RuntimeError):
+                await runner.run_recon_scan(
+                    scan_config={"targets": [], "scan_mode": "deep"},
+                    scan_id="scan-two",
+                    image="img",
+                    coordinator=runner.AgentCoordinator(),
+                    heartbeat_alive=second,
+                )
+            assert beat.alive is first_phase, (
+                "a refused invocation replaced the active phase's callback"
+            )
+            assert not beat.stopped, "a refused invocation must not stop the owner's heartbeat"
+    finally:
+        await beat.stop()
+
+
+def test_lowering_the_ttl_later_does_not_shorten_retention_for_files_written_under_the_old_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    root = tmp_path / ".heartbeats"
+    directory = root / "scan-a"
+    directory.mkdir(parents=True)
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", str(10 * 24 * 3600))
+    runner._attempt_heartbeat_path(directory)  # records the 10-day TTL
+    owner = directory / ".heartbeat-dead-owner"
+    owner.write_text("0")
+    twelve_days = time.time() - 12 * 24 * 3600
+    os.utime(owner, (twelve_days, twelve_days))  # inside twice the 10-day TTL
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", "60")  # lowered afterwards
+    runner._attempt_heartbeat_path(directory)
+    assert owner.exists()
+
+
+def test_a_symlinked_heartbeat_root_is_never_swept(tmp_path: Any) -> None:
+    outside = tmp_path / "outside" / "victim"
+    outside.mkdir(parents=True)
+    precious = outside / ".heartbeat-precious"
+    precious.write_text("0")
+    old = time.time() - 365 * 24 * 3600
+    os.utime(precious, (old, old))
+    os.utime(outside, (old, old))
+    root = tmp_path / "run" / ".heartbeats"
+    root.parent.mkdir()
+    root.symlink_to(tmp_path / "outside")
+    runner._attempt_heartbeat_path(root / "scan-x")
+    assert precious.exists() and outside.is_dir()
+    # A symlinked scan directory under a real root is skipped too.
+    real = tmp_path / "real-root"
+    real.mkdir()
+    (real / "link").symlink_to(outside)
+    runner._attempt_heartbeat_path(real / "scan-y")
+    assert precious.exists() and outside.is_dir()

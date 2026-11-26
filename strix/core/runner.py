@@ -64,11 +64,12 @@ from strix.core.interception import (
     ASK_TIMEOUT_SECONDS_KEY,
     INTERCEPTION_RULES_KEY,
 )
-from strix.core.paths import run_dir_for, runtime_state_dir
+from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sessions import open_agent_session
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
+from strix.runtime.docker_client import sandbox_ttl_sec
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import set_scan_id, setup_scan_logging
 from strix.tools.finish.tool import finish_scan
@@ -276,13 +277,69 @@ def _sanitized_failure(exc: BaseException) -> BaseException:
 _HEARTBEAT_INTERVAL_SEC = 30
 
 
-def _attempt_heartbeat_path(run_dir: Path) -> Path:
-    """A heartbeat file unique to this attempt.
+# A floor above any TTL this fleet runs, so lowering RECON_SANDBOX_MAX_TTL_SEC between attempts
+# cannot sweep a file whose container still carries the longer deadline.
+_HEARTBEAT_KEEP_MIN_SEC = 7 * 24 * 3600
+_HEARTBEAT_TTL_MARK = ".max-ttl"
+
+
+def _heartbeat_keep_sec(root: Path) -> int:
+    """How long a heartbeat file stays after its last write: past every sandbox TTL deadline.
+
+    Until then a retry still needs the dead owner's file, or the reaper cannot tell the owner is
+    gone. At least a week, and twice the longest TTL this worker has run with. That TTL is kept in
+    a mark file under ``root``, so lowering the setting later does not shorten the retention of
+    files written under the longer one.
+    """
+    mark = root / _HEARTBEAT_TTL_MARK
+    longest = sandbox_ttl_sec()
+    with contextlib.suppress(OSError, ValueError):
+        longest = max(longest, int(mark.read_text().strip()))
+    if longest > 0:
+        with contextlib.suppress(OSError):
+            mark.write_text(str(longest))
+    return max(_HEARTBEAT_KEEP_MIN_SEC, 2 * longest)
+
+
+def _sweep_heartbeats(root: Path, keep: Path) -> None:
+    """Remove heartbeat files past their retention from every scan's directory under ``root``.
+
+    Completed scans leave their file behind, so the sweep covers all scan IDs, not just the one
+    starting. Empty scan directories go too, except ``keep`` (the directory about to be used).
+    A symlinked root or scan directory is never entered: a scanned checkout is untrusted and could
+    point it outside the run tree.
+    """
+    if root.is_symlink():
+        logger.warning("not sweeping heartbeats: %s is a symlink", root)
+        return
+    cutoff = time.time() - _heartbeat_keep_sec(root)
+    for scan_dir in root.iterdir():
+        if scan_dir.is_symlink() or not scan_dir.is_dir():
+            continue
+        # A directory another worker just created is empty but new. Its age is when the last file
+        # was added, read before this sweep removes any.
+        old_dir = scan_dir.stat().st_mtime < cutoff
+        for old in scan_dir.glob(".heartbeat-*"):
+            if not old.is_symlink() and old.stat().st_mtime < cutoff:
+                old.unlink(missing_ok=True)
+        if scan_dir != keep and old_dir:
+            with contextlib.suppress(OSError):
+                scan_dir.rmdir()  # fails, correctly, while a file is left
+
+
+def _attempt_heartbeat_path(directory: Path) -> Path:
+    """A heartbeat file unique to this attempt, in ``directory`` (see ``paths.heartbeat_dir``).
 
     Containers left by a crashed attempt keep pointing at their own file, which stops advancing.
     A retry sharing one file would refresh the dead owner's signal, so the orphan never reaps.
+    The directory sits outside the run directory a cold retry clears, so that file stays readable.
     """
-    return run_dir / f".heartbeat-{uuid.uuid4().hex[:8]}"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        _sweep_heartbeats(directory.parent, keep=directory)
+    except OSError:
+        logger.warning("could not prepare heartbeat directory %s", directory, exc_info=True)
+    return directory / f".heartbeat-{uuid.uuid4().hex[:8]}"
 
 
 def _touch_heartbeat(path: Path) -> None:
@@ -575,8 +632,9 @@ async def _run_scan(
         heartbeat = _SandboxHeartbeat(
             Path(cached["_heartbeat_path"])
             if cached.get("_heartbeat_path")
-            else _attempt_heartbeat_path(run_dir)
+            else _attempt_heartbeat_path(heartbeat_dir(run_dir))
         )
+    previous_alive = heartbeat.alive
     heartbeat.alive = heartbeat_alive
     if started_heartbeat:
         heartbeat.start(f"heartbeat-{scan_id}")
@@ -600,9 +658,13 @@ async def _run_scan(
     except BaseException:
         if started_heartbeat:
             _stop_heartbeat_after_discards(heartbeat)
+        else:
+            # The cached session was refused (a different fingerprint or engagement): the phase
+            # that owns it keeps its own callback. None would mask a stalled owner, and a callback
+            # that returns false would expose a live sandbox to reaping.
+            heartbeat.alive = previous_alive
         raise
     bundle["_heartbeat"] = heartbeat
-    report("Waiting for the first model response")
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -625,6 +687,9 @@ async def _run_scan(
     scan_cancelled = False
     scan_abnormal = False
     try:
+        # Inside the lifecycle: a status_sink that raises here fails the scan through the handlers
+        # below, so the finally block tears the sandbox down and stops the heartbeat.
+        report("Waiting for the first model response")
         targets = scan_config.get("targets") or []
         scan_mode = str(scan_config.get("scan_mode") or "deep")
         is_whitebox = any(t.get("type") == "local_code" for t in targets)
