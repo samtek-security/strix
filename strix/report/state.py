@@ -111,6 +111,7 @@ MERGEABLE_PROOF_FIELDS = frozenset(
         "proof_source",
         "http_exchange_ids",
         "evidence",
+        "evidence_capture",
         "poc_description",
         "poc_script_code",
         "confidence",
@@ -147,9 +148,10 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "cvss": ("cvss_breakdown",),
     "code_locations": ("fix_verification",),
     **dict.fromkeys(
-        ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
+        ("target", "endpoint", "method", "poc_description", "poc_script_code"),
         _PROOF_BOUND_FIELDS,
     ),
+    "evidence": (*_PROOF_BOUND_FIELDS, "evidence_capture"),
 }
 
 
@@ -405,6 +407,7 @@ class ReportState:
         poc_script_code: str | None = None,
         remediation_steps: str | None = None,
         evidence: str | None = None,
+        evidence_capture: dict[str, Any] | None = None,
         assumptions: str | None = None,
         counterevidence: str | None = None,
         confidence: str | None = None,
@@ -461,6 +464,8 @@ class ReportState:
             report["remediation_steps"] = remediation_steps.strip()
         if evidence:
             report["evidence"] = evidence.strip()
+        if evidence_capture:
+            report["evidence_capture"] = evidence_capture
         if assumptions:
             report["assumptions"] = assumptions.strip()
         if counterevidence:
@@ -764,6 +769,12 @@ class ReportState:
             replaced[key] = report[key]
         stale = [key for key in _PROOF_BOUND_FIELDS if key not in supplied and report.get(key)]
         replaced.update({key: report[key] for key in stale})
+        if (
+            "evidence" in changed
+            and "evidence_capture" not in supplied
+            and report.get("evidence_capture")
+        ):
+            replaced["evidence_capture"] = report["evidence_capture"]
         if replaced:
             entry["replaced"] = replaced
         if merged_from_queue_item:
@@ -791,6 +802,8 @@ class ReportState:
             revised.pop("confidence_rationale", None)
         for key in stale:
             revised.pop(key)
+        if "evidence" in changed and "evidence_capture" not in supplied:
+            revised.pop("evidence_capture", None)
         if "proof_status" in changed and "proof_status_reason" not in changed:
             # The old reason explained why the earlier status fell short.
             revised.pop("proof_status_reason", None)
