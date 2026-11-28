@@ -16,10 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from agents.exceptions import AgentsException
+from agents.usage import Usage
 from openai import APITimeoutError
 from openai.types.responses import ResponseCompletedEvent, ResponseIncompleteEvent
 from openai.types.shared import Reasoning
-from pydantic import BaseModel
 
 
 if TYPE_CHECKING:
@@ -74,6 +74,7 @@ class Scope:
     agent_id: str
     # Errors that already say why the run must end, and stay as they are.
     passthrough: Callable[[BaseException], bool]
+    on_discarded: Callable[[Usage], None] = lambda _usage: None
 
 
 _scope: ContextVar[Scope | None] = ContextVar("strix_turn_retry_scope", default=None)
@@ -191,26 +192,21 @@ def _lower_effort(settings: ModelSettings, *, takes_effort: bool) -> ModelSettin
     return replace(settings, reasoning=Reasoning(effort="low"))
 
 
-def _summed(first: Any, second: Any) -> Any:
-    """Add every token counter of two usage objects, nested details included."""
-    update = {}
-    for name in type(second).model_fields:
-        a, b = getattr(first, name, None), getattr(second, name, None)
-        if isinstance(a, int) and isinstance(b, int):
-            update[name] = a + b
-        elif isinstance(a, BaseModel) and isinstance(b, BaseModel):
-            update[name] = _summed(a, b)
-    return second.model_copy(update=update)
-
-
-def _with_usage_of(event: ResponseCompletedEvent, spent: Response) -> ResponseCompletedEvent:
-    """Count the discarded reply's tokens with the one that replaces it."""
-    first, second = spent.usage, event.response.usage
-    if first is None:
-        return event
-    usage = first if second is None else _summed(first, second)
-    response = event.response.model_copy(update={"usage": usage})
-    return event.model_copy(update={"response": response})
+def _count_discarded(scope: Scope, response: Response) -> None:
+    """Report a reply that is thrown away: the run loop never sees its tokens."""
+    usage = response.usage
+    if usage is None:
+        return
+    scope.on_discarded(
+        Usage(
+            requests=1,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            total_tokens=usage.total_tokens,
+            input_tokens_details=usage.input_tokens_details,
+            output_tokens_details=usage.output_tokens_details,
+        )
+    )
 
 
 async def stream_once_changed(  # noqa: PLR0912, PLR0915
@@ -246,6 +242,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     else:
         if empty is None:
             return
+        _count_discarded(scope, empty.response)
         usage = empty.response.usage
         spent = usage.output_tokens if usage else 0
         why = f"empty_reply_at_output_limit: no text and no tool call after {spent} output tokens"
@@ -272,9 +269,8 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
         # A larger limit means longer before a buffering endpoint says anything.
         async for event in attempt(changed, allow_long_silence=empty is not None):
             if _empty_at_limit(event, reasons):
+                _count_discarded(scope, event.response)
                 failed = "was empty too"
-            elif empty is not None and isinstance(event, ResponseCompletedEvent):
-                yield _with_usage_of(event, empty.response)
             else:
                 yield event
     except Exception as exc:

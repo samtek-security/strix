@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from agents.agent import Agent
     from agents.items import ModelResponse, TResponseInputItem
     from agents.tool import Tool
+    from agents.usage import Usage
 
 
 logger = logging.getLogger(__name__)
@@ -404,6 +405,18 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             tool=tool.name,
             duration_ms=round((time.monotonic() - started) * 1000),
         )
+
+    def record_discarded_usage(self, agent_id: str, agent_name: str | None, usage: Usage) -> None:
+        """Ledger a paid reply that never reaches ``on_llm_end``; limits apply next call."""
+        report_state = get_global_report_state()
+        if report_state is None:
+            return
+        try:
+            report_state.record_sdk_usage(
+                agent_id=agent_id, agent_name=agent_name, model=self._model, usage=usage
+            )
+        except Exception:
+            logger.exception("failed to record SDK usage for agent %s", agent_id)
 
     async def on_llm_end(
         self,

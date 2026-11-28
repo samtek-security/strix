@@ -32,7 +32,7 @@ from strix.config.models import (
     _CodexResponsesModel,
     _TurnGuardModel,
 )
-from strix.core import execution
+from strix.core import execution, hooks
 from strix.core.agents import AgentCoordinator
 from strix.llm import turn_retry
 
@@ -337,27 +337,31 @@ async def test_silent_stream_already_at_low_effort_is_not_resent(stub: _Stub) ->
     assert "nothing left to change" in coordinator.errors["root"]
 
 
-class _Usage(RunHooks[dict[str, Any]]):
+class _Ledger:
     def __init__(self) -> None:
-        self.output_tokens: list[int] = []
+        self.recorded: list[Any] = []
 
-    async def on_llm_end(
-        self,
-        context: Any,  # noqa: ARG002
-        agent: Any,  # noqa: ARG002
-        response: Any,
-    ) -> None:
-        self.output_tokens.append(response.usage.output_tokens)
+    def record_sdk_usage(self, *, usage: Any, **_kwargs: Any) -> None:
+        self.recorded.append(usage)
 
 
 @pytest.mark.asyncio
-async def test_discarded_empty_reply_is_still_counted(stub: _Stub) -> None:
-    stub.script = ["empty", "tool"]
-    hooks = _Usage()
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [(["empty", "tool"], [_LIMIT, 10]), (["empty"], [_LIMIT, _LIMIT])],
+)
+async def test_every_paid_reply_reaches_the_usage_ledger(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch, script: list[str], expected: list[int]
+) -> None:
+    ledger = _Ledger()
+    monkeypatch.setattr(hooks, "get_global_report_state", lambda: ledger)
+    stub.script = script
 
-    await _run(stub, AgentCoordinator(), hooks=hooks)
+    await _run(stub, AgentCoordinator(), hooks=hooks.ReportUsageHooks(model="gw-model"))
 
-    assert hooks.output_tokens[0] == _LIMIT + 10
+    first_two = ledger.recorded[:2]
+    assert [usage.output_tokens for usage in first_two] == expected
+    assert [usage.requests for usage in first_two] == [1, 1]
 
 
 @pytest.mark.asyncio
@@ -409,7 +413,7 @@ def _response(*, status: str, output_tokens: int, cached: int) -> Response:
 
 
 @pytest.mark.asyncio
-async def test_incomplete_responses_reply_is_retried_and_fully_counted() -> None:
+async def test_incomplete_responses_reply_is_retried_and_counted() -> None:
     sent: list[ModelSettings] = []
 
     async def attempt(settings: ModelSettings, **_kwargs: Any) -> Any:
@@ -427,7 +431,8 @@ async def test_incomplete_responses_reply_is_retried_and_fully_counted() -> None
                 type="response.completed",
             )
 
-    scope = turn_retry.Scope(turn_retry.RetryLedger(), "root", lambda _exc: False)
+    discarded: list[Any] = []
+    scope = turn_retry.Scope(turn_retry.RetryLedger(), "root", lambda _exc: False, discarded.append)
     events = [
         event
         async for event in turn_retry.stream_once_changed(
@@ -437,10 +442,9 @@ async def test_incomplete_responses_reply_is_retried_and_fully_counted() -> None
 
     assert [event.type for event in events] == ["response.completed"]
     assert sent[1].max_tokens == 2 * _LIMIT
-    usage = events[0].response.usage
-    assert usage.output_tokens == _LIMIT + 10
-    assert usage.input_tokens_details.cached_tokens == 90
-    assert usage.output_tokens_details.reasoning_tokens == _LIMIT + 10
+    assert [usage.output_tokens for usage in discarded] == [_LIMIT]
+    assert discarded[0].requests == 1
+    assert discarded[0].input_tokens_details.cached_tokens == 60
 
 
 @pytest.mark.asyncio
@@ -528,3 +532,28 @@ async def test_the_larger_retry_keeps_a_watchdog_without_other_timeouts() -> Non
 async def _drain(stream: Any) -> None:
     async for _event in stream:
         pass
+
+
+def test_a_lowered_extra_body_effort_reaches_the_subscription_backend() -> None:
+    client = AsyncOpenAI(api_key="tok", base_url="http://127.0.0.1:1/v1")
+    model = _CodexResponsesModel("gpt-5.5", client, reasoning_effort="max")
+
+    lowered = model._codex_settings(ModelSettings(extra_body={"reasoning_effort": "low"}))
+
+    assert lowered.reasoning is not None
+    assert lowered.reasoning.effort == "low"
+
+
+@pytest.mark.asyncio
+async def test_no_effort_is_added_when_the_operator_turned_reasoning_off(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STRIX_REASONING_EFFORT", "none")
+    monkeypatch.setattr(loader, "_cached", None)
+    stub.script = ["silent"]
+    coordinator = AgentCoordinator()
+
+    await _run(stub, coordinator)
+
+    assert len(stub.bodies) == 1
+    assert "nothing left to change" in coordinator.errors["root"]

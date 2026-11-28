@@ -101,7 +101,11 @@ class _CodexResponsesModel(OpenAIResponsesModel):
         overrides = ModelSettings(store=False, response_include=["reasoning.encrypted_content"])
         effort = self._reasoning_effort
         # A turn retried at low effort (strix.llm.turn_retry) keeps it.
-        if model_settings.reasoning is not None and model_settings.reasoning.effort == "low":
+        extra_body = model_settings.extra_body
+        asked = extra_body.get("reasoning_effort") if isinstance(extra_body, dict) else None
+        if model_settings.reasoning is not None:
+            asked = model_settings.reasoning.effort or asked
+        if asked == "low":
             effort = "low"
         if effort and effort != "none":
             # Clamp to efforts the backend accepts.
@@ -690,7 +694,8 @@ class StrixProvider(MultiProvider):
             stream_idle_timeout=idle_timeout,
             first_event_timeout=first_event_timeout,
             total_timeout=total_timeout,
-            takes_effort=_may_take_effort(model_name or llm.model or ""),
+            takes_effort=llm.reasoning_effort != "none"
+            and _may_take_effort(model_name or llm.model or ""),
         )
 
 
