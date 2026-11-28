@@ -17,8 +17,15 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report.origin import origin_of
+from strix.report.proof import is_validated, lead_count
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy.tools import existing_request_ids
+from strix.tools.reporting.proof_signal import (
+    normalize_auth_role,
+    normalize_proof_signal,
+    observed_proof_signal,
+)
 
 
 if TYPE_CHECKING:
@@ -41,6 +48,7 @@ _CVSS_VALID = {
 
 
 _CODE_LOCATION_FIELDS = (
+    "repo",
     "file",
     "start_line",
     "end_line",
@@ -49,6 +57,13 @@ _CODE_LOCATION_FIELDS = (
     "fix_before",
     "fix_after",
 )
+
+
+_REPO_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{1,100})?$")
+
+
+def _valid_repo_name(repo: str) -> bool:
+    return bool(_REPO_NAME.match(repo)) and all(seg.strip(".") for seg in repo.split("/"))
 
 
 def _validate_file_path(path: str) -> str | None:
@@ -98,6 +113,12 @@ def _validate_code_locations(locations: list[dict[str, Any]]) -> list[str]:
         path_err = _validate_file_path(loc.get("file", ""))
         if path_err:
             errors.append(f"code_locations[{i}]: {path_err}")
+        repo = loc.get("repo")
+        if repo is not None and not _valid_repo_name(repo):
+            errors.append(
+                f"code_locations[{i}]: repo must be 'owner/name' (or a bare repository name), "
+                f"got '{repo}'"
+            )
         start = loc.get("start_line")
         if not isinstance(start, int) or start < 1:
             errors.append(f"code_locations[{i}]: start_line must be a positive integer")
@@ -170,7 +191,11 @@ _REQUIRED_FIELDS = {
 
 _VALID_FIX_EFFORT = frozenset({"trivial", "low", "medium", "high"})
 _VALID_CONFIDENCE = frozenset({"high", "medium", "low"})
+# Set only by the exploitation queue's promote_finding; create_vulnerability_report never
+# passes one, so a report without it keeps resolving by its evidence on the recon side.
+_VALID_PROOF_STATUS = frozenset({"exploited", "lead"})
 _MAX_HTTP_EXCHANGE_IDS = 10
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _MAX_HTTP_EXCHANGE_ID_CHARS = 128
 # Under contained egress the trusted gateway, not Caido, records the traffic and
 # names each exchange ``gw-<instance>-<uuid4 hex>``.
@@ -270,6 +295,41 @@ async def _verify_http_exchange_ids(
             None,
         )
     return request_ids, [], None
+
+
+async def _assess_direct_report_proof(
+    ctx: RunContextWrapper, raw_ids: Any
+) -> tuple[list[str] | None, dict[str, Any], str | None]:
+    """Hold a directly filed report to the proof bar ``promote_finding`` applies.
+
+    Returns ``(ids, proof_fields, warning)``. The decision is ``assess_proof_with_integrity``, the
+    same function the exploitation queue calls: one verified id is enough here, anything else files
+    as a lead with the reason recorded. Syntactically invalid ids are rejected by the caller first.
+    """
+    from strix.tools.exploitation.tool import (
+        NO_EXCHANGE_SOURCE_REASON,
+        assess_proof_with_integrity,
+    )
+
+    cited, _ = _normalize_http_exchange_ids(raw_ids)
+    ids, status, reason, source, sha, captured_at = await assess_proof_with_integrity(
+        ctx, list(cited or []), require_all=False
+    )
+    fields: dict[str, Any] = {"proof_status": status}
+    if sha:
+        fields["capture_integrity_sha256"] = sha
+    if captured_at:
+        fields["captured_at"] = captured_at
+    if reason:
+        fields["proof_status_reason"] = reason
+    if source:
+        fields["proof_source"] = source
+    if reason == NO_EXCHANGE_SOURCE_REASON:
+        # Nothing could check the ids, which is not the same as the ids being wrong. Keep them
+        # on the lead: they are what tells a dynamic claim from a static finding downstream.
+        return cited or None, fields, None
+    warning = _HTTP_EXCHANGE_UNVERIFIED_WARNING if status == "lead" and ids else None
+    return ids, fields, warning
 
 
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:
@@ -475,6 +535,18 @@ def _collect_update_changes(  # noqa: PLR0912, PLR0915
     if raw_http_exchange_ids is not None and not http_exchange_errors:
         changes["http_exchange_ids"] = http_exchange_ids or []
 
+    proof_signal, signal_errors = normalize_proof_signal(fields.get("proof_signal"))
+    auth_role, role_errors = normalize_auth_role(fields.get("auth_role"))
+    errors.extend(signal_errors + role_errors)
+    if proof_signal:
+        changes["proof_signal"] = proof_signal
+    if auth_role:
+        changes["auth_role"] = auth_role
+    if fields.get("authz_bypass") is not None:
+        changes["authz_bypass"] = bool(fields["authz_bypass"])
+    if not proof_signal and not signal_errors and ({"auth_role", "authz_bypass"} & set(changes)):
+        errors.append("auth_role and authz_bypass are only written together with proof_signal")
+
     return changes, errors
 
 
@@ -486,6 +558,9 @@ _DYNAMIC_ONLY_UPDATE_FIELDS = (
     "poc_description",
     "poc_script_code",
     "http_exchange_ids",
+    "proof_signal",
+    "auth_role",
+    "authz_bypass",
 )
 
 # A dependency finding is rated in the context of the codebase that pins it, and
@@ -598,6 +673,17 @@ def _fit_revision_to_class(
     if offending:
         return _reject_cross_class_revision(report_id, matched_class, offending)
     if matched_class == "dynamic":
+        replay = [k for k in ("proof_signal", "auth_role", "authz_bypass") if k in changes]
+        if replay and matched.get("proof_status") != "exploited":
+            return {
+                "success": False,
+                "error": (
+                    f"Report '{report_id}' is not a proven finding, so it cannot carry "
+                    f"{', '.join(replay)}."
+                ),
+                "report_id": report_id,
+                "rejected_fields": replay,
+            }
         return None
     return _rate_dependency_revision(report_id, matched, changes)
 
@@ -634,6 +720,7 @@ def _do_update(
     fields: dict[str, Any],
     agent_id: str | None = None,
     agent_name: str | None = None,
+    signal_checked_against: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
     """Apply an agent's own revision to a report it can name.
 
@@ -666,6 +753,7 @@ def _do_update(
             update_reason=update_reason,
             updated_by_agent_id=agent_id,
             updated_by_agent_name=agent_name,
+            signal_checked_against=signal_checked_against,
         )
     except Exception as e:
         logger.exception("update_vulnerability_report persistence failed")
@@ -784,7 +872,84 @@ def _do_delete(
     }
 
 
-async def _do_create(
+def _proof_is_stronger(candidate_status: str | None, matched: dict[str, Any]) -> bool:
+    """Only a verified proof beats a report that is not already verified."""
+    # A report filed directly carries no status, and its exchange ids may be unchecked
+    # (a proxy timeout keeps them). The merge history keeps what the proof replaced.
+    return candidate_status == "exploited" and matched.get("proof_status") != "exploited"
+
+
+def _same_identity(candidate: dict[str, Any], cwe: str | None, matched: dict[str, Any]) -> bool:
+    """Deterministic identity check that gates a proof merge.
+
+    The duplicate judgment is a model call, so a merge also needs the same endpoint,
+    method and weakness class, and the same target. Paths keep their case, since
+    they can be case-sensitive. Both targets must be URLs with the same origin, so a
+    promotion that omits its target (and defaults it to the endpoint) files as new
+    instead of merging across hosts. A field missing on either side
+    fails closed.
+    """
+    endpoint = str(candidate.get("endpoint") or "").strip()
+    method = str(candidate.get("method") or "").strip().upper()
+    weakness = str(cwe or "").strip().upper()
+    if not (endpoint and method and weakness):
+        return False
+    if (
+        endpoint != str(matched.get("endpoint") or "").strip()
+        or method != str(matched.get("method") or "").strip().upper()
+        or weakness != str(matched.get("cwe") or "").strip().upper()
+    ):
+        return False
+    mine = origin_of(candidate.get("target"))
+    return mine is not None and mine == origin_of(matched.get("target"))
+
+
+def _merge_stronger_proof(
+    report_state: Any,
+    existing: list[dict[str, Any]],
+    duplicate_id: str,
+    report_fields: dict[str, Any],
+    *,
+    proof: dict[str, Any],
+    queue_item_id: str | None,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve a model-matched duplicate that carries a stronger proof.
+
+    Returns ``(result, None)`` after merging the proof into the matched report,
+    ``(None, id)`` when the identity differs so the caller files the report as new
+    and links the suspect, and ``(None, None)`` when the duplicate stays rejected.
+    """
+    matched = next((r for r in existing if r.get("id") == duplicate_id), None)
+    if matched is None or not _proof_is_stronger(proof.get("proof_status"), matched):
+        return None, None
+    # A gateway capture proves nothing until its hash verified, so it cannot promote a lead.
+    if proof.get("proof_source") == "gateway_capture" and not (
+        proof.get("capture_integrity_sha256") and proof.get("captured_at")
+    ):
+        return None, None
+    if not _same_identity(report_fields, report_fields.get("cwe"), matched):
+        return None, duplicate_id
+    merged = report_state.merge_proof_into_report(
+        duplicate_id,
+        proof,
+        merged_from_queue_item=queue_item_id,
+        merged_by_agent_id=agent_id,
+        merged_by_agent_name=agent_name,
+    )
+    if merged is None:
+        return None, None
+    return {
+        "success": True,
+        "message": f"Stronger proof merged into existing report '{duplicate_id}'",
+        "report_id": duplicate_id,
+        "merged_into": duplicate_id,
+        "severity": merged.get("severity"),
+    }, None
+
+
+async def _do_create(  # noqa: PLR0911
     *,
     title: str,
     description: str,
@@ -810,6 +975,15 @@ async def _do_create(
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
+    proof_signal: dict[str, Any] | None = None,
+    auth_role: str | None = None,
+    authz_bypass: bool | None = None,
+    proof_status: str | None = None,
+    proof_status_reason: str | None = None,
+    proof_source: str | None = None,
+    capture_integrity_sha256: str | None = None,
+    captured_at: str | None = None,
+    queue_item_id: str | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
@@ -856,6 +1030,23 @@ async def _do_create(
         http_exchange_ids
     )
     errors.extend(http_exchange_errors)
+    proof_signal, signal_errors = normalize_proof_signal(proof_signal)
+    auth_role, role_errors = normalize_auth_role(auth_role)
+    errors.extend(signal_errors + role_errors)
+    # A lead's signal was never observed through a verified proof, so a retest must not clear
+    # the finding on its absence. Unset keys are not stored.
+    kept = proof_status == "exploited" and proof_signal is not None
+    replay_fields: dict[str, Any] = {
+        "proof_signal": proof_signal if kept else None,
+        "auth_role": auth_role if kept else None,
+        "authz_bypass": True if kept and authz_bypass else None,
+    }
+    if capture_integrity_sha256 is not None and not _SHA256_HEX.fullmatch(capture_integrity_sha256):
+        errors.append("capture_integrity_sha256 must be 64 lowercase hex characters")
+    if proof_status is not None and proof_status not in _VALID_PROOF_STATUS:
+        errors.append(
+            f"Invalid proof_status: {proof_status!r}. Must be one of: {sorted(_VALID_PROOF_STATUS)}"
+        )
 
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
@@ -918,10 +1109,40 @@ async def _do_create(
             "fix_verification": fix_verification,
             "fix_pr_body": fix_pr_body,
             "http_exchange_ids": normalized_http_exchange_ids,
+            **replay_fields,
         }
 
         dedupe = await check_duplicate(candidate, existing)
+        suspected_duplicate_of: str | None = None
         if dedupe.get("is_duplicate"):
+            merged_result, suspected_duplicate_of = _merge_stronger_proof(
+                report_state,
+                existing,
+                str(dedupe.get("duplicate_id") or ""),
+                report_fields,
+                proof={
+                    "proof_status": proof_status,
+                    "proof_status_reason": proof_status_reason,
+                    "proof_source": proof_source,
+                    "http_exchange_ids": normalized_http_exchange_ids,
+                    "evidence": evidence,
+                    "poc_description": poc_description,
+                    "poc_script_code": poc_script_code,
+                    "confidence": confidence,
+                    "confidence_rationale": confidence_rationale,
+                    "counterevidence": counterevidence,
+                    "assumptions": assumptions,
+                    "capture_integrity_sha256": capture_integrity_sha256,
+                    "captured_at": captured_at,
+                    **replay_fields,
+                },
+                queue_item_id=queue_item_id,
+                agent_id=agent_id if isinstance(agent_id, str) else None,
+                agent_name=agent_name if isinstance(agent_name, str) else None,
+            )
+            if merged_result is not None:
+                return merged_result
+        if dedupe.get("is_duplicate") and suspected_duplicate_of is None:
             duplicate_id = str(dedupe.get("duplicate_id") or "")
             duplicate_title = next(
                 (r.get("title", "Unknown") for r in existing if r.get("id") == duplicate_id),
@@ -941,6 +1162,13 @@ async def _do_create(
 
         report_id = report_state.add_vulnerability_report(
             **report_fields,
+            proof_status=proof_status,
+            proof_status_reason=proof_status_reason,
+            proof_source=proof_source,
+            capture_integrity_sha256=capture_integrity_sha256,
+            captured_at=captured_at,
+            queue_item_id=queue_item_id,
+            suspected_duplicate_of=suspected_duplicate_of,
             agent_id=agent_id if isinstance(agent_id, str) else None,
             agent_name=agent_name if isinstance(agent_name, str) else None,
         )
@@ -1012,6 +1240,9 @@ async def create_vulnerability_report(
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
+    proof_signal: dict[str, Any] | None = None,
+    auth_role: str | None = None,
+    authz_bypass: bool | None = None,
 ) -> str:
     """File a vulnerability report — one report per fully-verified finding.
 
@@ -1316,6 +1547,11 @@ async def create_vulnerability_report(
             stored, the finding is filed without them: attach them with
             ``update_vulnerability_report`` once the proxy responds.
             Keep IDs out of ``evidence`` and all other report text.
+            The report files as proven only when at least one ID verifies
+            against this run's exchange source. With no ID, an ID the
+            source does not know, or no source to check against, it files
+            as a lead and the report records why. Proof text alone never
+            makes a report proven.
 
             **How ``fix_before`` / ``fix_after`` work**: they're used as
             literal GitHub/GitLab PR suggestion blocks. When a reviewer
@@ -1350,6 +1586,11 @@ async def create_vulnerability_report(
               direct editing).
 
             **Per-location fields**:
+            - ``repo`` (optional): the repository ``file`` is relative to, as
+              ``owner/name``. Give it whenever the engagement has more than
+              one repository: two repositories can hold the same path, and a
+              location that names none is only trusted when exactly one
+              repository holds that file and line range.
             - ``file`` (REQUIRED): path **relative** to repo root. No
               leading slash, no ``..``, no ``/workspace/`` prefix.
               Right: ``"src/db/queries.ts"``. Wrong:
@@ -1417,12 +1658,30 @@ async def create_vulnerability_report(
             fix (summary + rationale). Prose/markdown only — the code
             change itself belongs in ``code_locations``. Omit for
             black-box findings.
+        proof_signal: ``auth_role`` and ``authz_bypass`` are kept only
+            with it, and all three only when the report files as proven. What in the response to the
+            proving request shows the vulnerability, so a later retest can tell whether it is
+            still there. Give it for any finding proven by one HTTP
+            request. An object with one or more of these checks, all of
+            which must hold for the finding to reproduce:
+            ``{"body_marker": "text in the response body"}``,
+            ``{"reflection": "payload echoed back unescaped"}``,
+            ``{"header": {"name": "X-Debug", "contains": "stack"}}``
+            (``contains`` is optional), or
+            ``{"timing": {"delay_ms": 5000, "baseline_ms": 120,
+            "tolerance_ms": 1000}}``. Pick something a fixed endpoint
+            would not return. Never put a credential, token or personal
+            data in it; omit the field when only such a value would prove
+            the finding. Cite the proving exchange first in
+            ``http_exchange_ids``: the signal is stored only when that
+            captured response shows it.
+        auth_role: The role the proving request was authenticated as
+            (for example ``"member"``). Omit for an unauthenticated proof.
+        authz_bypass: Never for a bypass whose proving response is itself a
+            401 or 403. True when the finding is an authorization bypass, so
+            that a later 401 or 403 means it is fixed.
     """
-    (
-        http_exchange_ids,
-        http_exchange_errors,
-        http_exchange_warning,
-    ) = await _verify_http_exchange_ids(ctx, http_exchange_ids)
+    _, http_exchange_errors = _normalize_http_exchange_ids(http_exchange_ids)
     if http_exchange_errors:
         return json.dumps(
             {
@@ -1433,10 +1692,21 @@ async def create_vulnerability_report(
             ensure_ascii=False,
             default=str,
         )
+    cited, _ = _normalize_http_exchange_ids(http_exchange_ids)
+    http_exchange_ids, proof_fields, http_exchange_warning = await _assess_direct_report_proof(
+        ctx, http_exchange_ids
+    )
+    signal_warning = None
+    if proof_fields.get("proof_status") == "exploited":
+        proving = cited[0] if cited and cited[0] in (http_exchange_ids or []) else None
+        proof_signal, authz_bypass, signal_warning = await observed_proof_signal(
+            ctx, proof_signal, proving, authz_bypass
+        )
 
     agent_id, agent_name = _caller_identity(ctx)
 
     result = await _do_create(
+        **proof_fields,
         title=title,
         description=description,
         impact=impact,
@@ -1461,10 +1731,53 @@ async def create_vulnerability_report(
         http_exchange_ids=http_exchange_ids,
         fix_verification=fix_verification,
         fix_pr_body=fix_pr_body,
+        proof_signal=proof_signal,
+        auth_role=auth_role,
+        authz_bypass=authz_bypass,
         agent_id=agent_id,
         agent_name=agent_name,
     )
-    return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
+    warnings = " ".join(w for w in (http_exchange_warning, signal_warning) if w)
+    return json.dumps(_with_warning(result, warnings), ensure_ascii=False, default=str)
+
+
+async def _check_revised_signal(
+    ctx: RunContextWrapper,
+    report_id: str,
+    proof_signal: dict[str, Any] | None,
+    http_exchange_ids: list[str] | None,
+    authz_bypass: bool | None,
+) -> tuple[tuple[str, int] | None, dict[str, Any] | None]:
+    """Check a revised signal against the proving exchange of a proven report.
+
+    Returns ``(checked, rejection)``. ``checked`` is the exchange id and the report's revision
+    count before any wait; the write refuses a signal if either has moved.
+    """
+    from strix.report.state import get_global_report_state
+    from strix.tools.exploitation.tool import _exchange_source, _fetch_capture_integrity
+
+    report_state = get_global_report_state()
+    reports = report_state.get_existing_vulnerabilities() if report_state else []
+    matched = next((r for r in reports if r.get("id") == (report_id or "").strip()), None)
+    # Any other report is refused by the revision itself.
+    if not proof_signal or matched is None or matched.get("proof_status") != "exploited":
+        return None, None
+    ids = matched.get("http_exchange_ids") if http_exchange_ids is None else http_exchange_ids
+    proving = ids[0] if ids else None
+    revision = len(matched.get("update_history") or [])
+    _, _, warning = await observed_proof_signal(ctx, proof_signal, proving, authz_bypass)
+    # A replaced exchange has not been through the filing's integrity check.
+    if warning is None and proving and _exchange_source(proving) == "gateway_capture":
+        _, _, intact = await _fetch_capture_integrity(ctx, proving)
+        if not intact:
+            warning = "proof_signal was not stored: capture integrity could not be verified."
+    if warning is None:
+        return (str(proving), revision), None
+    return None, {
+        "success": False,
+        "error": f"{warning} Nothing was revised.",
+        "report_id": report_id,
+    }
 
 
 @function_tool(timeout=60, strict_mode=False)
@@ -1497,6 +1810,9 @@ async def update_vulnerability_report(
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
     contextual_cvss_reasoning: str | None = None,
+    proof_signal: dict[str, Any] | None = None,
+    auth_role: str | None = None,
+    authz_bypass: bool | None = None,
 ) -> str:
     """Revise a vulnerability report that is already filed, keeping its id.
 
@@ -1573,6 +1889,18 @@ async def update_vulnerability_report(
         contextual_cvss_reasoning: Dependency findings only. What you
             observed in this codebase that justifies the contextual
             ``cvss_breakdown``.
+        proof_signal: Replacement retest signal, in the shape
+            ``create_vulnerability_report`` takes. Proven findings only.
+            Changing the target, endpoint, method, PoC, evidence or the
+            cited exchanges (appending ids is fine) drops the stored
+            signal, ``auth_role`` and ``authz_bypass`` unless you pass a
+            signal here. Writing a signal replaces all three, so pass the
+            role and the flag again if they still apply.
+        auth_role: Role the proving request ran as. Only with
+            ``proof_signal``; omit for an unauthenticated proof.
+        authz_bypass: Whether the finding is an authorization bypass. Only
+            with ``proof_signal``; not when the proving response is a 401 or
+            403.
     """
     (
         http_exchange_ids,
@@ -1616,6 +1944,9 @@ async def update_vulnerability_report(
         "fix_verification": fix_verification,
         "fix_pr_body": fix_pr_body,
         "contextual_cvss_reasoning": contextual_cvss_reasoning,
+        "proof_signal": proof_signal,
+        "auth_role": auth_role,
+        "authz_bypass": authz_bypass,
     }
     if http_exchange_warning and all(value is None for value in fields.values()):
         return json.dumps(
@@ -1624,9 +1955,16 @@ async def update_vulnerability_report(
             default=str,
         )
 
+    checked, rejection = await _check_revised_signal(
+        ctx, report_id, proof_signal, http_exchange_ids, authz_bypass
+    )
+    if rejection is not None:
+        return json.dumps(rejection, ensure_ascii=False, default=str)
+
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
         _do_update,
+        signal_checked_against=checked,
         report_id=report_id,
         update_reason=update_reason,
         fields=fields,
@@ -2340,6 +2678,7 @@ _REPORT_SUMMARY_FIELDS = (
     "id",
     "title",
     "severity",
+    "proof_status",
     "cvss",
     "confidence",
     "finding_class",
@@ -2413,6 +2752,8 @@ def _to_report_summary_entry(
 def _severity_counts(reports: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for report in reports:
+        if not is_validated(report):
+            continue  # a lead is counted apart (``lead_count``), never in a severity bucket
         sev = str(report.get("severity", "")).lower() or "none"
         counts[sev] = counts.get(sev, 0) + 1
     return {sev: counts[sev] for sev in _SEVERITY_ORDER if sev in counts}
@@ -2489,6 +2830,7 @@ def _do_list_reports(
         "filtered_count": len(reports),
         "total_count": len(all_reports),
         "severity_counts": _severity_counts(all_reports),
+        "lead_count": lead_count(all_reports),
     }
 
 

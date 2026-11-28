@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Local HTTP server that serves the viewer SPA and a run's data from disk.
 
 Design notes:
@@ -30,6 +31,7 @@ from strix.core.paths import run_record_path
 from strix.interface.viewer import auth
 from strix.interface.viewer.transcript import (
     build_run_state,
+    lead_count_of,
     primary_target,
     read_report_markdown,
     read_run_summary,
@@ -66,6 +68,7 @@ def _iter_run_dirs(base_dir: Path) -> list[Path]:
 def run_list_entry(run_dir: Path) -> dict[str, Any]:
     """Compact summary of a single run for the history list."""
     record = read_run_summary(run_dir)
+    vulns = read_vulnerabilities(run_dir)  # read once so both counts come from the same list
     return {
         "name": record.get("run_name") or run_dir.name,
         "target": primary_target(record),
@@ -74,7 +77,8 @@ def run_list_entry(run_dir: Path) -> dict[str, Any]:
         "start_time": record.get("start_time"),
         "end_time": record.get("end_time"),
         "finished": bool(record.get("finished")),
-        "severity_counts": severity_counts(read_vulnerabilities(run_dir)),
+        "severity_counts": severity_counts(vulns),
+        "lead_count": lead_count_of(vulns),
     }
 
 
@@ -123,12 +127,12 @@ class _ViewerState:
     ) -> None:
         self.run_dir = run_dir
         self.assets_dir = assets_dir
-        # The strix_runs directory that holds the launched run; used to
+        # The recon_runs directory that holds the launched run; used to
         # enumerate and resolve other runs for the history list.
         self.base_dir = run_dir.parent
         # Set only when the viewer runs inside a live scan process (the TUI
         # launcher), which can deliver a message to a running agent. Absent for
-        # standalone ``strix view`` / finished runs, so steering is unavailable.
+        # standalone ``recon view`` / finished runs, so steering is unavailable.
         self.steer_handler = steer_handler
         # Unguessable per-process capability. It is minted here, printed/opened
         # for the operator who started the server (see ``authorized_url``), and
@@ -573,12 +577,12 @@ def serve(
     build the operator link that authorizes the browser.
 
     Binds an ephemeral port by default. If a fixed ``port`` is requested but in
-    use, falls back to an ephemeral port. Reused by both the ``strix view``
+    use, falls back to an ephemeral port. Reused by both the ``recon view``
     command and the in-TUI launcher; callers own the server's lifetime.
 
     ``steer_handler`` is supplied only by the in-TUI launcher, which runs inside
     the live scan process and can forward a message to a running agent. Left
-    ``None`` (standalone ``strix view``), steering is reported unavailable.
+    ``None`` (standalone ``recon view``), steering is reported unavailable.
     """
     assets_dir = bundle_dir()
     state = _ViewerState(run_dir=run_dir, assets_dir=assets_dir, steer_handler=steer_handler)

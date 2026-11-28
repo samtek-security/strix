@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Local-source approval, upload, and scan-launch lifecycle."""
 
 from __future__ import annotations
@@ -175,12 +176,13 @@ def prepare_scan_source(
                 "--approve-sha256 <reviewed hash>; use --yes only for a deliberate "
                 "one-shot approval of the snapshot built by that invocation."
             )
+        excluded_more = "+" if bundle.manifest.excluded_truncated else ""
         console.print(
             "[bold]Local source upload[/]\n"
             f"  {len(bundle.manifest.files):,} file(s), "
             f"{_format_bytes(bundle.manifest.total_bytes)} "
             f"({_format_bytes(bundle.archive_bytes)} compressed)\n"
-            f"  {sum(bundle.manifest.excluded.values()):,} path(s) excluded\n"
+            f"  {bundle.manifest.excluded_total:,}{excluded_more} path(s) excluded\n"
             "  Only the selected files will be sent to Strix Cloud."
         )
         if getattr(args, "show_files", False):
@@ -290,7 +292,7 @@ def _delete_upload(upload_id: str, *, token: str | None) -> None:
 def _source_cleanup_note(upload_id: str, cleanup_error: BaseException) -> str:
     return (
         f"Cleanup of source upload {upload_id} could not be confirmed: {cleanup_error}. "
-        f"Retry with `strix cloud uploads delete {upload_id}`."
+        f"Retry with `recon cloud uploads delete {upload_id}`."
     )
 
 
@@ -325,8 +327,8 @@ def _interrupted_source_upload_error(
     retry_note = _idempotency_retry_note(idempotency_key)
     message = (
         "Interrupted while starting the scan. The launch outcome is unknown, so source upload "
-        f"{upload_id} was retained. Check `strix cloud scans list` before retrying; if no scan "
-        f"was created, run `strix cloud uploads delete {upload_id}`.{retry_note}"
+        f"{upload_id} was retained. Check `recon cloud scans list` before retrying; if no scan "
+        f"was created, run `recon cloud uploads delete {upload_id}`.{retry_note}"
     )
     payload: dict[str, Any] = {
         "error": message,
@@ -348,8 +350,8 @@ def _retained_source_upload_error(
     retry_note = _idempotency_retry_note(idempotency_key)
     message = (
         f"{error} The scan launch outcome is unknown, so source upload {upload_id} was retained. "
-        "Check `strix cloud scans list` before retrying; if no scan was created, clean it up "
-        f"with `strix cloud uploads delete {upload_id}`. Linked uploads cannot be deleted."
+        "Check `recon cloud scans list` before retrying; if no scan was created, clean it up "
+        f"with `recon cloud uploads delete {upload_id}`. Linked uploads cannot be deleted."
         f"{retry_note}"
     )
     payload: dict[str, Any] = {}

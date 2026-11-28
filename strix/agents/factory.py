@@ -1,7 +1,9 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Build SandboxAgents for root + child Strix runs."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import inspect
 import json
@@ -20,6 +22,7 @@ from pydantic import ValidationError
 from strix.agents.prompt import render_system_prompt
 from strix.config import load_settings
 from strix.config.tool_call_arguments import describe_malformed_arguments
+from strix.core import interception
 from strix.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -305,6 +308,146 @@ def _function_tool_with_error_result(tool: FunctionTool) -> FunctionTool:
     return tool
 
 
+def _interception_decision(
+    ctx: Any, tool_name: str, input_text: str, *, verbatim: bool = False
+) -> interception.InterceptionDecision | None:
+    context = getattr(ctx, "context", None)
+    rules = interception.rules_from_context(context if isinstance(context, dict) else None)
+    return interception.evaluate(rules, tool_name, input_text, verbatim=verbatim)
+
+
+def _interception_denied_message(decision: interception.InterceptionDecision) -> str:
+    message = f"Denied by interception rule {decision.rule.id!r}."
+    if decision.rule.description:
+        return f"{message} {decision.rule.description}".strip()
+    return message
+
+
+def _with_function_tool_interception(
+    tool: FunctionTool,
+    *,
+    payload_field: str | None = None,
+    normalize: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> FunctionTool:
+    """Gate a ``FunctionTool`` on the run's configured allow/deny/ask rules.
+
+    A rule evaluates against the tool's name and its JSON-encoded arguments,
+    read fresh from ``ctx.context`` on every call (never baked into the closure):
+    tool objects are shared singletons across every concurrent scan in this
+    process, while rules are per-scan. A run with no rules configured (``strix``'s
+    plain CLI path, and every scan before this existed) matches nothing and
+    behaves exactly as before.
+
+    "Deny" never reaches the SDK's approval machinery: ``needs_approval`` answers
+    ``False`` for it, so the SDK runs the tool normally, and ``on_invoke_tool``
+    answers with the denial instead of running it — one model-visible tool
+    result, not a pause/resume round trip. "Ask" answers ``needs_approval`` with
+    ``True``, which is the real SDK pause; nothing here resumes it — that is
+    ``strix.core.execution``'s job once the run returns the interruption.
+
+    A tool that already declares its own unconditional or callable
+    ``needs_approval`` (none do today) keeps deciding its own pause; this only
+    adds "ask" on top of it. Pre-empting an intrinsic need with our own "deny"
+    is not attempted, since the SDK would already be mid-pause by the time our
+    code runs.
+    """
+    if getattr(tool, "_strix_intercepted", False):
+        return tool
+    invoke_tool = tool.on_invoke_tool
+    own_needs_approval = tool.needs_approval
+
+    def rule_text(arguments: Any) -> tuple[str, bool]:
+        # Match what the tool will run, not what the model typed: a default the tool
+        # fills in or an escape it decodes must not let a call slip past a rule.
+        if normalize is not None:
+            if isinstance(arguments, str):
+                with contextlib.suppress(ValueError):
+                    arguments = json.loads(arguments)
+            if isinstance(arguments, dict):
+                arguments = normalize(dict(arguments))
+        return interception.call_input(tool.name, arguments, payload_field=payload_field)
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        if own_needs_approval is False:
+            text, verbatim = rule_text(raw_input)
+            decision = _interception_decision(ctx, tool.name, text, verbatim=verbatim)
+            if decision is not None and decision.action == "deny":
+                return _interception_denied_message(decision)
+        return await invoke_tool(ctx, raw_input)
+
+    async def rule_needs_approval(ctx: Any, args: dict[str, Any], call_id: str) -> bool:
+        text, verbatim = rule_text(args)
+        decision = _interception_decision(ctx, tool.name, text, verbatim=verbatim)
+        if decision is not None and decision.action == "ask":
+            interception.remember_evaluated(
+                getattr(ctx, "context", None), call_id, text, verbatim=verbatim
+            )
+            return True
+        return False
+
+    if own_needs_approval is False:
+        combined_needs_approval = rule_needs_approval
+    elif own_needs_approval is True:
+        combined_needs_approval = True
+    else:
+
+        async def combined_needs_approval(ctx: Any, args: dict[str, Any], call_id: str) -> bool:
+            result = own_needs_approval(ctx, args, call_id)
+            if inspect.isawaitable(result):
+                result = await result
+            if result:
+                return True
+            return await rule_needs_approval(ctx, args, call_id)
+
+    tool.on_invoke_tool = invoke
+    tool.needs_approval = combined_needs_approval
+    tool._strix_intercepted = True  # type: ignore[attr-defined]
+    return tool
+
+
+def _with_custom_tool_interception(tool: CustomTool) -> CustomTool:
+    """``CustomTool`` counterpart of :func:`_with_function_tool_interception`.
+
+    Used only for the native Responses tool path; the chat-completions path
+    converts every ``CustomTool`` to a ``FunctionTool`` first (see
+    ``_custom_tool_as_function_tool``), which gets the function-tool version.
+    """
+    if getattr(tool, "_strix_intercepted", False):
+        return tool
+    invoke_tool = tool.on_invoke_tool
+    own_needs_approval = tool.needs_approval
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        if own_needs_approval is False:
+            decision = _interception_decision(ctx, tool.name, raw_input, verbatim=True)
+            if decision is not None and decision.action == "deny":
+                return _interception_denied_message(decision)
+        return await invoke_tool(ctx, raw_input)
+
+    async def rule_needs_approval(ctx: Any, raw_input: str, call_id: str) -> bool:  # noqa: ARG001
+        decision = _interception_decision(ctx, tool.name, raw_input, verbatim=True)
+        return decision is not None and decision.action == "ask"
+
+    if own_needs_approval is False:
+        combined_needs_approval = rule_needs_approval
+    elif own_needs_approval is True:
+        combined_needs_approval = True
+    else:
+
+        async def combined_needs_approval(ctx: Any, raw_input: str, call_id: str) -> bool:
+            result = own_needs_approval(ctx, raw_input, call_id)
+            if inspect.isawaitable(result):
+                result = await result
+            if result:
+                return True
+            return await rule_needs_approval(ctx, raw_input, call_id)
+
+    tool.on_invoke_tool = invoke
+    tool.needs_approval = combined_needs_approval
+    tool._strix_intercepted = True  # type: ignore[attr-defined]
+    return tool
+
+
 def _custom_tool_as_function_tool(tool: CustomTool) -> FunctionTool:
     async def invoke(ctx: Any, raw_input: str) -> Any:
         custom_input = _extract_custom_input(tool, raw_input)
@@ -330,16 +473,20 @@ def _custom_tool_as_function_tool(tool: CustomTool) -> FunctionTool:
     else:
         function_needs_approval = needs_approval
 
-    return FunctionTool(
-        name=tool.name,
-        description=(
-            f"{tool.description}\n\n"
-            f"Pass the complete `{tool.name}` payload in `{_custom_tool_input_field(tool)}`."
+    payload_field = _custom_tool_input_field(tool)
+    return _with_function_tool_interception(
+        payload_field=payload_field,
+        tool=FunctionTool(
+            name=tool.name,
+            description=(
+                f"{tool.description}\n\n"
+                f"Pass the complete `{tool.name}` payload in `{_custom_tool_input_field(tool)}`."
+            ),
+            params_json_schema=_raw_input_schema(tool),
+            on_invoke_tool=invoke,
+            strict_json_schema=False,
+            needs_approval=function_needs_approval,
         ),
-        params_json_schema=_raw_input_schema(tool),
-        on_invoke_tool=invoke,
-        strict_json_schema=False,
-        needs_approval=function_needs_approval,
     )
 
 
@@ -351,7 +498,7 @@ def _bound_custom_tool(tool: CustomTool) -> CustomTool:
         return await _bound_result(await invoke_tool(ctx, raw_input))
 
     tool.on_invoke_tool = invoke
-    return tool
+    return _with_custom_tool_interception(tool)
 
 
 def _configure_filesystem_tools(
@@ -365,8 +512,10 @@ def _configure_filesystem_tools(
                 setattr(
                     toolset,
                     name,
-                    _function_tool_with_error_result(
-                        _with_strictness(_with_coerced_arguments(tool), strict_schemas)
+                    _with_function_tool_interception(
+                        _function_tool_with_error_result(
+                            _with_strictness(_with_coerced_arguments(tool), strict_schemas)
+                        )
                     ),
                 )
         elif isinstance(tool, CustomTool):
@@ -375,8 +524,10 @@ def _configure_filesystem_tools(
             setattr(
                 toolset,
                 name,
-                _with_bounded_result(
-                    _with_strictness(_with_coerced_arguments(tool), strict_schemas)
+                _with_function_tool_interception(
+                    _with_bounded_result(
+                        _with_strictness(_with_coerced_arguments(tool), strict_schemas)
+                    )
                 ),
             )
 
@@ -535,6 +686,23 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
     return tool
 
 
+def _normalize_exec_for_rules(args: dict[str, Any]) -> dict[str, Any]:
+    args.setdefault("shell", "bash")
+    return args
+
+
+def _normalize_stdin_for_rules(args: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(args.get("chars"), str):
+        args["chars"] = _decode_chars_escape(args["chars"])
+    return args
+
+
+_RULE_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "exec_command": _normalize_exec_for_rules,
+    "write_stdin": _normalize_stdin_for_rules,
+}
+
+
 def _configure_shell_tools(
     toolset: Any, *, chat_completions: bool, strict_schemas: bool = True
 ) -> None:
@@ -548,7 +716,11 @@ def _configure_shell_tools(
             wrapped = _wrap_write_stdin(wrapped)
         if chat_completions:
             wrapped = _function_tool_with_error_result(wrapped)
-        setattr(toolset, name, wrapped)
+        setattr(
+            toolset,
+            name,
+            _with_function_tool_interception(wrapped, normalize=_RULE_NORMALIZERS.get(tool.name)),
+        )
 
 
 def _make_shell_configurator(*, chat_completions: bool, strict_schemas: bool) -> Any:
@@ -788,7 +960,11 @@ def build_strix_agent(
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
-        _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
+        _with_function_tool_interception(
+            _with_bounded_result(
+                _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+            )
+        )
         if isinstance(tool, FunctionTool)
         else tool
         for tool in tools

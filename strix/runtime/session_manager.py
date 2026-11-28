@@ -33,7 +33,7 @@ from strix.runtime.deferred_session import DeferredSandboxClient, DeferredSandbo
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
+    from collections.abc import Awaitable, Callable
 
     from agents.sandbox.session import BaseSandboxSession
 
@@ -363,46 +363,75 @@ async def _resolve_extra_file_archive(
     return build_extra_file_archive(files, local_sources) if files else None
 
 
+def _source_mount_enabled() -> bool:
+    return os.environ.get("RECON_MOUNT_SOURCE", "1") not in ("0", "false", "no")
+
+
+def _source_member_filter(
+    arcname: str, host_path: Path
+) -> Callable[[tarfile.TarInfo], tarfile.TarInfo | None]:
+    """Drop skipped directories and make links that stay inside the source relative.
+
+    An absolute target, or one that leaves the tree and comes back by the host
+    directory's name, means nothing once the tree sits at another path.
+    """
+
+    def _filter(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        if set(info.name.split("/")) & _K8S_SOURCE_SKIP:
+            return None
+        if info.issym():
+            link = host_path / info.name[len(arcname) + 1 :]
+            target = link.resolve()
+            if target == host_path or host_path in target.parents:
+                info.linkname = os.path.relpath(target, link.parent.resolve())
+        return info
+
+    return _filter
+
+
 async def _hydrate_k8s_sources(session: Any, local_sources: list[dict[str, Any]]) -> None:
-    """Tar each local source into ``/workspace/<subdir>`` of a Kubernetes sandbox.
+    """Tar every local source into ``/workspace/<subdir>`` of a Kubernetes sandbox.
 
     The Docker backends copy manifest ``LocalDir`` entries at ``session.start()``;
     the Kubernetes backend has no source materialization, so a white-box run
-    would otherwise reach the agent without its tree. Best-effort: a copy
-    failure never breaks the run (route, GraphQL and SAST intel still reach the
-    agent as text). Gated on ``RECON_MOUNT_SOURCE`` (default on).
+    would otherwise reach the agent without its tree. All sources travel in one
+    tar stream. Any failure raises: a run that expects source must not start
+    without it. Gated on ``RECON_MOUNT_SOURCE`` (default on).
     """
-    if os.environ.get("RECON_MOUNT_SOURCE", "1") in ("0", "false", "no"):
+    if not _source_mount_enabled():
         return
 
-    def _skip_vcs(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
-        if set(info.name.split("/")) & _K8S_SOURCE_SKIP:
-            return None
-        return info
-
-    for src in local_sources:
-        ws = str(src.get("workspace_subdir") or "").strip()
-        host = str(src.get("source_path") or "").strip()
-        if not ws or not host:
-            continue
-        host_path = Path(host).expanduser().resolve()
-        if not host_path.exists():
-            logger.warning("source materialization: host path missing for %s: %s", ws, host)
-            continue
-        buf = io.BytesIO()
-        try:
-            with tarfile.open(fileobj=buf, mode="w") as tf:
-                tf.add(str(host_path), arcname=ws, filter=_skip_vcs)
-            nbytes = buf.getbuffer().nbytes
-            buf.seek(0)
-            await session.hydrate_workspace(buf)
-            logger.info("Materialized source into k8s pod: /workspace/%s (%d bytes)", ws, nbytes)
-        except Exception:  # noqa: BLE001 - best-effort; the run continues either way
-            logger.warning(
-                "source materialization failed for %s; continuing without mounted source",
-                ws,
-                exc_info=True,
+    subdirs: list[str] = []
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for src in local_sources:
+            ws = str(src.get("workspace_subdir") or "").strip()
+            host = str(src.get("source_path") or "").strip()
+            if not ws or not host:
+                continue
+            host_path = Path(host).expanduser().resolve()
+            if not host_path.exists():
+                raise FileNotFoundError(
+                    f"source materialization: host path missing for {ws}: {host}"
+                )
+            # A hard link into an earlier source would point outside this one's tree.
+            tf.inodes.clear()  # type: ignore[attr-defined]
+            tf.add(
+                str(host_path), arcname=ws, filter=_source_member_filter(ws.strip("/"), host_path)
             )
+            subdirs.append(ws)
+    if not subdirs:
+        return
+    nbytes = buf.getbuffer().nbytes
+    buf.seek(0)
+    hydrate = getattr(session, "hydrate_sources", None) or getattr(
+        getattr(session, "_inner", None), "hydrate_sources", None
+    )
+    if hydrate is not None:
+        await hydrate(buf, subdirs)
+    else:
+        await session.hydrate_workspace(buf)
+    logger.info("Materialized %d source tree(s) into k8s pod (%d bytes)", len(subdirs), nbytes)
 
 
 def _gateway_capture_client(client: Any, session: Any, scan_id: str) -> Any:
@@ -444,6 +473,24 @@ def _gateway_capture_client(client: Any, session: Any, scan_id: str) -> Any:
     return capture
 
 
+def _engagement_kwargs(backend: Any, engagement_id: str) -> dict[str, str]:
+    """``engagement_id`` for a backend that takes it, nothing for one that does not.
+
+    A backend registered with an older explicit signature (the k8s backend before it learned the
+    argument) would raise ``TypeError`` if handed a keyword it never declared.
+    """
+    if not engagement_id:
+        return {}
+    try:
+        params = inspect.signature(backend).parameters
+    except (TypeError, ValueError):
+        return {}
+    takes_it = "engagement_id" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    return {"engagement_id": engagement_id} if takes_it else {}
+
+
 async def create_or_reuse(  # noqa: PLR0915
     scan_id: str,
     *,
@@ -457,6 +504,7 @@ async def create_or_reuse(  # noqa: PLR0915
     gateway_spec_path: str = "",
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
+    engagement_id: str = "",
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
 
@@ -504,6 +552,12 @@ async def create_or_reuse(  # noqa: PLR0915
                 f"scan {scan_id!r}: cached session has gateway policy fingerprint "
                 f"{cached_fp!r} but caller supplied {fingerprint!r}; "
                 "tear down the session before changing the gateway policy"
+            )
+        if cached.get("_engagement_id", "") != engagement_id:
+            raise RuntimeError(
+                f"scan {scan_id!r}: cached session belongs to engagement "
+                f"{cached.get('_engagement_id', '')!r} but caller supplied {engagement_id!r}; "
+                "tear down the session first"
             )
         logger.info("Reusing existing sandbox session for scan %s", scan_id)
         return cached
@@ -573,6 +627,11 @@ async def create_or_reuse(  # noqa: PLR0915
 
     async def _bring_up() -> tuple[Any, Any]:
         report("Starting sandbox container")
+        # Only the Kubernetes backend takes sources, so it can size-check them
+        # before it creates any cluster object.
+        source_kwargs: dict[str, Any] = (
+            {"local_sources": local_sources} if is_k8s and _source_mount_enabled() else {}
+        )
         client, session = await _create_or_discard(
             backend(
                 image=image,
@@ -584,6 +643,8 @@ async def create_or_reuse(  # noqa: PLR0915
                 gateway_spec_path=gateway_spec_path,
                 gateway_spec_json=gateway_spec_json,
                 gateway_target_ports=normalized_ports,
+                **_engagement_kwargs(backend, engagement_id),
+                **source_kwargs,
             )
         )
         try:
@@ -634,6 +695,8 @@ async def create_or_reuse(  # noqa: PLR0915
                 asyncio.create_task(_caido_when_up(), name=f"caido-bootstrap-{scan_id}")
             ),
             "_gateway_policy_fingerprint": fingerprint,
+            "_engagement_id": engagement_id,
+            "_heartbeat_path": heartbeat_path,
         }
         _SESSION_CACHE[scan_id] = bundle
         logger.info("Sandbox session for scan %s deferred and cached", scan_id)
@@ -667,6 +730,8 @@ async def create_or_reuse(  # noqa: PLR0915
         "session": session,
         "caido_client": caido_client,
         "_gateway_policy_fingerprint": fingerprint,
+        "_engagement_id": engagement_id,
+        "_heartbeat_path": heartbeat_path,
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
@@ -714,37 +779,45 @@ async def cleanup(scan_id: str) -> None:
         logger.debug("cleanup(%s): no cached session", scan_id)
         return
 
-    caido_client = bundle.get("caido_client")
-    if caido_client is not None:
-        try:
-            await caido_client.aclose()
-        except Exception:  # noqa: BLE001
-            logger.debug("cleanup(%s): caido_client.aclose() raised", scan_id, exc_info=True)
-
-    # Wipe persisted browser cookies before the sandbox is deleted so abort/TTL
-    # teardown does not leave /workspace/.recon-auth behind when the volume
-    # outlives the process. A deferred session still coming up has none yet.
-    session = bundle.get("session")
-    pending = isinstance(session, DeferredSandboxSession) and session.pending
-    if session is not None and not pending and callable(getattr(session, "exec", None)):
-        try:
-            await purge_auth_state(session)
-        except Exception:  # noqa: BLE001 - never fail cleanup
-            logger.debug("cleanup(%s): purge_auth_state raised", scan_id, exc_info=True)
-
-    client = bundle["client"]
+    # Stopped last: until the sandbox is gone the reaper must keep seeing a live owner, or a retry
+    # could reap, recreate and then have its new CA volume deleted by this teardown.
+    heartbeat = bundle.get("_heartbeat")
     try:
-        await client.delete(bundle["session"])
-        logger.info("Cleaned up sandbox session for scan %s", scan_id)
-    except Exception:
-        logger.exception(
-            "cleanup(%s): client.delete raised; container may need manual reaping",
-            scan_id,
-        )
+        caido_client = bundle.get("caido_client")
+        if caido_client is not None:
+            try:
+                await caido_client.aclose()
+            except Exception:  # noqa: BLE001
+                logger.debug("cleanup(%s): caido_client.aclose() raised", scan_id, exc_info=True)
 
-    docker_client = getattr(client, "docker_client", None)
-    if docker_client is not None:
+        # Wipe persisted browser cookies before the sandbox is deleted so abort/TTL
+        # teardown does not leave /workspace/.recon-auth behind when the volume
+        # outlives the process. A deferred session still coming up has none yet.
+        session = bundle.get("session")
+        pending = isinstance(session, DeferredSandboxSession) and session.pending
+        if session is not None and not pending and callable(getattr(session, "exec", None)):
+            try:
+                await purge_auth_state(session)
+            except Exception:  # noqa: BLE001 - never fail cleanup
+                logger.debug("cleanup(%s): purge_auth_state raised", scan_id, exc_info=True)
+
+        client = bundle["client"]
         try:
-            docker_client.close()
-        except Exception:  # noqa: BLE001
-            logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
+            await client.delete(bundle["session"])
+            logger.info("Cleaned up sandbox session for scan %s", scan_id)
+        except Exception:
+            logger.exception(
+                "cleanup(%s): client.delete raised; container may need manual reaping",
+                scan_id,
+            )
+
+        docker_client = getattr(client, "docker_client", None)
+        if docker_client is not None:
+            try:
+                docker_client.close()
+            except Exception:  # noqa: BLE001
+                logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
+    finally:
+        if heartbeat is not None:
+            with contextlib.suppress(Exception):
+                await heartbeat.stop()

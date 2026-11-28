@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """SARIF 2.1.0 output for Strix vulnerability reports.
 
 Builds a GitHub code-scanning compatible SARIF document from Strix findings
@@ -55,6 +56,8 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+
+from strix.report.proof import is_validated
 
 
 logger = logging.getLogger(__name__)
@@ -243,7 +246,9 @@ def build_sarif_report(
                 _dropped_location_summary(report, dropped_location_count)
             )
 
-        rule_id = _rule_id(report)
+        # A lead gets its own rule: rule-level severity is what code-scanning shows, so a rule
+        # shared with a validated finding would present the lead at that finding's severity.
+        rule_id = _rule_id(report) + ("" if is_validated(report) else _LEAD_RULE_SUFFIX)
         if rule_id not in rules_by_id:
             rule_index_by_id[rule_id] = len(rules_by_id)
             rules_by_id[rule_id] = _build_rule(rule_id, report)
@@ -275,6 +280,10 @@ def build_sarif_report(
 
     if coverage:
         run["invocations"] = [_coverage_invocation(coverage)]
+
+    repo_bases = _repo_base_ids(results)
+    if repo_bases:
+        run["originalUriBaseIds"] = repo_bases
 
     run_properties: dict[str, Any] = {}
     if synthetic_location_count:
@@ -426,6 +435,9 @@ def _apply_repository_context(run: dict[str, Any], context: dict[str, Any]) -> N
 # ---------------------------------------------------------------------------
 
 
+_LEAD_RULE_SUFFIX = "-lead"
+
+
 def _build_rule(rule_id: str, report: dict[str, Any]) -> dict[str, Any]:
     """Build a SARIF rule descriptor from a Strix finding."""
     title = _string_value(report.get("title")) or rule_id
@@ -434,22 +446,24 @@ def _build_rule(rule_id: str, report: dict[str, Any]) -> dict[str, Any]:
 
     rule: dict[str, Any] = {
         "id": rule_id,
-        "name": _rule_name(rule_id, title),
+        "name": _rule_name(rule_id.removesuffix(_LEAD_RULE_SUFFIX), title),
         "shortDescription": {"text": title},
         "fullDescription": {"text": full_description},
-        "defaultConfiguration": {"level": _sarif_level(report.get("severity"))},
+        "defaultConfiguration": {"level": _report_level(report)},
         "help": {"text": help_text, "markdown": help_text},
     }
 
     properties: dict[str, Any] = {
         "security-severity": _security_severity(report),
     }
-    tags = _rule_tags(rule_id, report)
+    # A lead's rule id carries a suffix; the CWE tags and help link come from the base id.
+    base_id = rule_id.removesuffix(_LEAD_RULE_SUFFIX)
+    tags = _rule_tags(base_id, report)
     if tags:
         properties["tags"] = tags
     rule["properties"] = properties
 
-    help_uri = _help_uri_for(rule_id)
+    help_uri = _help_uri_for(base_id)
     if help_uri:
         rule["helpUri"] = help_uri
 
@@ -479,7 +493,7 @@ def _build_result(
     result: dict[str, Any] = {
         "ruleId": rule_id,
         "ruleIndex": rule_index,
-        "level": _sarif_level(report.get("severity")),
+        "level": _report_level(report),
         "message": {"text": message_text},
     }
     if locations:
@@ -522,6 +536,11 @@ def _result_properties(
     properties: dict[str, Any] = {
         "security-severity": _security_severity(report),
     }
+    if not is_validated(report):
+        # The level and score above are the lead's; the severity it claimed stays visible here.
+        properties["claimed_severity"] = _string_value(report.get("severity"))
+        properties["claimed_cvss"] = report.get("cvss")
+        properties["proof_status"] = _string_value(report.get("proof_status"))
     if class_fingerprint:
         # Surfaced at top level so cross-rename dismissal tooling can
         # filter alerts by it without parsing the nested strix.* tree.
@@ -618,7 +637,7 @@ def _build_fixes(report: dict[str, Any]) -> list[dict[str, Any]] | None:
 
         artifact_changes.append(
             {
-                "artifactLocation": {"uri": uri},
+                "artifactLocation": _artifact_location(location, uri),
                 "replacements": [
                     {
                         "deletedRegion": deleted_region,
@@ -829,7 +848,7 @@ def _build_physical_locations(raw_locations: Any) -> tuple[list[dict[str, Any]],
             region["snippet"] = {"text": snippet}
 
         physical_location: dict[str, Any] = {
-            "artifactLocation": {"uri": uri},
+            "artifactLocation": _artifact_location(location, uri),
             "region": region,
         }
         entry: dict[str, Any] = {"physicalLocation": physical_location}
@@ -841,6 +860,41 @@ def _build_physical_locations(raw_locations: Any) -> tuple[list[dict[str, Any]],
         locations.append(entry)
 
     return locations, dropped_location_count
+
+
+def _artifact_location(location: dict[str, Any], uri: str) -> dict[str, Any]:
+    """The SARIF artifact location for a code location: its URI, plus the repository as a
+    symbolic base (``uriBaseId``) when the location names one. Two repositories can hold the
+    same path, and the URI alone cannot tell them apart."""
+    from strix.tools.reporting.tool import _valid_repo_name  # noqa: PLC0415
+
+    artifact: dict[str, Any] = {"uri": uri}
+    repo = _string_value(location.get("repo"))
+    if repo and _valid_repo_name(repo):
+        artifact["uriBaseId"] = f"{_REPO_BASE_PREFIX}{repo}"
+    return artifact
+
+
+_REPO_BASE_PREFIX = "repo:"
+
+
+def _repo_base_ids(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``originalUriBaseIds`` entries for each repository base the locations or fixes use."""
+    found: dict[str, dict[str, Any]] = {}
+
+    def note(artifact: Any) -> None:
+        base = artifact.get("uriBaseId") if isinstance(artifact, dict) else None
+        if isinstance(base, str) and base.startswith(_REPO_BASE_PREFIX):
+            name = base.removeprefix(_REPO_BASE_PREFIX)
+            found.setdefault(base, {"description": {"text": f"Repository {name}"}})
+
+    for result in results:
+        for loc in result.get("locations") or []:
+            note((loc.get("physicalLocation") or {}).get("artifactLocation"))
+        for fix in result.get("fixes") or []:
+            for change in fix.get("artifactChanges") or []:
+                note(change.get("artifactLocation"))
+    return found
 
 
 def _sarif_uri(file_path: str) -> str | None:
@@ -986,9 +1040,12 @@ def _primary_fingerprint(
     """
     primary_physical = _first_physical_location(locations)
     uri = ""
+    uri_base = ""
     start_line: int | None = None
     if primary_physical:
-        uri = (primary_physical.get("artifactLocation") or {}).get("uri", "") or ""
+        artifact = primary_physical.get("artifactLocation") or {}
+        uri = artifact.get("uri", "") or ""
+        uri_base = artifact.get("uriBaseId", "") or ""
         region = primary_physical.get("region") or {}
         sl = region.get("startLine")
         if isinstance(sl, int) and sl >= 1:
@@ -1003,6 +1060,9 @@ def _primary_fingerprint(
 
     parts = [f"rule:{rule_id}"]
     if uri:
+        if uri_base:
+            # only a repository-qualified location adds this; every other location hashes as before
+            parts.append(f"base:{uri_base}")
         parts.append(f"uri:{uri}")
         if start_line is not None:
             # startLine in fingerprint is debatable: line shifts in
@@ -1121,11 +1181,20 @@ def _sarif_level(severity: Any) -> str:
     return _SEVERITY_TO_LEVEL.get(normalised, "note")
 
 
+def _report_level(report: dict[str, Any]) -> str:
+    """SARIF level for a report: a lead is a note whatever severity it claims."""
+    if not is_validated(report):
+        return "note"
+    return _sarif_level(report.get("severity"))
+
+
 def _security_severity(report: dict[str, Any]) -> str:
     """GitHub-compatible ``security-severity`` string in 0.0-10.0.
 
     Uses CVSS when present, otherwise falls back to the severity label.
     """
+    if not is_validated(report):
+        return _SEVERITY_TO_SCORE["info"]
     cvss = report.get("cvss")
     if cvss is not None:
         try:

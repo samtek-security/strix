@@ -1,17 +1,20 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Execution loop for addressable SDK-backed Strix agents."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import logging
 import re
+import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import cache
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from agents import ItemHelpers, MessageOutputItem, RunConfig, Runner
 from agents.exceptions import AgentsException, MaxTurnsExceeded, UserError
@@ -31,6 +34,17 @@ from strix.core.hooks import (
     SubagentBudgetReservedError,
 )
 from strix.core.inputs import child_initial_input
+from strix.core.interception import (
+    ApprovalGateway,
+    InterceptionDecision,
+    ask_deadline_at_from_context,
+    ask_timeout_from_context,
+    call_input,
+    evaluate,
+    evaluated_for,
+    gateway_from_context,
+    rules_from_context,
+)
 from strix.core.sessions import (
     enforce_image_budget,
     open_agent_session,
@@ -41,6 +55,7 @@ from strix.core.sessions import (
 )
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
+from strix.report.state import get_global_report_state
 from strix.skills import skill_turn_limit
 
 
@@ -262,6 +277,222 @@ async def _seed_and_prepare_first_input(
     return initial_input
 
 
+_ASK_POLL_INTERVAL_S = 5.0
+_ASK_INPUT_SUMMARY_MAX_CHARS = 4000
+
+
+def _interruption_input(item: Any, context: Any = None) -> tuple[str, bool]:
+    """The paused call's input text and whether it is opaque (to match verbatim)."""
+    raw = item.raw_item
+
+    def field(name: str) -> Any:
+        return raw.get(name) if isinstance(raw, dict) else getattr(raw, name, None)
+
+    # The text the rules matched when the call paused is the authority: the tool may
+    # normalise or unwrap its arguments before matching, and this item only holds what
+    # the model sent.
+    evaluated = evaluated_for(context, field("call_id") or field("id"))
+    if evaluated is not None:
+        return evaluated
+    # A function call carries ``arguments``; a native custom tool call carries a
+    # free-text ``input``.
+    arguments = field("arguments")
+    if isinstance(arguments, str):
+        return call_input(item.tool_name or "", arguments)
+    payload = field("input")
+    if isinstance(payload, str):
+        return payload, True
+    return "", False
+
+
+def _dedup_key(tool_name: str, input_text: str) -> str:
+    # surrogatepass: an opaque custom-tool input may hold a lone surrogate, which a
+    # strict encode rejects; hashing it must not abort the scan.
+    return hashlib.sha256(f"{tool_name}:{input_text}".encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _bounded_summary(text: str) -> str:
+    # Transport-safe: a lone surrogate cannot be encoded for the broker body.
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    if len(text) <= _ASK_INPUT_SUMMARY_MAX_CHARS:
+        return text
+    return text[:_ASK_INPUT_SUMMARY_MAX_CHARS] + "…(truncated)"
+
+
+def _unexplained_pause_rejection_message(tool_name: str) -> str:
+    return (
+        f"Denied: this run has no interception rule or approval channel to explain why "
+        f"{tool_name!r} was paused for approval; defaulting to deny."
+    )
+
+
+def _decision_rejection_message(decision: InterceptionDecision, outcome: str) -> str:
+    base = f"Denied by interception rule {decision.rule.id!r} ({outcome})."
+    return f"{base} {decision.rule.description}".strip() if decision.rule.description else base
+
+
+class _AskDeadlineError(Exception):
+    """The ask's deadline passed while waiting on the approval gateway."""
+
+
+async def _within(deadline: float, awaitable: Awaitable[Any]) -> Any:
+    """Await ``awaitable`` for no longer than the time left before ``deadline``
+    (a ``time.monotonic()`` instant). Every gateway call goes through here, so one
+    stalled request or poll cannot hold the run past the ask's deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        close = getattr(awaitable, "close", None)
+        if close is not None:
+            close()
+        raise _AskDeadlineError
+    try:
+        async with asyncio.timeout(remaining) as limit:
+            return await awaitable
+    except TimeoutError as exc:
+        # Only the ask's own deadline ends the ask. A TimeoutError the gateway
+        # raised itself (an HTTP client timeout, say) is an ordinary transient
+        # failure of that one call and keeps its normal handling.
+        if limit.expired():
+            raise _AskDeadlineError from exc
+        raise
+
+
+async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct outcome
+    gateway: ApprovalGateway,
+    *,
+    decision: InterceptionDecision,
+    tool_name: str,
+    input_text: str,
+    timeout: float,
+    report: Callable[[str], None] | None,
+) -> Literal["approved", "denied"]:
+    """Open (or join) a pending approval and poll it to a decision or a deadline.
+
+    One deadline, ``timeout`` seconds from now, bounds the whole ask: the request,
+    every poll and every sleep run inside it, and an approval that is read after
+    it has passed is denied, not honored. The engagement's budget is the reason
+    for the deadline, so a late "approved" must not run a tool past it.
+
+    ``report`` is pinged every poll, mirroring ``_run_coverage_on_exit``'s
+    progress pump: a legitimate multi-minute human wait must look like progress
+    to whatever keepalive/stall watchdog the host (Recon's Temporal activity)
+    has wrapped around this run, not like a hang.
+
+    A ``timeout`` of zero or less means the engagement has no budget left for a
+    human to answer: deny at once, without opening an approval nobody can act on.
+    """
+    if timeout <= 0:
+        logger.warning("interception ask for %s denied at once: no time left to wait", tool_name)
+        return "denied"
+    deadline = time.monotonic() + timeout
+    try:
+        approval_id = await _within(
+            deadline,
+            gateway.request(
+                dedup_key=_dedup_key(tool_name, input_text),
+                tool_name=tool_name,
+                tool_input_summary=_bounded_summary(input_text),
+                rule_id=decision.rule.id,
+                rule_description=decision.rule.description,
+                ttl_seconds=timeout,
+            ),
+        )
+    except _AskDeadlineError:
+        logger.warning("interception ask for %s: deadline passed opening the request", tool_name)
+        return "denied"
+    except Exception:
+        logger.exception("interception ask: could not open an approval request for %s", tool_name)
+        return "denied"
+
+    while True:
+        if report is not None:
+            with contextlib.suppress(Exception):
+                report(f"awaiting approval for {tool_name}")
+        try:
+            status = await _within(deadline, gateway.poll(approval_id))
+        except _AskDeadlineError:
+            status = "expired"
+        except Exception:
+            logger.exception("interception ask: approval poll failed for %s", approval_id)
+            status = "pending"
+        # Recheck after the I/O, immediately before honoring anything: a poll that
+        # returned late must not turn into an approval the deadline already ended.
+        remaining = deadline - time.monotonic()
+        if status == "approved" and remaining > 0:
+            return "approved"
+        if status == "approved":
+            logger.warning(
+                "interception ask: approval %s for %s arrived after the deadline; expired",
+                approval_id,
+                tool_name,
+            )
+            return "denied"
+        if status == "denied":
+            return "denied"
+        if status == "expired" or remaining <= 0:
+            logger.warning(
+                "interception ask: approval %s for %s expired after %.0fs; defaulting to deny",
+                approval_id,
+                tool_name,
+                timeout,
+            )
+            return "denied"
+        await asyncio.sleep(min(_ASK_POLL_INTERVAL_S, remaining))
+
+
+async def _resolve_interruptions(
+    stream: Any,
+    *,
+    context: dict[str, Any],
+    report: Callable[[str], None] | None,
+) -> Any:
+    """Approve or reject every pending interruption on ``stream``, returning a resumable state.
+
+    An interruption this run cannot explain — the rule that caused it is gone
+    (rules changed mid-run), or a tool paused on its own intrinsic need with no
+    rule and no approval channel configured — is rejected outright: a pause
+    nothing here can account for defaults to deny, not to guessing allow.
+
+    Identical calls in one turn (same tool, same input) are asked once: the
+    first decision resolves every one of them, instead of the later calls each
+    opening an approval after the first had already closed.
+    """
+    state = stream.to_state()
+    gateway = gateway_from_context(context)
+    configured_timeout = ask_timeout_from_context(context)
+    deadline_at = ask_deadline_at_from_context(context)
+    rules = rules_from_context(context)
+    outcomes: dict[str, Literal["approved", "denied"]] = {}
+    for item in stream.interruptions:
+        tool_name = item.tool_name or ""
+        input_text, verbatim = _interruption_input(item, context)
+        decision = evaluate(rules, tool_name, input_text, verbatim=verbatim)
+        if decision is None or decision.action != "ask" or gateway is None:
+            state.reject(item, rejection_message=_unexplained_pause_rejection_message(tool_name))
+            continue
+        key = _dedup_key(tool_name, input_text)
+        if key not in outcomes:
+            # What is left is measured when this ask is made, never reused from an
+            # earlier one: a late or concurrent ask must not outlast the budget.
+            timeout = configured_timeout
+            if deadline_at is not None:
+                timeout = min(timeout, deadline_at - time.time())
+            outcomes[key] = await _wait_for_human_decision(
+                gateway,
+                decision=decision,
+                tool_name=tool_name,
+                input_text=input_text,
+                timeout=timeout,
+                report=report,
+            )
+        outcome = outcomes[key]
+        if outcome == "approved":
+            state.approve(item)
+        else:
+            state.reject(item, rejection_message=_decision_rejection_message(decision, outcome))
+    return state
+
+
 async def run_agent_loop(
     *,
     agent: Any,
@@ -300,7 +531,7 @@ async def run_agent_loop(
         request_log.reset_call_context(token)
 
 
-async def _run_agent_loop(
+async def _run_agent_loop(  # noqa: PLR0912
     *,
     agent: Any,
     initial_input: Any,
@@ -321,6 +552,16 @@ async def _run_agent_loop(
         interrupt_on_message=interactive,
         resumable=interactive,
     )
+    # A start_parked interactive resume skips the seed below and
+    # _run_until_lifecycle entirely, going straight to wait_for_message with
+    # nothing left to write - turn_settled's default (settled) is already
+    # correct for it, and clearing it here would leave it stuck unsettled
+    # with nothing that will ever set it again. Every other path does write
+    # (the seed, if nothing else), so it needs the same unsettled-until-
+    # proven-otherwise treatment as a cycle: default is "nothing in flight
+    # yet," not "necessarily settled."
+    if not (start_parked and interactive):
+        await coordinator.mark_turn_unsettled(agent_id)
     result: RunResultBase | None = None
 
     first_cycle_input = await _seed_and_prepare_first_input(
@@ -331,9 +572,11 @@ async def _run_agent_loop(
     reserve_stopped = coordinator.reserve_stopped
     if budget_stopped:
         await coordinator.set_status(agent_id, "stopped")
+        await coordinator.mark_turn_settled(agent_id)
         raise BudgetExceededError("scan budget reached")
     if reserve_stopped and context.get("parent_id") is not None:
         await coordinator.set_status(agent_id, "stopped")
+        await coordinator.mark_turn_settled(agent_id)
         raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
 
     if reserve_stopped and start_parked and interactive and context.get("parent_id") is None:
@@ -432,6 +675,7 @@ async def spawn_child_agent(
     task: str,
     skills: list[str],
     parent_history: list[Any],
+    class_key: str | None = None,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -447,6 +691,7 @@ async def spawn_child_agent(
         parent_id,
         task=task,
         skills=skills,
+        class_key=class_key or coordinator.metadata.get(parent_id, {}).get("class_key"),
     )
 
     await _start_child_runner(
@@ -568,7 +813,7 @@ async def respawn_subagents(
 _INTERACTIVE_TOOL_RECOVERY_LIMIT = 3
 
 
-async def _run_until_lifecycle(
+async def _run_until_lifecycle(  # noqa: PLR0912
     agent: Any,
     coordinator: AgentCoordinator,
     agent_id: str,
@@ -601,10 +846,15 @@ async def _run_until_lifecycle(
     while True:
         if coordinator.budget_stopped:
             await coordinator.set_status(agent_id, "stopped")
+            # Terminal from here - nothing more will be written for this
+            # agent, so a concurrent stop_agent should not wait out the full
+            # evidence timeout only to find this exact thing true anyway.
+            await coordinator.mark_turn_settled(agent_id)
             raise BudgetExceededError("scan budget reached")
 
         if coordinator.reserve_stopped and context.get("parent_id") is not None:
             await coordinator.set_status(agent_id, "stopped")
+            await coordinator.mark_turn_settled(agent_id)
             raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
 
         try:
@@ -642,11 +892,20 @@ async def _run_until_lifecycle(
             # point is already in its session. Once resumed, the same call goes
             # out with nothing added to the conversation.
             await coordinator.wait_for_budget_resume(agent_id, parked_epoch=exc.resume_epoch)
-            if (
-                not coordinator.budget_stopped
-                and await _agent_status(coordinator, agent_id) != "running"
-            ):
-                # Stopped while parked (operator stop or a parent's stop_agent).
+            # bool(...) defeats a mypy false positive: it narrows this property
+            # to False from the loop's earlier check and doesn't widen it back
+            # even though trigger_budget_stop() could have set it True during
+            # the await above.
+            budget_stopped = bool(coordinator.budget_stopped)
+            if budget_stopped:
+                # The top of this loop raises BudgetExceededError on the next
+                # pass regardless of this agent's own status, so there is no
+                # new cycle to guard here - just the mailbox write below.
+                await coordinator.mark_turn_unsettled(agent_id)
+            elif not await coordinator.try_claim_next_cycle(agent_id):
+                # Stopped while parked (operator stop or a parent's
+                # stop_agent) - checked and unsettled atomically, so a stop
+                # landing right at this boundary can't be missed.
                 await coordinator.reset_recovery(agent_id)
                 return result
             await coordinator.consume_pending(agent_id)
@@ -677,6 +936,16 @@ async def _run_until_lifecycle(
         if recoveries >= recovery_limit:
             return await _exhausted_recovery(coordinator, agent_id, result, interactive=interactive)
 
+        # The previous _run_cycle call already settled (mark_turn_settled
+        # fired on its way out), and the status check above only confirms
+        # "running" as of that moment - record_recovery/_log_recovery each
+        # cross an await, any of which a stop can land in. try_claim_next_cycle
+        # re-checks status and clears turn_settled in the same lock
+        # acquisition, so nothing can land in between the two: the nudge
+        # write below (and the whole next turn it triggers) is covered.
+        if not await coordinator.try_claim_next_cycle(agent_id):
+            await coordinator.reset_recovery(agent_id)
+            return result
         input_data = await _append_tool_required_message(
             session=session,
             context=context,
@@ -811,6 +1080,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     while True:
         stream: Any = None
         pre_run_items: list[Any] = []
+        # Before any pre-stream work (which can itself write to the session via
+        # compaction) touches this cycle, so a stop landing right here is never
+        # read back as "settled" from the previous cycle's signal.
+        await coordinator.mark_turn_unsettled(agent_id)
         try:
             await coordinator.mark_running(agent_id)
             if session is not None:
@@ -835,49 +1108,71 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 session=session,
                 hooks=hooks,
             )
-            await coordinator.attach_stream(agent_id, stream)
-            try:
+            report = context.get("status_sink")
+            report = report if callable(report) else None
+            while True:
+                await coordinator.attach_stream(agent_id, stream)
                 try:
-                    async for event in stream.stream_events():
-                        if event_sink is not None:
-                            try:
-                                event_sink(agent_id, event)
-                            except Exception:
-                                logger.exception("stream event sink failed for %s", agent_id)
-                    if stream.run_loop_exception is not None:
-                        raise stream.run_loop_exception
-                    if refusal := _structured_provider_refusal(stream):
-                        raise ProviderRefusalError(refusal)
-                except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
-                    raise
-                except RuntimeError as stream_exc:
-                    if "after shutdown" not in str(stream_exc):
+                    try:
+                        async for event in stream.stream_events():
+                            if event_sink is not None:
+                                try:
+                                    event_sink(agent_id, event)
+                                except Exception:
+                                    logger.exception("stream event sink failed for %s", agent_id)
+                        if stream.run_loop_exception is not None:
+                            raise stream.run_loop_exception
+                        if refusal := _structured_provider_refusal(stream):
+                            raise ProviderRefusalError(refusal)
+                    except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
                         raise
-                    logger.warning(
-                        "Ignoring LiteLLM end-of-stream shutdown race for %s",
-                        agent_id,
-                    )
-                except _teardown_sandbox_errors():
-                    if not coordinator.is_shutting_down:
-                        raise
-                    logger.warning(
-                        "Ignoring sandbox container error during teardown for %s",
-                        agent_id,
-                        exc_info=True,
-                    )
-            finally:
-                await coordinator.detach_stream(agent_id, stream)
+                    except RuntimeError as stream_exc:
+                        if "after shutdown" not in str(stream_exc):
+                            raise
+                        logger.warning(
+                            "Ignoring LiteLLM end-of-stream shutdown race for %s",
+                            agent_id,
+                        )
+                    except _teardown_sandbox_errors():
+                        if not coordinator.is_shutting_down:
+                            raise
+                        logger.warning(
+                            "Ignoring sandbox container error during teardown for %s",
+                            agent_id,
+                            exc_info=True,
+                        )
+                finally:
+                    await coordinator.detach_stream(agent_id, stream)
+
+                if not getattr(stream, "interruptions", None):
+                    break
+                # The SDK paused this turn for one or more gated tool calls (see
+                # strix.core.interception): resolve each via its rule + the run's
+                # approval gateway (or reject outright with no explanation for
+                # one), then resume the SAME turn with the decisions applied.
+                # Not a new _run_cycle iteration — the outer retry/recovery
+                # counters below must not see this as a fresh attempt.
+                resumed_state = await _resolve_interruptions(stream, context=context, report=report)
+                stream = Runner.run_streamed(
+                    agent,
+                    input=resumed_state,
+                    run_config=_with_image_scrub(run_config, context),
+                    session=session,
+                    hooks=hooks,
+                )
         except BudgetPausedError as exc:
             logger.info("agent %s paused at the scan budget limit: %s", agent_id, exc)
             if coordinator.budget_policy == "pause" or exc.operator_pause:
                 await coordinator.park_for_budget(agent_id)
             else:
                 await coordinator.pause_for_budget(agent_id)
+            await coordinator.mark_turn_settled(agent_id)
             raise
         except SubagentBudgetReservedError as exc:
             logger.info("sub-agent %s stopped at the budget reserve: %s", agent_id, exc)
             await coordinator.set_status(agent_id, "stopped")
             await _notify_root_on_budget_reserve(coordinator)
+            await coordinator.mark_turn_settled(agent_id)
             raise
         except BudgetExceededError as exc:
             logger.info(
@@ -885,6 +1180,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             )
             await coordinator.set_status(agent_id, "stopped")
             await coordinator.trigger_budget_stop()
+            await coordinator.mark_turn_settled(agent_id)
             raise
         except Exception as exc:
             if image_strips < 3 and session is not None and _is_image_rejection(exc):
@@ -946,6 +1242,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     agent_id, "failed", error=request_log.failure_text(exc)
                 )
                 await notify_parent_on_terminal(coordinator, agent_id, "failed")
+                await coordinator.mark_turn_settled(agent_id)
                 return None
             if isinstance(exc, MaxTurnsExceeded):
                 status: Status = "stopped"
@@ -967,10 +1264,12 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             # the dead child can no longer send.
             await coordinator.set_status(agent_id, status, error=error_text)
             await notify_parent_on_terminal(coordinator, agent_id, status)
+            await coordinator.mark_turn_settled(agent_id)
             if not interactive:
                 raise
             return None
         else:
+            await coordinator.mark_turn_settled(agent_id)
             return cast("RunResultBase | None", stream)
 
 
@@ -1213,7 +1512,21 @@ async def _start_child_runner(
 ) -> None:
     session = open_agent_session(child_id, agents_db_path)
     sessions_to_close.append(session)
-    await coordinator.attach_runtime(child_id, session=session, resumable=interactive)
+    class_key = coordinator.metadata.get(child_id, {}).get("class_key")
+    report_state = get_global_report_state()
+    if class_key and report_state is not None:
+        report_state.agent_class_keys[child_id] = class_key
+    # The runner has not started, but it will write to this session (the seed
+    # at least). Leaving turn_settled at its settled default would let a stop in
+    # this window report the empty session as final, so it is cleared in the
+    # same lock acquisition that attaches the runtime. run_agent_loop applies
+    # the same condition when it starts.
+    await coordinator.attach_runtime(
+        child_id,
+        session=session,
+        resumable=interactive,
+        unsettled=not (start_parked and interactive),
+    )
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
     child_ctx["agent_id"] = child_id
