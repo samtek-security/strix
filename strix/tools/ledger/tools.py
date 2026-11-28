@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import tempfile
 import threading
 import uuid
@@ -131,8 +132,6 @@ def _ensure_engine_on_path() -> None:
     The Strix venv normally has it on sys.path already; this is a safety net for
     hosts where the tool module is imported from an unusual CWD.
     """
-    import sys
-
     here = Path(__file__).resolve()
     # engine/ is the ancestor above third_party/strix/reconcore/tools/ledger/.
     engine_dir = here.parents[5]
@@ -141,8 +140,7 @@ def _ensure_engine_on_path() -> None:
 
 
 def _ctx_dict(ctx: RunContextWrapper) -> dict[str, Any]:
-    inner = ctx.context if isinstance(ctx.context, dict) else {}
-    return inner
+    return ctx.context if isinstance(ctx.context, dict) else {}
 
 
 def _broker_config(inner: dict[str, Any]) -> dict[str, str]:
@@ -154,7 +152,9 @@ def _broker_config(inner: dict[str, Any]) -> dict[str, str]:
     still allowing an env-only fallback for local/dev runs.
     """
     return {
-        "engagement_id": str(inner.get("engagement_id") or os.environ.get("RECON_ENGAGEMENT_ID", "")),
+        "engagement_id": str(
+            inner.get("engagement_id") or os.environ.get("RECON_ENGAGEMENT_ID", ""),
+        ),
         "token": str(inner.get("broker_token") or os.environ.get("RECON_BROKER_TOKEN", "")),
         "base_url": str(inner.get("broker_url") or os.environ.get("RECON_BROKER_URL", "")),
         "owner": str(inner.get("agent_id") or "agent"),
@@ -218,7 +218,9 @@ def _exc_classes() -> tuple[type[Exception], ...]:
                 ExecutionStale,
                 ExecutionBounds,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - 2026-11-25: deliberately broad; any failure
+            # resolving the broker's exception classes (missing module, mismatched
+            # version, etc.) must fall back to generic Exception matching, not crash.
             _EXC_CACHE = ()
     return _EXC_CACHE
 
@@ -295,14 +297,16 @@ async def list_execution_cases(
         for c in data.get("cases", [])
         if isinstance(c, dict)
     ]
-    return _ok({
-        "success": True,
-        "revision_id": revision_id,
-        "revision_num": revision_num,
-        "cases": cases,
-        "next_cursor": data.get("next_cursor", ""),
-        "count": len(cases),
-    })
+    return _ok(
+        {
+            "success": True,
+            "revision_id": revision_id,
+            "revision_num": revision_num,
+            "cases": cases,
+            "next_cursor": data.get("next_cursor", ""),
+            "count": len(cases),
+        }
+    )
 
 
 # ── Tool 2: reserve_execution_cases ───────────────────────────────────────────
@@ -452,18 +456,23 @@ async def record_execution_verdict(
         _lease_cache.pop(lease_id, None)
     _persist_leases()
     receipt = data.get("receipt") or {}
-    return _ok({
-        "success": True,
-        "receipt_id": receipt.get("id", rid),
-        "duplicate": bool(data.get("duplicate", False)),
-        "generation": receipt.get("generation", generation),
-        "outcome": receipt.get("outcome", outcome),
-    })
+    return _ok(
+        {
+            "success": True,
+            "receipt_id": receipt.get("id", rid),
+            "duplicate": bool(data.get("duplicate", False)),
+            "generation": receipt.get("generation", generation),
+            "outcome": receipt.get("outcome", outcome),
+        }
+    )
 
 
 # ── Tool 4: reconcile_execution_leases ────────────────────────────────────────
 @function_tool(timeout=30)
-async def reconcile_execution_leases(
+async def reconcile_execution_leases(  # noqa: PLR0912 - 2026-11-25: the branch
+    # count is the active/expired/drift classification matrix; splitting it up
+    # risks the broker-state logic it exists to keep legible, out of scope for
+    # a lint-only pass.
     ctx: RunContextWrapper,
     revision_id: str,
     revision_num: int,
@@ -544,42 +553,52 @@ async def reconcile_execution_leases(
             if lease_owner == owner and lease_id_b == lease_id and gen_b == gen:
                 active.append({**rec, "broker_status": status, "broker_generation": gen_b})
             elif lease_owner != owner:
-                drift.append({
-                    **rec,
-                    "reason": "leased_by_other_owner",
-                    "broker_owner": lease_owner,
-                    "broker_status": status,
-                })
+                drift.append(
+                    {
+                        **rec,
+                        "reason": "leased_by_other_owner",
+                        "broker_owner": lease_owner,
+                        "broker_status": status,
+                    }
+                )
             elif lease_id_b != lease_id:
-                drift.append({
-                    **rec,
-                    "reason": "lease_id_mismatch",
-                    "broker_lease_id": lease_id_b,
-                    "broker_status": status,
-                })
+                drift.append(
+                    {
+                        **rec,
+                        "reason": "lease_id_mismatch",
+                        "broker_lease_id": lease_id_b,
+                        "broker_status": status,
+                    }
+                )
             else:  # generation differs
-                drift.append({
-                    **rec,
-                    "reason": "generation_mismatch",
-                    "broker_generation": gen_b,
-                    "broker_status": status,
-                })
+                drift.append(
+                    {
+                        **rec,
+                        "reason": "generation_mismatch",
+                        "broker_generation": gen_b,
+                        "broker_status": status,
+                    }
+                )
         elif status == "terminal":
             expired_or_terminal.append({**rec, "broker_status": status})
         else:
             # eligible/ineligible with no lease -> the lease expired or was
             # finalized and the case returned to the pool.
-            expired_or_terminal.append({
-                **rec,
-                "broker_status": status,
-                "reason": "lease_no_longer_held",
-            })
+            expired_or_terminal.append(
+                {
+                    **rec,
+                    "broker_status": status,
+                    "reason": "lease_no_longer_held",
+                }
+            )
 
-    return _ok({
-        "success": True,
-        "reconciled": True,
-        "active": active,
-        "expired_or_terminal": expired_or_terminal,
-        "drift": drift,
-        "cached_count": len(cached),
-    })
+    return _ok(
+        {
+            "success": True,
+            "reconciled": True,
+            "active": active,
+            "expired_or_terminal": expired_or_terminal,
+            "drift": drift,
+            "cached_count": len(cached),
+        }
+    )

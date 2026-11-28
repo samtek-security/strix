@@ -50,18 +50,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac
 import io
 import json
 import logging
+import math
 import os
 import re
 import shlex
 import shutil
+import struct
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Protocol
 from urllib.parse import urlsplit
+
 
 logger = logging.getLogger(__name__)
 
@@ -128,13 +134,16 @@ def _out(res: _ExecResult) -> str:
 
 
 async def _run(
-    session: Any, *cmd: str, shell: bool = False, timeout: float = 45.0,
+    session: Any,
+    *cmd: str,
+    shell: bool = False,
+    timeout: float = 45.0,
 ) -> tuple[bool, str]:
     """One sandbox exec; returns (ok, stdout_text). Never raises."""
     try:
         res = await session.exec(*cmd, shell=shell, timeout=timeout)
         return res.exit_code == 0, _out(res)
-    except Exception:  # noqa: BLE001 - preflight is best-effort; a failed exec is just "not ok"
+    except Exception:  # preflight is best-effort; a failed exec is just "not ok"
         logger.exception("auth preflight exec failed: %s", cmd[:1])
         return False, ""
 
@@ -149,16 +158,16 @@ def purge_auth_state_dir(path: str | None = None) -> None:
     try:
         if not target:
             return
-        if os.path.islink(target):
+        if os.path.islink(target):  # noqa: PTH114 - 2026-11-28: Path would drop a trailing slash
             # Unlink the link only — never rmtree through it. A planted
             # `.recon-auth` -> `/workspace` would otherwise delete the sandbox.
-            os.unlink(target)
+            os.unlink(target)  # noqa: PTH108 - 2026-11-28: Path would drop a trailing slash
             return
-        if os.path.isdir(target):
+        if os.path.isdir(target):  # noqa: PTH112 - 2026-11-28: Path would drop a trailing slash
             shutil.rmtree(target, ignore_errors=True)
         elif os.path.lexists(target):
-            os.unlink(target)
-    except Exception:  # noqa: BLE001 - host-side TTL/test helper; never raise
+            os.unlink(target)  # noqa: PTH108 - 2026-11-28: Path would drop a trailing slash
+    except Exception:  # host-side TTL/test helper; never raise
         logger.exception("purge_auth_state_dir failed for %s", target)
 
 
@@ -169,7 +178,7 @@ async def purge_auth_state(session: Any) -> bool:
     try:
         ok, _ = await _run(session, "rm", "-rf", "--", _STATE_DIR)
         return bool(ok)
-    except Exception:  # noqa: BLE001 - abort/TTL teardown must not fail cleanup
+    except Exception:  # abort/TTL teardown must not fail cleanup
         logger.exception("purge_auth_state failed")
         return False
 
@@ -242,8 +251,10 @@ def _oidc_handoff_enabled() -> bool:
     if os.environ.get("RECON_AUTH_OIDC_HANDOFF", "0").strip() != "1":
         return False
     if os.environ.get("RECON_ENV_CLASS", "").strip().lower() not in _OIDC_HANDOFF_ENV_CLASSES:
-        logger.warning("RECON_AUTH_OIDC_HANDOFF=1 ignored: RECON_ENV_CLASS is not an explicit "
-                       "non-production class")
+        logger.warning(
+            "RECON_AUTH_OIDC_HANDOFF=1 ignored: RECON_ENV_CLASS is not an explicit "
+            "non-production class"
+        )
         return False
     return True
 
@@ -327,7 +338,8 @@ def _is_https_approved_provider(url: str, flow: dict[str, Any]) -> bool:
     except ValueError:
         return False
     return parts.scheme.lower() == "https" and _is_approved_oidc_host(
-        (parts.hostname or "").lower(), flow)
+        (parts.hostname or "").lower(), flow
+    )
 
 
 def _looks_like_oidc_redirect(login_url: str, current_url: str, flow: dict[str, Any]) -> bool:
@@ -350,7 +362,10 @@ def _looks_like_oidc_redirect(login_url: str, current_url: str, flow: dict[str, 
 
 
 async def _check_oidc_handoff(
-    session: Any, session_name: str, login_url: str, flow: dict[str, Any],
+    session: Any,
+    session_name: str,
+    login_url: str,
+    flow: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Check whether we are sitting on an approved external identity provider's page rather than
     just having failed. Returns an enrichment dict (``needs_agent_oidc``, ``oidc_provider_url``)
@@ -358,7 +373,8 @@ async def _check_oidc_handoff(
     if not _oidc_handoff_enabled() or not _can_prove_login(flow):
         return None
     ok_url, cur_url = await _run(
-        session, "recon-browser", "--session-name", session_name, "get", "url")
+        session, "recon-browser", "--session-name", session_name, "get", "url"
+    )
     if ok_url and cur_url and _looks_like_oidc_redirect(login_url, cur_url, flow):
         # Origin only, never the full URL: a real provider redirect can carry a one-time
         # sessionToken/login_hint/etc in its query string, and this value lands in the result,
@@ -386,7 +402,11 @@ def _parse_success_condition(cond: str) -> tuple[str, str]:
 
 
 async def _do_login(
-    session: Any, flow: dict[str, Any], slug: str, session_name: str, username: str,
+    session: Any,
+    flow: dict[str, Any],
+    slug: str,
+    session_name: str,
+    username: str,
     pre_submit: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[bool, str]:
     """Deterministic form login via recon-browser's auth vault. The password is piped from the
@@ -402,12 +422,14 @@ async def _do_login(
         f"auth save {shlex.quote(slug)} --url {shlex.quote(login_url)} "
         f"--username {shlex.quote(username)} --password-stdin"
     )
-    saved_ok, _ = await _run(session, save_cmd, shell=True)
+    saved_ok, _ = await _run(session, save_cmd, shell=True)  # noqa: S604 - 2026-11-28: quoted above
     if not saved_ok:
         return False, "recon-browser auth save failed (login recipe not stored)"
     if pre_submit is not None:
         await pre_submit()
-    login_ok, out = await _run(session, "recon-browser", "--session-name", session_name, "auth", "login", slug)
+    login_ok, out = await _run(
+        session, "recon-browser", "--session-name", session_name, "auth", "login", slug
+    )
     if not login_ok:
         # Do NOT surface raw CLI stdout in the reason: it is persisted + shown to the agent, and a
         # failing auth CLI can echo the vault/credential material. Log detail at debug only.
@@ -452,7 +474,8 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
     read, non-JSON, an empty cookie jar - returns "". No string-substring fallback: a bogus file
     must not count as a session."""
     save_ok, _ = await _run(
-        session, "recon-browser", "--session-name", session_name, "state", "save", state_path)
+        session, "recon-browser", "--session-name", session_name, "state", "save", state_path
+    )
     cat_ok, cat = await _run(session, "cat", state_path)
     if not (save_ok and cat_ok):
         return ""
@@ -465,7 +488,11 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
 
 
 async def _verify(
-    session: Any, flow: dict[str, Any], session_name: str, state_path: str, target_url: str,
+    session: Any,
+    flow: dict[str, Any],
+    session_name: str,
+    state_path: str,
+    target_url: str,
 ) -> dict[str, Any]:
     """Three-part fail-closed verification. Returns a checks dict + overall `authenticated`."""
     checks: dict[str, Any] = {}
@@ -474,15 +501,18 @@ async def _verify(
     # a provider page can satisfy url_contains/element_present while provider cookies satisfy
     # saved_state. Look BEFORE any probe navigates away, and fail everything if so.
     on_page, current = await _run(
-        session, "recon-browser", "--session-name", session_name, "get", "url")
+        session, "recon-browser", "--session-name", session_name, "get", "url"
+    )
     out_of_scope = bool(on_page) and not _landing_in_scope(current, flow)
     if not on_page or out_of_scope or _is_known_provider_url(current, flow):
         # Fail closed: if the page cannot even be read, we cannot tell that this is not still the
         # provider, and every later check could pass on it.
         return {
-            "authenticated": False, "state_text": "",
+            "authenticated": False,
+            "state_text": "",
             "checks": {
-                "on_identity_provider": bool(on_page) and not out_of_scope, "saved_state": False,
+                "on_identity_provider": bool(on_page) and not out_of_scope,
+                "saved_state": False,
                 "protected_probe": False,
             },
         }
@@ -507,16 +537,21 @@ async def _verify(
         ok, url = await _run(session, "recon-browser", "--session-name", session_name, "get", "url")
         success_ok = ok and val in url
     elif kind == "element_present" and val:
-        ok, snap = await _run(session, "recon-browser", "--session-name", session_name, "snapshot", "-i")
+        ok, snap = await _run(
+            session, "recon-browser", "--session-name", session_name, "snapshot", "-i"
+        )
         success_ok = ok and val.lower() in snap.lower()
     elif kind == "api_ok" and val:
         base = target_url.rstrip("/")
         probe = base + ("" if val.startswith("/") else "/") + val
         ok, _ = await _run(session, "recon-browser", "--session-name", session_name, "open", probe)
         _, purl = await _run(session, "recon-browser", "--session-name", session_name, "get", "url")
-        success_ok = (ok and not _LOGIN_PAGE_RE.search(purl)
-                      and not _is_known_provider_url(purl, flow)
-                      and _landing_in_scope(purl, flow))
+        success_ok = (
+            ok
+            and not _LOGIN_PAGE_RE.search(purl)
+            and not _is_known_provider_url(purl, flow)
+            and _landing_in_scope(purl, flow)
+        )
     elif declared:
         # A condition WAS declared but we can't evaluate it (unknown kind / empty value). Fail
         # closed - never silently downgrade a declared gate to probe-only.
@@ -527,16 +562,24 @@ async def _verify(
     # (3) protected probe: load the target under the session; authenticated => not bounced to login.
     probe_ok = False
     if target_url:
-        ok, _ = await _run(session, "recon-browser", "--session-name", session_name, "open", target_url)
-        got, url = await _run(session, "recon-browser", "--session-name", session_name, "get", "url")
-        probe_ok = (ok and got and not _LOGIN_PAGE_RE.search(url or "")
-                    and not _is_known_provider_url(url, flow)
-                    and _landing_in_scope(url, flow))
+        ok, _ = await _run(
+            session, "recon-browser", "--session-name", session_name, "open", target_url
+        )
+        got, url = await _run(
+            session, "recon-browser", "--session-name", session_name, "get", "url"
+        )
+        probe_ok = (
+            ok
+            and got
+            and not _LOGIN_PAGE_RE.search(url or "")
+            and not _is_known_provider_url(url, flow)
+            and _landing_in_scope(url, flow)
+        )
     checks["protected_probe"] = probe_ok
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none
     # was declared) AND the protected probe. Any missing signal => not authenticated.
-    sem_ok = checks["success_condition"] if "success_condition" in checks else probe_ok
+    sem_ok = checks.get("success_condition", probe_ok)
     authenticated = bool(cookies_ok and sem_ok and probe_ok)
     state_text = ""
     if authenticated:
@@ -555,14 +598,18 @@ def _safe_mfa_timeout(raw: str | None, default: float = 90.0) -> float:
         v = float(raw) if raw and raw.strip() else default
     except (TypeError, ValueError):
         return default
-    if v != v or v in (float("inf"), float("-inf")):  # NaN / inf
+    if not math.isfinite(v):
         return default
     return max(1.0, min(v, 600.0))
 
 
 async def _complete_email_mfa(
-    session: Any, flow: dict[str, Any], session_name: str, since_epoch: float,
-    target_url: str, baseline: Any,
+    session: Any,
+    flow: dict[str, Any],
+    session_name: str,
+    since_epoch: float,
+    target_url: str,
+    baseline: Any,
 ) -> tuple[bool, str]:
     """Complete an email second factor after the form login triggered it.
 
@@ -573,18 +620,30 @@ async def _complete_email_mfa(
       - OTP code   -> fill the code field (operator ``otp_selector`` if given, else a
         single-textbox heuristic) and submit with Enter.
     Freshness is guaranteed by the pre-login UID baseline (only messages delivered after login
-    are considered), so a stale/pre-planted code is never reused. Returns (ok, note); never raises."""
-    from strix.runtime import mailbox as mb
+    are considered), so a stale/pre-planted code is never reused. Returns (ok, note);
+    never raises."""
+    # loads only for email MFA
+    from strix.runtime import mailbox as mb  # noqa: PLC0415 - 2026-11-28
 
     cfg = mb.config_from_env()
     if not cfg.configured:
-        return False, "email MFA required but no mailbox configured (set RECON_IMAP_HOST/USER/PASSWORD)"
+        return (
+            False,
+            "email MFA required but no mailbox configured (set RECON_IMAP_HOST/USER/PASSWORD)",
+        )
     if baseline is None or not getattr(baseline, "ok", False):
-        return False, "email MFA: could not baseline the mailbox before login (IMAP unreachable?) - failing closed"
+        return (
+            False,
+            "email MFA: could not baseline the mailbox before login (IMAP unreachable?) "
+            "- failing closed",
+        )
     query = mb.build_query(
-        flow, since_epoch, baseline=baseline,
+        flow,
+        since_epoch,
+        baseline=baseline,
         allowed_origins=mb.origins_for_target(target_url),  # magic-link must point at the target
-        require_link_origin=True,  # enforced: an unparseable target => reject every link (no fail-open)
+        # enforced: an unparseable target => reject every link (no fail-open)
+        require_link_origin=True,
         timeout_s=_safe_mfa_timeout(os.environ.get("RECON_IMAP_TIMEOUT")),
     )
     # imaplib is blocking; run it off the event loop so heartbeats/other roles aren't stalled.
@@ -592,33 +651,47 @@ async def _complete_email_mfa(
     if not factor.found:
         return False, "email MFA: no code/link arrived in the mailbox within the wait window"
     if factor.link:
-        ok, _ = await _run(session, "recon-browser", "--session-name", session_name, "open", factor.link)
-        return ok, ("email MFA: magic-link opened" if ok else "email MFA: failed to open magic-link")
+        ok, _ = await _run(
+            session, "recon-browser", "--session-name", session_name, "open", factor.link
+        )
+        return ok, (
+            "email MFA: magic-link opened" if ok else "email MFA: failed to open magic-link"
+        )
     # OTP: fill the code field, then submit. A declared selector wins; otherwise fill the
     # page's single textbox (typical for a code page). Fail-closed via _verify either way.
     selector = _text(flow, "otp_selector")
     if selector:
-        ok, _ = await _run(session, "recon-browser", "--session-name", session_name, "fill", selector, factor.otp)
+        ok, _ = await _run(
+            session, "recon-browser", "--session-name", session_name, "fill", selector, factor.otp
+        )
     else:
-        ok, _ = await _run(session, "recon-browser", "--session-name", session_name,
-                           "find", "role", "textbox", "fill", factor.otp)
+        ok, _ = await _run(
+            session,
+            "recon-browser",
+            "--session-name",
+            session_name,
+            "find",
+            "role",
+            "textbox",
+            "fill",
+            factor.otp,
+        )
     if not ok:
         return False, "email MFA: could not fill the OTP field (set otp_selector on the auth flow)"
     await _run(session, "recon-browser", "--session-name", session_name, "press", "Enter")
     return True, "email MFA: OTP entered"
 
 
-def _totp_code(seed: str, *, now: float | None = None, step: int = 30, digits: int = 6) -> str | None:
+def _totp_code(
+    seed: str, *, now: float | None = None, step: int = 30, digits: int = 6
+) -> str | None:
     """P7 host-side deterministic TOTP code (RFC 6238) from a base32 seed, stdlib only (no pyotp).
 
-    Removes the LLM from the TOTP step: the seed is brokered HOST-SIDE (RECON_TOTP_<ROLE> env, set by
+    Removes the LLM from the TOTP step: the seed is brokered HOST-SIDE (RECON_TOTP_<ROLE> env, set
+    by
     the control plane from the data-collection form, never echoed to the agent), the code is derived
     deterministically, and the preflight fills + submits it exactly like the email-OTP path. Returns
     None on a malformed/absent seed (fail closed -> the agent prompts for it as before)."""
-    import hashlib
-    import hmac as _hmac
-    import struct
-
     raw = (seed or "").strip().replace(" ", "")
     if not raw:
         return None
@@ -628,30 +701,49 @@ def _totp_code(seed: str, *, now: float | None = None, step: int = 30, digits: i
         return None
     counter = int((now if now is not None else time.time()) // step)
     msg = struct.pack(">Q", counter)
-    digest = _hmac.new(key, msg, hashlib.sha1).digest()
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
-    code = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % (10 ** digits)
+    code = (struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF) % (10**digits)
     return str(code).zfill(digits)
 
 
 async def _complete_totp(
-    session: Any, flow: dict[str, Any], session_name: str, role: str,
+    session: Any,
+    flow: dict[str, Any],
+    session_name: str,
+    role: str,
 ) -> tuple[bool, str]:
     """Complete a TOTP second factor deterministically, HOST-SIDE. The seed is brokered via
-    RECON_TOTP_<ROLE> (the control plane sets it from the data-collection form; it never crosses to the
+    RECON_TOTP_<ROLE> (the control plane sets it from the data-collection form; it never crosses to
+    the
     agent and is never logged). The code is derived via _totp_code (RFC 6238, stdlib) and filled +
-    submitted exactly like the email-OTP path. Returns (ok, note); never raises. Fail-closed: a missing
+    submitted exactly like the email-OTP path. Returns (ok, note); never raises. Fail-closed: a
+    missing
     or malformed seed returns False (the agent then prompts for the code as before)."""
     seed = os.environ.get(f"RECON_TOTP_{role.upper().replace('-', '_')}", "").strip()
     code = _totp_code(seed)
     if not code:
-        return False, "TOTP MFA: no valid seed in RECON_TOTP_<ROLE> (set it via the data-collection form)"
+        return (
+            False,
+            "TOTP MFA: no valid seed in RECON_TOTP_<ROLE> (set it via the data-collection form)",
+        )
     selector = _text(flow, "otp_selector")
     if selector:
-        ok, _ = await _run(session, "recon-browser", "--session-name", session_name, "fill", selector, code)
+        ok, _ = await _run(
+            session, "recon-browser", "--session-name", session_name, "fill", selector, code
+        )
     else:
-        ok, _ = await _run(session, "recon-browser", "--session-name", session_name,
-                           "find", "role", "textbox", "fill", code)
+        ok, _ = await _run(
+            session,
+            "recon-browser",
+            "--session-name",
+            session_name,
+            "find",
+            "role",
+            "textbox",
+            "fill",
+            code,
+        )
     if not ok:
         return False, "TOTP MFA: could not fill the code field (set otp_selector on the auth flow)"
     await _run(session, "recon-browser", "--session-name", session_name, "press", "Enter")
@@ -682,7 +774,10 @@ def _accept(result: dict[str, Any], ver: dict[str, Any], reason: str) -> dict[st
 
 
 async def _resume_from_host_state(
-    ctx: _RoleCtx, result: dict[str, Any], external_state: str | None, can_prove: bool,
+    ctx: _RoleCtx,
+    result: dict[str, Any],
+    external_state: str | None,
+    can_prove: bool,
 ) -> dict[str, Any] | None:
     """Try the HOST-supplied ``external_state`` blob: load it into the live session and run the
     SAME 3-part check before trusting it. A clearly-garbage/tampered blob is rejected before it
@@ -695,8 +790,15 @@ async def _resume_from_host_state(
     try:
         if not await _write_state_file(ctx.session, ctx.state_path, external_state):
             return None
-        load_ok, _ = await _run(ctx.session, "recon-browser", "--session-name", ctx.session_name,
-                                "state", "load", ctx.state_path)
+        load_ok, _ = await _run(
+            ctx.session,
+            "recon-browser",
+            "--session-name",
+            ctx.session_name,
+            "state",
+            "load",
+            ctx.state_path,
+        )
         # An empty or expired jar must not be navigated with: opening even a public page can set
         # an anonymous cookie that would then look like a session.
         if not (load_ok and await _read_state(ctx.session, ctx.session_name, ctx.state_path)):
@@ -704,8 +806,9 @@ async def _resume_from_host_state(
         # "state load" restores cookies/local-storage but leaves the browser wherever it already
         # was (a fresh session starts blank) - navigate to the target BEFORE verifying, or
         # success_condition's url_contains/element_present would evaluate against nothing.
-        await _run(ctx.session, "recon-browser", "--session-name", ctx.session_name,
-                   "open", ctx.target_url)
+        await _run(
+            ctx.session, "recon-browser", "--session-name", ctx.session_name, "open", ctx.target_url
+        )
         ver = await _verify(ctx.session, ctx.flow, ctx.session_name, ctx.state_path, ctx.target_url)
         if ver.get("authenticated"):
             return _accept(result, ver, "resumed from host-persisted session (no re-login)")
@@ -715,7 +818,9 @@ async def _resume_from_host_state(
 
 
 async def _resume_from_local_state(
-    ctx: _RoleCtx, result: dict[str, Any], can_prove: bool,
+    ctx: _RoleCtx,
+    result: dict[str, Any],
+    can_prove: bool,
 ) -> dict[str, Any] | None:
     """P7 cross-run session resume (opt-in): if a storage_state from a PRIOR run of this role
     persists at state_path + RECON_AUTH_STATE_RESUME=1, load it + verify BEFORE the form login. A
@@ -727,23 +832,31 @@ async def _resume_from_local_state(
     try:
         stale = True
         try:
-            age_h = (time.time() - os.path.getmtime(ctx.state_path)) / 3600.0
+            age_h = (time.time() - Path(ctx.state_path).stat().st_mtime) / 3600.0
             ttl_h = float(os.environ.get("RECON_AUTH_STATE_TTL_HOURS", "12"))
             stale = age_h > ttl_h
         except (OSError, ValueError):
             stale = True
         if stale or not can_prove:
             return None
-        load_ok, _ = await _run(ctx.session, "recon-browser", "--session-name", ctx.session_name,
-                                "state", "load", ctx.state_path)
+        load_ok, _ = await _run(
+            ctx.session,
+            "recon-browser",
+            "--session-name",
+            ctx.session_name,
+            "state",
+            "load",
+            ctx.state_path,
+        )
         if not (load_ok and await _read_state(ctx.session, ctx.session_name, ctx.state_path)):
             return None
-        await _run(ctx.session, "recon-browser", "--session-name", ctx.session_name,
-                   "open", ctx.target_url)
+        await _run(
+            ctx.session, "recon-browser", "--session-name", ctx.session_name, "open", ctx.target_url
+        )
         ver = await _verify(ctx.session, ctx.flow, ctx.session_name, ctx.state_path, ctx.target_url)
         if ver.get("authenticated"):
             return _accept(result, ver, "resumed from persisted storage_state (no re-login)")
-    except Exception:  # noqa: BLE001 - resume is best-effort; never block the full login
+    except Exception:  # noqa: BLE001, S110 - resume is best-effort; never block the full login
         pass
     return None
 
@@ -752,8 +865,11 @@ def _login_url_is_idp(flow: dict[str, Any], login_url: str) -> bool:
     try:
         parsed = urlsplit(login_url)
         return bool(
-            _oidc_handoff_enabled() and _can_prove_login(flow) and parsed.scheme.lower() == "https"
-            and _is_approved_oidc_host((parsed.hostname or "").lower(), flow))
+            _oidc_handoff_enabled()
+            and _can_prove_login(flow)
+            and parsed.scheme.lower() == "https"
+            and _is_approved_oidc_host((parsed.hostname or "").lower(), flow)
+        )
     except ValueError:  # a malformed login_url just means "not an IdP" - never raise from here
         return False
 
@@ -766,11 +882,13 @@ async def _direct_idp_entry(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
     worked AND the browser is still on an approved HTTPS provider afterward; a failed open, or an
     existing provider session that bounces straight back to a callback, is an ordinary login."""
     opened, _ = await _run(
-        ctx.session, "recon-browser", "--session-name", ctx.session_name, "open", ctx.login_url)
+        ctx.session, "recon-browser", "--session-name", ctx.session_name, "open", ctx.login_url
+    )
     if not opened:
         return None
     got_url, final_url = await _run(
-        ctx.session, "recon-browser", "--session-name", ctx.session_name, "get", "url")
+        ctx.session, "recon-browser", "--session-name", ctx.session_name, "get", "url"
+    )
     if got_url and _is_https_approved_provider(final_url, ctx.flow):
         result["needs_agent_oidc"] = True
         result["oidc_provider_url"] = _origin(final_url)
@@ -813,7 +931,8 @@ async def _login_and_verify(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
     email_baseline = None
     pre_submit = None
     if is_email_mfa:
-        from strix.runtime import mailbox as mb
+        # loads only for email MFA
+        from strix.runtime import mailbox as mb  # noqa: PLC0415 - 2026-11-28
 
         async def _snapshot_baseline() -> None:
             nonlocal email_baseline
@@ -831,7 +950,8 @@ async def _login_and_verify(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
         return result
 
     ran, note = await _do_login(
-        ctx.session, flow, ctx.slug, ctx.session_name, username, pre_submit=pre_submit)
+        ctx.session, flow, ctx.slug, ctx.session_name, username, pre_submit=pre_submit
+    )
     if not ran:
         return await _fail_or_handoff(note)
     # The target's OWN login form may have succeeded while ALSO being just step one of an OIDC
@@ -842,7 +962,8 @@ async def _login_and_verify(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
     if is_email_mfa or is_totp_mfa:
         if is_email_mfa:
             mfa_ok, mfa_note = await _complete_email_mfa(
-                ctx.session, flow, ctx.session_name, login_started, ctx.target_url, email_baseline)
+                ctx.session, flow, ctx.session_name, login_started, ctx.target_url, email_baseline
+            )
         else:
             mfa_ok, mfa_note = await _complete_totp(ctx.session, flow, ctx.session_name, ctx.role)
         if not mfa_ok:
@@ -864,7 +985,11 @@ async def _login_and_verify(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
 
 
 async def preflight_role(
-    session: Any, flow: dict[str, Any], *, target_url: str, external_state: str | None = None,
+    session: Any,
+    flow: dict[str, Any],
+    *,
+    target_url: str,
+    external_state: str | None = None,
 ) -> dict[str, Any]:
     """Log in + verify ONE role. Returns a result dict (never raises).
 
@@ -876,18 +1001,31 @@ async def preflight_role(
     role = _role_of(flow)
     if not isinstance(role, str):
         return {
-            "role": str(role), "session_name": "", "state_path": "", "authenticated": False,
-            "checks": {}, "reason": "malformed auth flow: role must be a string",
+            "role": str(role),
+            "session_name": "",
+            "state_path": "",
+            "authenticated": False,
+            "checks": {},
+            "reason": "malformed auth flow: role must be a string",
         }
     slug = _slug(role)
     ctx = _RoleCtx(
-        session=session, flow=flow, role=role, slug=slug, session_name=f"recon-{slug}",
-        state_path=f"{_STATE_DIR}/{slug}.json", login_url=_text(flow, "login_url"),
+        session=session,
+        flow=flow,
+        role=role,
+        slug=slug,
+        session_name=f"recon-{slug}",
+        state_path=f"{_STATE_DIR}/{slug}.json",
+        login_url=_text(flow, "login_url"),
         target_url=target_url,
     )
     result: dict[str, Any] = {
-        "role": role, "session_name": ctx.session_name, "state_path": ctx.state_path,
-        "authenticated": False, "reason": "", "checks": {},
+        "role": role,
+        "session_name": ctx.session_name,
+        "state_path": ctx.state_path,
+        "authenticated": False,
+        "reason": "",
+        "checks": {},
     }
     if not ctx.login_url:
         result["reason"] = "no login_url - can't preflight; agent will handle auth"
@@ -896,8 +1034,9 @@ async def preflight_role(
     # probe, so a stale nonempty cookie on a target that lands on a public page would pass. A
     # cross-run resume skips the credential login entirely, so it demands explicit semantic proof.
     can_prove = bool(_text(flow, "success_condition"))
-    resumed = (await _resume_from_host_state(ctx, result, external_state, can_prove)
-               or await _resume_from_local_state(ctx, result, can_prove))
+    resumed = await _resume_from_host_state(
+        ctx, result, external_state, can_prove
+    ) or await _resume_from_local_state(ctx, result, can_prove)
     if resumed is not None:
         return resumed
     if _login_url_is_idp(flow, ctx.login_url):
@@ -916,8 +1055,12 @@ async def reverify_role(session: Any, flow: dict[str, Any], *, target_url: str) 
     role = _role_of(flow)
     if not isinstance(role, str):
         return {
-            "role": str(role), "session_name": "", "state_path": "", "authenticated": False,
-            "checks": {}, "reason": "malformed auth flow: role must be a string",
+            "role": str(role),
+            "session_name": "",
+            "state_path": "",
+            "authenticated": False,
+            "checks": {},
+            "reason": "malformed auth flow: role must be a string",
         }
     slug = _slug(role)
     session_name = f"recon-{slug}"
@@ -928,8 +1071,11 @@ async def reverify_role(session: Any, flow: dict[str, Any], *, target_url: str) 
         # saved_state true, a public target page makes the probe true). An agent-completed login
         # is only believed on explicit semantic proof.
         return {
-            "role": role, "session_name": session_name, "state_path": state_path,
-            "authenticated": False, "checks": {},
+            "role": role,
+            "session_name": session_name,
+            "state_path": state_path,
+            "authenticated": False,
+            "checks": {},
             "reason": "no success_condition declared - an agent-completed login cannot be proven",
         }
     try:
@@ -937,12 +1083,19 @@ async def reverify_role(session: Any, flow: dict[str, Any], *, target_url: str) 
     except Exception:  # best-effort; a crashed re-check is just "not authenticated"
         logger.exception("reverify_role crashed for role %s", role)
         return {
-            "role": role, "session_name": session_name, "state_path": state_path,
-            "authenticated": False, "reason": "reverify error (host exception)", "checks": {},
+            "role": role,
+            "session_name": session_name,
+            "state_path": state_path,
+            "authenticated": False,
+            "reason": "reverify error (host exception)",
+            "checks": {},
         }
     result = {
-        "role": role, "session_name": session_name, "state_path": state_path,
-        "authenticated": ver["authenticated"], "checks": ver["checks"],
+        "role": role,
+        "session_name": session_name,
+        "state_path": state_path,
+        "authenticated": ver["authenticated"],
+        "checks": ver["checks"],
         "reason": "verified" if ver["authenticated"] else f"verification failed: {ver['checks']}",
     }
     if ver["authenticated"]:
@@ -975,7 +1128,9 @@ def _plan_flows(auth_flows: list[Any]) -> tuple[dict[str, dict[str, Any]], dict[
 
 
 def _pre_login_verdict(
-    flow: dict[str, Any], role: Any, chosen: dict[str, dict[str, Any]],
+    flow: dict[str, Any],
+    role: Any,
+    chosen: dict[str, dict[str, Any]],
     members: dict[str, list[str]],
 ) -> tuple[bool, dict[str, Any] | None]:
     """(skip, refusal) for one flow before it may log in. ``skip`` drops a duplicate flow for a
@@ -986,8 +1141,12 @@ def _pre_login_verdict(
     if not isinstance(role, str):
         # A malformed flow is recorded on its own; it must not abort the other roles.
         return False, {
-            "role": str(role), "session_name": "", "state_path": "", "authenticated": False,
-            "checks": {}, "reason": "malformed auth flow: role must be a string",
+            "role": str(role),
+            "session_name": "",
+            "state_path": "",
+            "authenticated": False,
+            "checks": {},
+            "reason": "malformed auth flow: role must be a string",
         }
     if chosen.get(role) is not flow:
         logger.warning("auth preflight: ignoring a duplicate flow for role %r", role)
@@ -995,19 +1154,27 @@ def _pre_login_verdict(
     slug = _slug(role)
     if len(members[slug]) > 1:
         others = ", ".join(f"'{r}'" for r in members[slug] if r != role) or "another role"
-        logger.error("auth preflight: role %r collides with %s on session name recon-%s",
-                     role, others, slug)
+        logger.error(
+            "auth preflight: role %r collides with %s on session name recon-%s", role, others, slug
+        )
         return False, {
-            "role": role, "session_name": f"recon-{slug}", "state_path": "",
-            "authenticated": False, "checks": {}, "session_collision": True,
+            "role": role,
+            "session_name": f"recon-{slug}",
+            "state_path": "",
+            "authenticated": False,
+            "checks": {},
+            "session_collision": True,
             "reason": f"role name collides with {others} on session recon-{slug}; "
-                      f"rename one of them",
+            f"rename one of them",
         }
     return False, None
 
 
 async def run_auth_preflight(
-    session: Any, auth_flows: list[Any], *, target_url: str,
+    session: Any,
+    auth_flows: list[Any],
+    *,
+    target_url: str,
     external_states: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Preflight every flow that has a login_url. Best-effort; returns per-role results.
@@ -1050,10 +1217,16 @@ async def run_auth_preflight(
             logger.exception("auth preflight crashed for role %s", role)
             # Never let a crashed role DISAPPEAR - record it explicitly unauthenticated so the
             # agent is told, not left to assume it's authenticated.
-            results.append({
-                "role": role, "session_name": f"recon-{_slug(role)}", "state_path": "",
-                "authenticated": False, "reason": "preflight error (host exception)", "checks": {},
-            })
+            results.append(
+                {
+                    "role": role,
+                    "session_name": f"recon-{_slug(role)}",
+                    "state_path": "",
+                    "authenticated": False,
+                    "reason": "preflight error (host exception)",
+                    "checks": {},
+                }
+            )
     return results
 
 
@@ -1066,19 +1239,24 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
     ok = [r for r in results if r.get("authenticated")]
     clash = [r for r in results if r.get("session_collision")]
     oidc = [r for r in results if not r.get("authenticated") and r.get("needs_agent_oidc")]
-    bad = [r for r in results if not r.get("authenticated") and not r.get("needs_agent_oidc")
-           and not r.get("session_collision")]
+    bad = [
+        r
+        for r in results
+        if not r.get("authenticated")
+        and not r.get("needs_agent_oidc")
+        and not r.get("session_collision")
+    ]
     lines = ["\n\n== HOST-ESTABLISHED AUTH (authoritative - the host already logged these in) =="]
     if ok:
         lines.append(
             "These roles are ALREADY authenticated and verified by the host. REUSE the named "
             "session - do NOT log in again:"
         )
-        for r in ok:
-            lines.append(
-                f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
-                f"`--session-name {r['session_name']}` for ALL testing as this identity."
-            )
+        lines.extend(
+            f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
+            f"`--session-name {r['session_name']}` for ALL testing as this identity."
+            for r in ok
+        )
     if oidc:
         lines.append(
             "These roles redirect to an external identity provider. The host could not complete "
@@ -1106,10 +1284,12 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
         lines.extend(f"  - Role '{r['role']}': {r.get('reason')}." for r in clash)
     if bad:
         lines.append(
-            "These roles could NOT be pre-authenticated by the host - log in yourself following the "
+            "These roles could NOT be pre-authenticated by the host - log in yourself "
+            "following the "
             "role's login steps; if that also fails, treat the role as UNAUTHENTICATED and do not "
             "make authenticated claims for it:"
         )
-        for r in bad:
-            lines.append(f"  - Role '{r['role']}': {r.get('reason') or 'preflight failed'}.")
+        lines.extend(
+            f"  - Role '{r['role']}': {r.get('reason') or 'preflight failed'}." for r in bad
+        )
     return "\n".join(lines)
