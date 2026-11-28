@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import types
 from typing import TYPE_CHECKING, Any
 
@@ -426,6 +427,23 @@ async def test_an_id_dropped_while_fetching_is_not_kept(report_state: ReportStat
             return await super().view_request(request_id, part=part)
 
     await _file(_Dropped({_GOOD}), http_exchange_ids=[_GOOD])
+    assert report_state.proof_captures == {}
+
+
+@pytest.mark.asyncio
+async def test_a_capture_waits_for_a_revision_in_progress(report_state: ReportState) -> None:
+    await _file(_Marked({_GOOD}), http_exchange_ids=[_GOOD])
+    report = _filed(report_state)
+    report_state.proof_captures.clear()
+    keeper = threading.Thread(
+        target=report_state.keep_proof_capture, args=(report["id"], _GOOD, {"request": "r"})
+    )
+    with report_state._revision_lock:
+        keeper.start()
+        keeper.join(0.2)
+        assert keeper.is_alive()
+        report["http_exchange_ids"] = [_OTHER]
+    keeper.join(5)
     assert report_state.proof_captures == {}
 
 

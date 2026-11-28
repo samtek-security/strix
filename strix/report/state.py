@@ -702,6 +702,13 @@ class ReportState:
         report["class_key"] = class_key
         self.save_run_data()
 
+    @_one_writer
+    def keep_proof_capture(self, report_id: str, exchange_id: str, entry: dict[str, str]) -> None:
+        """Keep a captured exchange only while the report still cites it."""
+        report = next((r for r in self.vulnerability_reports if r.get("id") == report_id), {})
+        if exchange_id in (report.get("http_exchange_ids") or []):
+            self.proof_captures.setdefault(report_id, {})[exchange_id] = entry
+
     def _prune_captures(self, report_id: str, exchange_ids: list[str]) -> None:
         pairs = self.proof_captures.get(report_id, {})
         for exchange_id in set(pairs) - set(exchange_ids):
