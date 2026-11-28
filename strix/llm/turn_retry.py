@@ -51,6 +51,8 @@ class RetryLedger:
 
     def __init__(self) -> None:
         self._used: dict[str, int] = {}
+        # Retries a limit stopped before they were sent. Plain data, so a snapshot keeps them.
+        self.held: dict[str, dict[str, Any]] = {}
 
     def take(self, agent_id: str) -> bool:
         used = self._used.get(agent_id, 0)
@@ -62,8 +64,9 @@ class RetryLedger:
     def counts(self) -> dict[str, int]:
         return dict(self._used)
 
-    def restore(self, counts: Mapping[str, Any]) -> None:
+    def restore(self, counts: Mapping[str, Any], held: Mapping[str, Any] | None = None) -> None:
         self._used = {str(k): v for k, v in counts.items() if isinstance(v, int)}
+        self.held = {str(k): dict(v) for k, v in (held or {}).items() if isinstance(v, dict)}
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,8 @@ class Scope:
     # Errors that already say why the run must end, and stay as they are.
     passthrough: Callable[[BaseException], bool]
     on_discarded: Callable[[Usage], None] = lambda _usage: None
+    # Raises when a pause or a budget limit forbids sending the turn again.
+    before_resend: Callable[[], None] = lambda: None
 
 
 _scope: ContextVar[Scope | None] = ContextVar("strix_turn_retry_scope", default=None)
@@ -216,49 +221,72 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
 
     ``attempt(settings, allow_long_silence=...)`` streams one request.
     """
-    reasons: list[str] = []
-    _finish.set(reasons)
-    empty: ResponseCompletedEvent | ResponseIncompleteEvent | None = None
-    delivered = exhausted = False
-    try:
-        async for event in attempt(settings):
-            if _empty_at_limit(event, reasons):
-                empty = event
-            else:
-                delivered = delivered or _delivers_output(event)
-                yield event
-    except Exception as exc:
-        if scope.passthrough(exc) or not _is_timeout(exc):
-            raise
-        why = f"model_timeout: {exc}"
-        if delivered:
-            # Left to the agent loop, which starts the turn over cleanly.
-            if scope.ledger.take(scope.agent_id):
-                raise
-            changed = None
-            exhausted = True
-        else:
-            changed = _lower_effort(settings, takes_effort=takes_effort)
+    held = scope.ledger.held.pop(scope.agent_id, None)
+    exhausted = False
+    if held is not None:
+        # The turn comes back after a pause: the original request is not sent again.
+        why, was_empty = held["why"], held["max_tokens"] is not None
+        lowered = _lower_effort(settings, takes_effort=takes_effort)
+        changed = (
+            replace(lowered or settings, max_tokens=held["max_tokens"]) if was_empty else lowered
+        )
     else:
-        if empty is None:
-            return
-        _count_discarded(scope, empty.response)
-        usage = empty.response.usage
-        spent = usage.output_tokens if usage else 0
-        why = f"empty_reply_at_output_limit: no text and no tool call after {spent} output tokens"
-        # Unchanged limit and effort would be the same request again.
-        limit = settings.max_tokens or spent
-        changed = None
-        if limit:
-            lowered = _lower_effort(settings, takes_effort=takes_effort) or settings
-            changed = replace(lowered, max_tokens=2 * limit)
+        reasons: list[str] = []
+        _finish.set(reasons)
+        empty: ResponseCompletedEvent | ResponseIncompleteEvent | None = None
+        delivered = False
+        try:
+            async for event in attempt(settings):
+                if _empty_at_limit(event, reasons):
+                    empty = event
+                else:
+                    delivered = delivered or _delivers_output(event)
+                    yield event
+        except Exception as exc:
+            if scope.passthrough(exc) or not _is_timeout(exc):
+                raise
+            why = f"model_timeout: {exc}"
+            if delivered:
+                # Left to the agent loop, which starts the turn over cleanly.
+                if scope.ledger.take(scope.agent_id):
+                    raise
+                changed = None
+                exhausted = True
+            else:
+                changed = _lower_effort(settings, takes_effort=takes_effort)
+        else:
+            if empty is None:
+                return
+            _count_discarded(scope, empty.response)
+            usage = empty.response.usage
+            spent = usage.output_tokens if usage else 0
+            why = (
+                f"empty_reply_at_output_limit: no text and no tool call after {spent} output tokens"
+            )
+            # Unchanged limit and effort would be the same request again.
+            limit = settings.max_tokens or spent
+            changed = None
+            if limit:
+                lowered = _lower_effort(settings, takes_effort=takes_effort) or settings
+                changed = replace(lowered, max_tokens=2 * limit)
+
+        was_empty = empty is not None
 
     if changed is None and not exhausted:
         raise TurnFailedError(f"{why}; not retried, nothing left to change")
+    if changed is not None:
+        try:
+            scope.before_resend()
+        except Exception:
+            scope.ledger.held[scope.agent_id] = {
+                "why": why,
+                "max_tokens": changed.max_tokens if was_empty else None,
+            }
+            raise
     if changed is None or not scope.ledger.take(scope.agent_id):
         raise TurnFailedError(f"{why}; not retried, retry limit reached")
     change = "low reasoning effort"
-    if empty is not None:
+    if was_empty:
         change = f"max_tokens={changed.max_tokens}"
     logger.warning("agent %s: %s; retrying once with %s", scope.agent_id, why, change)
 
@@ -267,7 +295,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     failed: str | None = None
     try:
         # A larger limit means longer before a buffering endpoint says anything.
-        async for event in attempt(changed, allow_long_silence=empty is not None):
+        async for event in attempt(changed, allow_long_silence=was_empty):
             if _empty_at_limit(event, reasons):
                 _count_discarded(scope, event.response)
                 failed = "was empty too"

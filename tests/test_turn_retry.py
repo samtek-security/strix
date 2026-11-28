@@ -557,3 +557,81 @@ async def test_no_effort_is_added_when_the_operator_turned_reasoning_off(
 
     assert len(stub.bodies) == 1
     assert "nothing left to change" in coordinator.errors["root"]
+
+
+class _Spend:
+    """A ledger on which every recorded reply costs one dollar."""
+
+    def __init__(self) -> None:
+        self.cost = 0.0
+
+    def record_sdk_usage(self, **_kwargs: Any) -> None:
+        self.cost += 1.0
+
+    def get_total_llm_cost(self) -> float:
+        return self.cost
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [("stop", hooks.BudgetExceededError), ("pause", None)],
+)
+async def test_a_reply_that_spends_the_budget_is_not_resent(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch, policy: Any, expected: type | None
+) -> None:
+    ledger = _Spend()
+    monkeypatch.setattr(hooks, "get_global_report_state", lambda: ledger)
+    stub.script = ["empty"]
+    guard = hooks.ReportUsageHooks(model="gw-model", max_budget_usd=1.0, budget_policy=policy)
+
+    exc = await _run(stub, AgentCoordinator(), hooks=guard)
+
+    assert len(stub.bodies) == 1
+    assert ledger.cost == 1.0
+    # A pause parks the agent: the non-interactive loop returns rather than raises.
+    assert exc is None if expected is None else isinstance(exc, expected)
+
+
+@pytest.mark.asyncio
+async def test_an_operator_pause_stops_the_resend(stub: _Stub) -> None:
+    coordinator = AgentCoordinator()
+    stub.script = ["silent"]
+
+    class _PausedMidTurn(hooks.ReportUsageHooks):
+        def check_limits_before_resend(self, context: dict[str, Any]) -> None:
+            coordinator._operator_paused = True
+            super().check_limits_before_resend({**context, "coordinator": coordinator})
+
+    # A paused agent parks until the operator resumes, which never happens here.
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(_run(stub, coordinator, hooks=_PausedMidTurn(model="gw-model")), 3)
+
+    assert len(stub.bodies) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_turn_resumed_after_a_pause_sends_only_the_changed_request(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restarted: bool
+) -> None:
+    monkeypatch.setattr(hooks, "get_global_report_state", lambda: ledger)
+    ledger = _Spend()
+    stub.script = ["empty"]
+    coordinator = AgentCoordinator()
+    coordinator.set_snapshot_path(tmp_path / "agents.json")
+    guard = hooks.ReportUsageHooks(model="gw-model", max_budget_usd=1.0, budget_policy="pause")
+    await _run(stub, coordinator, hooks=guard)
+
+    guard.set_max_budget_usd(10.0)
+    if restarted:
+        snapshot = json.loads((tmp_path / "agents.json").read_text())
+        coordinator = AgentCoordinator()
+        await coordinator.restore(snapshot)
+    exc = await _run(stub, coordinator, hooks=guard)
+
+    assert isinstance(exc, turn_retry.TurnFailedError)
+    assert len(stub.bodies) == 2
+    first, second = stub.bodies
+    assert second != first
+    assert second.get("max_tokens", second.get("max_completion_tokens")) == 2 * _LIMIT
