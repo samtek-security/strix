@@ -8,6 +8,7 @@ so the agent gets one changed retry and then fails with the reason.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from dataclasses import replace
@@ -18,11 +19,19 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from agents import Agent, RunConfig, RunHooks, function_tool
 from agents.model_settings import ModelSettings
+from agents.models.interface import ModelTracing
+from openai import AsyncOpenAI
 from openai.types.responses import Response, ResponseCompletedEvent, ResponseIncompleteEvent
 from openai.types.responses.response_usage import ResponseUsage
+from openai.types.shared import Reasoning
 
 from strix.config import loader
-from strix.config.models import DEFAULT_MODEL_RETRY, StrixProvider
+from strix.config.models import (
+    DEFAULT_MODEL_RETRY,
+    StrixProvider,
+    _CodexResponsesModel,
+    _TurnGuardModel,
+)
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.llm import turn_retry
@@ -460,3 +469,62 @@ async def test_finish_reason_is_noted_on_the_any_llm_route() -> None:
     await model._fetch_chat_response()
 
     assert reasons == ["length"]
+
+
+def test_the_subscription_backend_keeps_a_lowered_effort() -> None:
+    client = AsyncOpenAI(api_key="tok", base_url="http://127.0.0.1:1/v1")
+    model = _CodexResponsesModel("gpt-5.5", client, reasoning_effort="high")
+
+    lowered = model._codex_settings(ModelSettings(reasoning=Reasoning(effort="low")))
+    usual = model._codex_settings(ModelSettings())
+
+    assert lowered.reasoning is not None
+    assert lowered.reasoning.effort == "low"
+    assert usual.reasoning is not None
+    assert usual.reasoning.effort == "high"
+
+
+class _SilentOnRetry:
+    """Empty at the limit first, then never says anything."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def stream_response(self, *_args: Any, **_kwargs: Any) -> Any:
+        self.calls += 1
+        if self.calls == 1:
+            yield ResponseIncompleteEvent(
+                response=_response(status="incomplete", output_tokens=_LIMIT, cached=0),
+                sequence_number=0,
+                type="response.incomplete",
+            )
+        else:
+            await asyncio.sleep(30)
+
+
+@pytest.mark.asyncio
+async def test_the_larger_retry_keeps_a_watchdog_without_other_timeouts() -> None:
+    guard = _TurnGuardModel(cast("Model", _SilentOnRetry()), first_event_timeout=0.2)
+    token = turn_retry.bind(turn_retry.Scope(turn_retry.RetryLedger(), "root", lambda _exc: False))
+    try:
+        stream = guard.stream_response(
+            None,
+            "go",
+            ModelSettings(),
+            [],
+            None,
+            [],
+            ModelTracing.DISABLED,
+            previous_response_id=None,
+            conversation_id=None,
+            prompt=None,
+        )
+        with pytest.raises(turn_retry.TurnFailedError, match="stream_first_event_timeout"):
+            await asyncio.wait_for(_drain(stream), timeout=5)
+    finally:
+        turn_retry.reset(token)
+
+
+async def _drain(stream: Any) -> None:
+    async for _event in stream:
+        pass

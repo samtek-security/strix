@@ -100,6 +100,9 @@ class _CodexResponsesModel(OpenAIResponsesModel):
     def _codex_settings(self, model_settings: ModelSettings) -> ModelSettings:
         overrides = ModelSettings(store=False, response_include=["reasoning.encrypted_content"])
         effort = self._reasoning_effort
+        # A turn retried at low effort (strix.llm.turn_retry) keeps it.
+        if model_settings.reasoning is not None and model_settings.reasoning.effort == "low":
+            effort = "low"
         if effort and effort != "none":
             # Clamp to efforts the backend accepts.
             match effort:
@@ -383,7 +386,7 @@ class _TurnGuardModel(Model):
             )
             first_event = self._first_event_timeout
             if allow_long_silence and first_event is not None:
-                first_event = self._total_timeout
+                first_event = self._total_timeout or 2 * first_event
             async for event in _with_timeouts(
                 stream,
                 idle=self._stream_idle_timeout,
