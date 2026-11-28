@@ -268,6 +268,10 @@ class ReportState:
 
         self.vulnerability_reports: list[dict[str, Any]] = []
         self._revision_lock = threading.RLock()
+        # Captured exchanges behind a report's proof, by report id then exchange id, for an
+        # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
+        # so a resumed run starts empty.
+        self.proof_captures: dict[str, dict[str, dict[str, str]]] = {}
         self.final_scan_result: str | None = None
         # agent id -> the vulnerability class its parent spawned it to work on
         self.agent_class_keys: dict[str, str] = {}
