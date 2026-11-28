@@ -949,7 +949,14 @@ def _merge_stronger_proof(
     }, None
 
 
-async def _do_create(  # noqa: PLR0911
+def _attribute_rejected(report_state: Any, duplicate_id: str, agent_id: Any) -> None:
+    """The rejected filing still found the class, so name it on the report that stands for it."""
+    class_key = report_state.agent_class_keys.get(str(agent_id))
+    if class_key:
+        report_state.attribute_report(duplicate_id, class_key)
+
+
+async def _do_create(  # noqa: PLR0911, PLR0915
     *,
     title: str,
     description: str,
@@ -1144,6 +1151,8 @@ async def _do_create(  # noqa: PLR0911
                 return merged_result
         if dedupe.get("is_duplicate") and suspected_duplicate_of is None:
             duplicate_id = str(dedupe.get("duplicate_id") or "")
+            # A promotion is attributed by its queue item, whose class comes before the caller's.
+            _attribute_rejected(report_state, duplicate_id, None if queue_item_id else agent_id)
             duplicate_title = next(
                 (r.get("title", "Unknown") for r in existing if r.get("id") == duplicate_id),
                 "",
@@ -2381,6 +2390,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
         dedupe = await check_duplicate(candidate, existing)
         if dedupe.get("is_duplicate"):
             duplicate_id = dedupe.get("duplicate_id", "")
+            _attribute_rejected(report_state, duplicate_id, agent_id)
             return {
                 "success": False,
                 "error": (

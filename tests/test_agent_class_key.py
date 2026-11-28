@@ -12,9 +12,11 @@ from agents.tool_context import ToolContext
 
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
+from strix.report import dedupe
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.agents_graph.tools import create_agent
 from strix.tools.exploitation import tool as exploitation
+from strix.tools.reporting.tool import _do_create, _do_create_dependency
 
 
 if TYPE_CHECKING:
@@ -65,6 +67,177 @@ def _filed(state: ReportState, agent_id: str | None) -> dict[str, Any]:
     return next(r for r in state.vulnerability_reports if r["id"] == report_id)
 
 
+async def _invoke(tool: Any, agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    ctx = ToolContext(
+        context={"agent_id": agent_id},
+        tool_name=tool.name,
+        tool_call_id="call-1",
+        tool_arguments="{}",
+    )
+    return cast("dict[str, Any]", json.loads(await tool.on_invoke_tool(ctx, json.dumps(args))))
+
+
+def _judge_everything_a_duplicate(monkeypatch: pytest.MonkeyPatch, report_id: str) -> None:
+    async def _duplicate(*_: Any) -> dict[str, Any]:
+        return {"is_duplicate": True, "duplicate_id": report_id, "confidence": 0.95, "reason": "x"}
+
+    monkeypatch.setattr(dedupe, "check_duplicate", _duplicate)
+
+
+async def _file_directly(agent_id: str) -> dict[str, Any]:
+    text = "synthetic"
+    return await _do_create(
+        title=text,
+        description=text,
+        impact=text,
+        target="https://example.invalid",
+        technical_analysis=text,
+        poc_description=text,
+        poc_script_code=text,
+        remediation_steps=text,
+        evidence=text,
+        assumptions=text,
+        counterevidence=text,
+        confidence="high",
+        severity_change_conditions=text,
+        fix_effort="low",
+        cvss_breakdown={
+            "attack_vector": "N",
+            "attack_complexity": "L",
+            "privileges_required": "N",
+            "user_interaction": "R",
+            "scope": "U",
+            "confidentiality": "L",
+            "integrity": "L",
+            "availability": "N",
+        },
+        endpoint="/search",
+        method="GET",
+        cve=None,
+        cwe="CWE-79",
+        code_locations=None,
+        agent_id=agent_id,
+    )
+
+
+async def _file_dependency(agent_id: str) -> dict[str, Any]:
+    text = "synthetic"
+    return await _do_create_dependency(
+        title=text,
+        description=text,
+        target="repo",
+        cve="CVE-2024-0001",
+        package_name="pkg",
+        installed_version="1.0.0",
+        impact=text,
+        remediation_steps=text,
+        assumptions=text,
+        package_ecosystem="pypi",
+        fixed_version="1.0.1",
+        manifest_path="requirements.txt",
+        cwe=None,
+        advisory_cvss=5.0,
+        technical_analysis=text,
+        fix_effort="low",
+        reachability_evidence="searched imports; inconclusive",
+        contextual_cvss_breakdown={
+            "attack_vector": "N",
+            "attack_complexity": "L",
+            "privileges_required": "N",
+            "user_interaction": "N",
+            "scope": "U",
+            "confidentiality": "L",
+            "integrity": "N",
+            "availability": "N",
+        },
+        contextual_cvss_reasoning="app/main.py:1 -> app/lib.py:2 -> pkg.call at app/lib.py:3",
+        agent_id=agent_id,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file", [_file_directly, _file_dependency])
+async def test_a_rejected_duplicate_attributes_the_report_it_matched(
+    report_state: ReportState, monkeypatch: pytest.MonkeyPatch, file: Any
+) -> None:
+    report_state.agent_class_keys.update({"specialist": "sqli", "other": "xss"})
+    report_id = report_state.add_vulnerability_report(title="t", severity="low", agent_id="root")
+    _judge_everything_a_duplicate(monkeypatch, report_id)
+
+    assert (await file("root"))["success"] is False
+    assert "class_key" not in report_state.vulnerability_reports[0]
+    for agent_id in ("specialist", "other"):
+        rejected = await file(agent_id)
+        assert rejected["duplicate_of"] == report_id
+        # the first keyed rejection names the class; a later one does not move it
+        assert report_state.vulnerability_reports[0]["class_key"] == "sqli"
+    assert len(report_state.vulnerability_reports) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("queuer", "promoter", "expected"),
+    [
+        ("root", "specialist", "xss"),
+        ("queuer", "specialist", "sqli"),
+        ("queuer", "root", "sqli"),
+        ("root", "root", None),
+    ],
+)
+async def test_a_duplicate_promotion_takes_the_queued_class_before_the_promoters(
+    report_state: ReportState,
+    monkeypatch: pytest.MonkeyPatch,
+    queuer: str,
+    promoter: str,
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(exploitation, "_queue", {})
+    monkeypatch.setattr(exploitation, "_persist", lambda: None)
+    report_state.agent_class_keys.update({"queuer": "sqli", "specialist": "xss"})
+    report_id = report_state.add_vulnerability_report(title="t", severity="low", agent_id="root")
+    _judge_everything_a_duplicate(monkeypatch, report_id)
+
+    queued = await _invoke(
+        exploitation.queue_finding,
+        queuer,
+        {"title": "login", "guard_evidence": "no bind", "minimal_witness": "quote"},
+    )
+    promoted = await _invoke(
+        exploitation.promote_finding,
+        promoter,
+        {
+            "item_id": queued["item_id"],
+            "status": "exploited",
+            "request": "GET /login?u=' HTTP/1.1",
+            "response": "HTTP/1.1 500\n\nsql syntax error",
+            "impact": "i",
+            "confidence_rationale": "w",
+            "endpoint": "/login",
+            "target": "https://example.invalid",
+            "technical_analysis": "a",
+            "poc_script_code": "p",
+            "remediation_steps": "r",
+            "assumptions": "s",
+            "counterevidence": "c",
+            "severity_change_conditions": "v",
+            "fix_effort": "low",
+            "cvss_breakdown": {
+                "attack_vector": "N",
+                "attack_complexity": "L",
+                "privileges_required": "N",
+                "user_interaction": "N",
+                "scope": "U",
+                "confidentiality": "L",
+                "integrity": "L",
+                "availability": "N",
+            },
+        },
+    )
+
+    assert promoted.get("verdict") == "duplicate", promoted
+    assert report_state.vulnerability_reports[0].get("class_key") == expected
+
+
 @pytest.mark.asyncio
 async def test_reports_carry_the_class_of_the_agent_that_filed_them(
     report_state: ReportState, tmp_path: Path
@@ -106,15 +279,6 @@ async def test_a_queued_candidate_keeps_its_class_through_promotion_by_the_root(
     report_state.agent_class_keys["specialist"] = "sqli"
     updates: list[dict[str, Any]] = []
     report_state.vulnerability_updated_callback = updates.append
-
-    async def _invoke(tool: Any, agent_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        ctx = ToolContext(
-            context={"agent_id": agent_id},
-            tool_name=tool.name,
-            tool_call_id="call-1",
-            tool_arguments="{}",
-        )
-        return cast("dict[str, Any]", json.loads(await tool.on_invoke_tool(ctx, json.dumps(args))))
 
     queued = await _invoke(
         exploitation.queue_finding,
