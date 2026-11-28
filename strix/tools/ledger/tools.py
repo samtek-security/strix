@@ -297,14 +297,16 @@ async def list_execution_cases(
         for c in data.get("cases", [])
         if isinstance(c, dict)
     ]
-    return _ok({
-        "success": True,
-        "revision_id": revision_id,
-        "revision_num": revision_num,
-        "cases": cases,
-        "next_cursor": data.get("next_cursor", ""),
-        "count": len(cases),
-    })
+    return _ok(
+        {
+            "success": True,
+            "revision_id": revision_id,
+            "revision_num": revision_num,
+            "cases": cases,
+            "next_cursor": data.get("next_cursor", ""),
+            "count": len(cases),
+        }
+    )
 
 
 # ── Tool 2: reserve_execution_cases ───────────────────────────────────────────
@@ -454,13 +456,15 @@ async def record_execution_verdict(
         _lease_cache.pop(lease_id, None)
     _persist_leases()
     receipt = data.get("receipt") or {}
-    return _ok({
-        "success": True,
-        "receipt_id": receipt.get("id", rid),
-        "duplicate": bool(data.get("duplicate", False)),
-        "generation": receipt.get("generation", generation),
-        "outcome": receipt.get("outcome", outcome),
-    })
+    return _ok(
+        {
+            "success": True,
+            "receipt_id": receipt.get("id", rid),
+            "duplicate": bool(data.get("duplicate", False)),
+            "generation": receipt.get("generation", generation),
+            "outcome": receipt.get("outcome", outcome),
+        }
+    )
 
 
 # ── Tool 4: reconcile_execution_leases ────────────────────────────────────────
@@ -549,42 +553,52 @@ async def reconcile_execution_leases(  # noqa: PLR0912 - 2026-11-25: the branch
             if lease_owner == owner and lease_id_b == lease_id and gen_b == gen:
                 active.append({**rec, "broker_status": status, "broker_generation": gen_b})
             elif lease_owner != owner:
-                drift.append({
-                    **rec,
-                    "reason": "leased_by_other_owner",
-                    "broker_owner": lease_owner,
-                    "broker_status": status,
-                })
+                drift.append(
+                    {
+                        **rec,
+                        "reason": "leased_by_other_owner",
+                        "broker_owner": lease_owner,
+                        "broker_status": status,
+                    }
+                )
             elif lease_id_b != lease_id:
-                drift.append({
-                    **rec,
-                    "reason": "lease_id_mismatch",
-                    "broker_lease_id": lease_id_b,
-                    "broker_status": status,
-                })
+                drift.append(
+                    {
+                        **rec,
+                        "reason": "lease_id_mismatch",
+                        "broker_lease_id": lease_id_b,
+                        "broker_status": status,
+                    }
+                )
             else:  # generation differs
-                drift.append({
-                    **rec,
-                    "reason": "generation_mismatch",
-                    "broker_generation": gen_b,
-                    "broker_status": status,
-                })
+                drift.append(
+                    {
+                        **rec,
+                        "reason": "generation_mismatch",
+                        "broker_generation": gen_b,
+                        "broker_status": status,
+                    }
+                )
         elif status == "terminal":
             expired_or_terminal.append({**rec, "broker_status": status})
         else:
             # eligible/ineligible with no lease -> the lease expired or was
             # finalized and the case returned to the pool.
-            expired_or_terminal.append({
-                **rec,
-                "broker_status": status,
-                "reason": "lease_no_longer_held",
-            })
+            expired_or_terminal.append(
+                {
+                    **rec,
+                    "broker_status": status,
+                    "reason": "lease_no_longer_held",
+                }
+            )
 
-    return _ok({
-        "success": True,
-        "reconciled": True,
-        "active": active,
-        "expired_or_terminal": expired_or_terminal,
-        "drift": drift,
-        "cached_count": len(cached),
-    })
+    return _ok(
+        {
+            "success": True,
+            "reconciled": True,
+            "active": active,
+            "expired_or_terminal": expired_or_terminal,
+            "drift": drift,
+            "cached_count": len(cached),
+        }
+    )

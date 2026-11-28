@@ -191,7 +191,7 @@ def _message_text(msg: Message) -> str:
     _MAX_BODY_BYTES so a hostile giant body can't blow up memory or the regex scan."""
     parts: list[str] = []
     total = 0
-    for part in (msg.walk() if msg.is_multipart() else [msg]):
+    for part in msg.walk() if msg.is_multipart() else [msg]:
         if part.get_content_type() not in ("text/plain", "text/html"):
             continue
         payload = part.get_payload(decode=True)
@@ -255,7 +255,10 @@ def _extract(msg: Message, q: _Query) -> EmailFactor:
     if m:
         otp = m.group(1) if m.groups() else m.group(0)
     return EmailFactor(
-        otp=otp, link=link, subject=msg.get("Subject") or "", found=bool(otp or link),
+        otp=otp,
+        link=link,
+        subject=msg.get("Subject") or "",
+        found=bool(otp or link),
     )
 
 
@@ -307,8 +310,10 @@ def _fetch_size(client: _IMAPClient, uid: bytes) -> int:
         typ, raw = client.uid("FETCH", uid, "(RFC822.SIZE)")
         if typ == "OK" and raw:
             for p in raw:
-                blob = p if isinstance(p, (bytes, bytearray)) else (
-                    p[0] if isinstance(p, tuple) else b""
+                blob = (
+                    p
+                    if isinstance(p, (bytes, bytearray))
+                    else (p[0] if isinstance(p, tuple) else b"")
                 )
                 m = re.search(rb"RFC822\.SIZE\s+(\d+)", bytes(blob))
                 if m:
@@ -358,7 +363,7 @@ def _poll_once(client: _IMAPClient, cfg: MailboxConfig, q: _Query, deadline: flo
     uids = [u for u in data[0].split() if u.isdigit() and int(u) >= q.baseline_uid]
     for uid in list(reversed(uids))[:_MAX_MESSAGES_PER_PASS]:  # newest first, capped
         if q.now() > deadline:  # strictly past the deadline mid-pass (flood guard); the outer
-            break               # loop handles the normal single-pass stop for timeout_s=0
+            break  # loop handles the normal single-pass stop for timeout_s=0
         size = _fetch_size(client, uid)
         if size < 0 or size > _MAX_MSG_BYTES:
             continue  # unreadable size or oversized -> skip without downloading the body

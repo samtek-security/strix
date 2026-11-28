@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import re
@@ -15,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlsplit
 
 from strix.runtime import gateway_staging, host_isolation, report_network
@@ -39,9 +38,9 @@ async def _docker_backend(
     bind_mounts: list[dict[str, Any]] | None = None,
     scan_id: str = "",
     heartbeat_path: str = "",
-    gateway_spec_path: str = "",
-    gateway_spec_json: str = "",
-    gateway_target_ports: tuple[int, ...] = (),
+    gateway_spec_path: str = "",  # noqa: ARG001 - 2026-11-28: shared SandboxBackend signature
+    gateway_spec_json: str = "",  # noqa: ARG001 - 2026-11-28: shared SandboxBackend signature
+    gateway_target_ports: tuple[int, ...] = (),  # noqa: ARG001 - 2026-11-28: shared SandboxBackend signature
     engagement_id: str = "",
 ) -> tuple[Any, Any]:
     """Bring up a session backed by the local Docker daemon.
@@ -71,7 +70,9 @@ async def _docker_backend(
     client = StrixDockerSandboxClient(connect_docker())
     client.strix_bind_mounts = bind_mounts or []
     client.recon_engagement_id = engagement_id
-    client.recon_scan_id = scan_id  # stamped onto the container's recon.scan_id label for the reaper
+    client.recon_scan_id = (
+        scan_id  # stamped onto the container's recon.scan_id label for the reaper
+    )
     client.recon_heartbeat_path = heartbeat_path  # recon.heartbeat_path label (liveness signal)
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = await client.create(options=options, manifest=manifest)
@@ -318,9 +319,7 @@ def _reap_orphaned_boundary(
     if can_reap:
         volumes = [
             v
-            for v in dc.volumes.list(
-                filters={"label": [f"{k}={val}" for k, val in owner.items()]}
-            )
+            for v in dc.volumes.list(filters={"label": [f"{k}={val}" for k, val in owner.items()]})
             if _owned_by(v.attrs.get("Labels"), {**owner, "recon.role": "gateway-ca-volume"})
         ]
 
@@ -385,7 +384,9 @@ def _reap_orphaned_boundary(
             ) from exc
 
 
-async def _contained_docker_backend(
+# Ordered fail-closed boundary setup with cleanup at each failure point; splitting it risks
+# that ordering.
+async def _contained_docker_backend(  # noqa: PLR0912, PLR0915 - 2026-11-28: see above
     *,
     image: str,
     manifest: Manifest,
@@ -394,15 +395,16 @@ async def _contained_docker_backend(
     scan_id: str = "",
     heartbeat_path: str = "",
     gateway_spec_path: str = "",
-    gateway_spec_json: str = "",
-    gateway_target_ports: tuple[int, ...] = (),
+    gateway_spec_json: str = "",  # noqa: ARG001 - 2026-11-28: shared SandboxBackend signature
+    gateway_target_ports: tuple[int, ...] = (),  # noqa: ARG001 - 2026-11-28: shared SandboxBackend signature
     engagement_id: str = "",
 ) -> tuple[Any, Any]:
     """Own-netns contained backend (P0-2, opt-in via RECON_CONTAINED_EGRESS).
 
     Ordering (fail-closed): create an INTERNAL-only network -> start the egress-gateway container on
     it (same recon.* labels so the reaper owns it) -> WAIT for readiness -> only then create the
-    agent joined to that network with caps dropped and no host route (docker_client.recon_contained).
+    agent joined to that network with caps dropped and no host route
+    (docker_client.recon_contained).
     The agent's proxy env is the gateway's deterministic name (set in session_manager). If the
     gateway never becomes ready this raises before the agent is created - the agent is never brought
     up with a broken/absent boundary.
@@ -419,7 +421,7 @@ async def _contained_docker_backend(
     if not _gsp:
         raise ValueError("contained docker backend requires gateway_spec_path")
     try:
-        _stat_result = os.stat(_gsp)
+        _stat_result = os.stat(_gsp)  # noqa: PTH116 - 2026-11-28: Path would drop a trailing slash
     except OSError as exc:
         raise ValueError(f"gateway_spec_path {_gsp!r} is not accessible: {exc}") from exc
     if not _stat.S_ISREG(_stat_result.st_mode):
@@ -514,7 +516,9 @@ async def _contained_docker_backend(
             internal_net.remove()
         raise RuntimeError(f"gateway CA volume {ca_name!r} could not be created: {exc}") from exc
     ca_volume.reload()
-    if any((ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()):
+    if any(
+        (ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()
+    ):
         if ca_created:
             with _suppress():
                 ca_volume.remove(force=True)
@@ -565,7 +569,11 @@ async def _contained_docker_backend(
         "RECON_TARGET_HEALTH_REPORTER_URL": reporter_url,
         "RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE": token_mount,
     }
-    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in ("1", "true", "yes")
+    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     if capture_enabled:
         # The token helper lives with the Recon wrapper's Kubernetes backend,
         # which shares it; this path only runs inside the Recon engine.
@@ -633,7 +641,9 @@ async def _contained_docker_backend(
     # the agent never starts against a gateway that cannot serve redacted evidence.
     if not _wait_gateway_ready(gw, require_capture_ready=capture_enabled):
         _cleanup_boundary(gw)
-        raise RuntimeError(f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)")
+        raise RuntimeError(
+            f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)"
+        )
 
     try:
         token_readable = _gateway_can_read_token(gw, token_mount)
@@ -713,20 +723,19 @@ async def _contained_docker_backend(
         await session.start()
         ready = await asyncio.to_thread(_wait_agent_ready, client, session)
         if not ready:
-            raise RuntimeError(
+            raise RuntimeError(  # noqa: TRY301 - 2026-11-28: the except below owns cleanup
                 f"contained agent for {scan_id!r} did not publish its readiness marker"
             )
     except BaseException:
         if session is not None:
             try:
                 await client.delete(session)
-            except Exception:
+            except Exception:  # noqa: BLE001 - 2026-11-28: a failed delete must still clean up
                 _cleanup_boundary(gw)
         else:
             _cleanup_boundary(gw)
         raise
     return client, session
-
 
 
 def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOUNT) -> bool:
@@ -738,7 +747,9 @@ def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOU
     return code == 0
 
 
-def _wait_gateway_ready(container: Any, timeout_s: int = 30, require_capture_ready: bool = False) -> bool:
+def _wait_gateway_ready(
+    container: Any, timeout_s: int = 30, require_capture_ready: bool = False
+) -> bool:
     """Poll until the gateway is running with both valid policy and CA published.
 
     When ``require_capture_ready`` is set (RECON_GATEWAY_CAPTURE enabled), ALSO require the
@@ -768,7 +779,7 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
         return False
     try:
         container = client.docker_client.containers.get(container_id)
-    except Exception:
+    except Exception:  # noqa: BLE001 - 2026-11-28: any error means not ready
         return False
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -779,16 +790,16 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
             code, _ = container.exec_run("test -f /tmp/recon-agent-ready")
             if code == 0:
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001 - 2026-11-28: any error means not ready
             return False
         time.sleep(1)
     return False
 
 
-class _suppress:
+class _suppress:  # noqa: N801 - 2026-11-28: reads as a function at call sites
     """contextlib.suppress(Exception) without importing contextlib at module top."""
 
-    def __enter__(self) -> "_suppress":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -805,7 +816,11 @@ _BIND_MOUNT_BACKENDS: set[str] = {"docker", "docker-contained"}
 
 def effective_backend_name(name: str) -> str:
     """Resolve ``name`` applying the RECON_CONTAINED_EGRESS upgrade rule."""
-    if name == "docker" and os.environ.get("RECON_CONTAINED_EGRESS", "").strip().lower() in ("1", "true", "yes"):
+    if name == "docker" and os.environ.get("RECON_CONTAINED_EGRESS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
         return "docker-contained"
     return name
 
