@@ -12,11 +12,14 @@ import json
 import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from agents import Agent, RunConfig, RunHooks, function_tool
 from agents.model_settings import ModelSettings
+from openai.types.responses import Response, ResponseCompletedEvent, ResponseIncompleteEvent
+from openai.types.responses.response_usage import ResponseUsage
 
 from strix.config import loader
 from strix.config.models import DEFAULT_MODEL_RETRY, StrixProvider
@@ -28,6 +31,8 @@ from strix.llm import turn_retry
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
+
+    from agents.models.interface import Model
 
 
 _LIMIT = 8192
@@ -82,6 +87,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if kind == "half":
+            self.wfile.write(_chunk({"role": "assistant", "content": "Now"}))
+            self.wfile.flush()
+            self.server.release.wait(20)
+            return
         if kind == "empty":
             self.wfile.write(_chunk({"role": "assistant"}))
             self.wfile.write(_chunk({}, "length", _LIMIT))
@@ -339,3 +349,114 @@ async def test_discarded_empty_reply_is_still_counted(stub: _Stub) -> None:
     await _run(stub, AgentCoordinator(), hooks=hooks)
 
     assert hooks.output_tokens[0] == _LIMIT + 10
+
+
+@pytest.mark.asyncio
+async def test_a_stall_after_output_is_not_retried_inside_the_turn(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mixing a second reply into a half-delivered one would corrupt the turn, so
+    # the loop replays it as before, within the same bound.
+    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
+    monkeypatch.setattr(loader, "_cached", None)
+    monkeypatch.setattr(turn_retry, "MAX_RETRIES_PER_AGENT", 2)
+    stub.script = ["half"]
+    coordinator = AgentCoordinator()
+
+    await _run(stub, coordinator)
+
+    assert len(stub.bodies) == 3
+    assert all("reasoning_effort" not in body for body in stub.bodies)
+    assert "retry limit reached" in coordinator.errors["root"]
+
+
+def _response(*, status: str, output_tokens: int, cached: int) -> Response:
+    usage = ResponseUsage.model_validate(
+        {
+            "input_tokens": 100,
+            "output_tokens": output_tokens,
+            "total_tokens": 100 + output_tokens,
+            "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": output_tokens},
+        }
+    )
+    return Response.model_validate(
+        {
+            "id": "resp",
+            "created_at": 0,
+            "model": "m",
+            "object": "response",
+            "output": [],
+            "tool_choice": "auto",
+            "tools": [],
+            "parallel_tool_calls": False,
+            "status": status,
+            "incomplete_details": {"reason": "max_output_tokens"}
+            if status == "incomplete"
+            else None,
+            "usage": usage,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_incomplete_responses_reply_is_retried_and_fully_counted() -> None:
+    sent: list[ModelSettings] = []
+
+    async def attempt(settings: ModelSettings, **_kwargs: Any) -> Any:
+        sent.append(settings)
+        if len(sent) == 1:
+            yield ResponseIncompleteEvent(
+                response=_response(status="incomplete", output_tokens=_LIMIT, cached=60),
+                sequence_number=0,
+                type="response.incomplete",
+            )
+        else:
+            yield ResponseCompletedEvent(
+                response=_response(status="completed", output_tokens=10, cached=30),
+                sequence_number=0,
+                type="response.completed",
+            )
+
+    scope = turn_retry.Scope(turn_retry.RetryLedger(), "root", lambda _exc: False)
+    events = [
+        event
+        async for event in turn_retry.stream_once_changed(
+            scope, ModelSettings(), attempt, takes_effort=True
+        )
+    ]
+
+    assert [event.type for event in events] == ["response.completed"]
+    assert sent[1].max_tokens == 2 * _LIMIT
+    usage = events[0].response.usage
+    assert usage.output_tokens == _LIMIT + 10
+    assert usage.input_tokens_details.cached_tokens == 90
+    assert usage.output_tokens_details.reasoning_tokens == _LIMIT + 10
+
+
+@pytest.mark.asyncio
+async def test_a_model_known_not_to_reason_is_not_sent_an_effort(stub: _Stub) -> None:
+    stub.script = ["empty"]
+
+    await _run(stub, AgentCoordinator(), model="gpt-4o-mini")
+
+    assert len(stub.bodies) == 2
+    assert "reasoning_effort" not in stub.bodies[1]
+    assert stub.bodies[1]["max_tokens"] == 2 * _LIMIT
+
+
+@pytest.mark.asyncio
+async def test_finish_reason_is_noted_on_the_any_llm_route() -> None:
+    class _AnyLlmShaped:
+        async def _fetch_chat_response(self) -> Any:
+            choice = SimpleNamespace(finish_reason="length")
+            return SimpleNamespace(choices=[choice])
+
+    model = _AnyLlmShaped()
+    turn_retry.watch_finish_reason(cast("Model", model))
+    reasons: list[str] = []
+    turn_retry._finish.set(reasons)
+
+    await model._fetch_chat_response()
+
+    assert reasons == ["length"]

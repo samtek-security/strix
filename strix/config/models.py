@@ -23,7 +23,6 @@ from agents.model_settings import ModelSettings
 from agents.models.fake_id import FAKE_RESPONSES_ID
 from agents.models.interface import Model, ModelProvider
 from agents.models.multi_provider import MultiProvider
-from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_responses import OpenAIResponsesModel
 from agents.retry import (
     ModelRetryBackoffSettings,
@@ -284,8 +283,10 @@ class _TurnGuardModel(Model):
         stream_idle_timeout: float | None = None,
         first_event_timeout: float | None = None,
         total_timeout: float | None = None,
+        takes_effort: bool = True,
     ) -> None:
         self._inner = inner
+        self._takes_effort = takes_effort
         self._max_tool_calls_per_turn = max_tool_calls_per_turn
         self._stream_idle_timeout = stream_idle_timeout
         self._first_event_timeout = first_event_timeout
@@ -398,7 +399,9 @@ class _TurnGuardModel(Model):
         events = (
             attempt(model_settings)
             if scope is None
-            else turn_retry.stream_once_changed(scope, model_settings, attempt)
+            else turn_retry.stream_once_changed(
+                scope, model_settings, attempt, takes_effort=self._takes_effort
+            )
         )
         async for event in events:
             yield event
@@ -651,7 +654,7 @@ class StrixProvider(MultiProvider):
             )
         else:
             model = super().get_model(model_name)
-            if isinstance(model, OpenAIChatCompletionsModel) or _routes_via_litellm(model):
+            if not isinstance(model, OpenAIResponsesModel):
                 turn_retry.watch_finish_reason(model)
             resolved_name = model_name or llm.model or "unknown"
             if _routes_via_litellm(model):
@@ -684,7 +687,14 @@ class StrixProvider(MultiProvider):
             stream_idle_timeout=idle_timeout,
             first_event_timeout=first_event_timeout,
             total_timeout=total_timeout,
+            takes_effort=_may_take_effort(model_name or llm.model or ""),
         )
+
+
+def _may_take_effort(model_name: str) -> bool:
+    """False only for a model the catalog knows does not reason."""
+    entry = _catalog_entry(model_name)
+    return entry is None or bool(entry.get("supports_reasoning"))
 
 
 def _routes_via_litellm(model: Model) -> bool:
