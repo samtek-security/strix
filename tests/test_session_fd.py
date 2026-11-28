@@ -1,13 +1,19 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 from __future__ import annotations
 
 import asyncio
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from strix.core.sessions import open_agent_session
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _fd_dir() -> Path | None:
@@ -76,31 +82,37 @@ async def test_sessions_hold_no_descriptors_while_parked(tmp_path: Path) -> None
 async def test_in_flight_descriptors_track_concurrency_not_session_count(
     tmp_path: Path,
 ) -> None:
-    baseline = _count_open_fds()
-    if baseline is None:
+    if _fd_dir() is None:
         pytest.skip("no /proc/self/fd or /dev/fd on this platform")
 
-    sessions = [open_agent_session(f"a{i}", tmp_path / f"s{i}.db") for i in range(200)]
-    peak = baseline
+    # The default pool grows with the host's CPU count, and the peak with it.
+    workers = 8
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=workers))
+
+    db_paths = [tmp_path / f"s{i}.db" for i in range(200)]
+    sessions = [open_agent_session(f"a{i}", path) for i, path in enumerate(db_paths)]
+    samples: list[int] = []
+
+    def counting(insert: Callable[..., None]) -> Callable[..., None]:
+        # Runs on the worker thread while its connection is open, so the peak
+        # does not depend on how fast the filesystem is.
+        def wrapper(*args: Any) -> None:
+            insert(*args)
+            samples.append(cast("int", _count_open_fds_to(db_paths)))
+
+        return wrapper
+
     try:
-
-        async def sample() -> None:
-            nonlocal peak
-            for _ in range(500):
-                current = _count_open_fds()
-                if current is not None:
-                    peak = max(peak, current)
-                await asyncio.sleep(0)
-
-        async def load() -> None:
-            for _ in range(4):
-                await asyncio.gather(
-                    *(s.add_items([{"role": "user", "content": "x"}]) for s in sessions)
-                )
-
-        await asyncio.gather(load(), sample())
-        # 200 sessions, but peak is bounded by the thread pool, well under 200.
-        assert peak - baseline < 100, f"in-flight fds peaked at +{peak - baseline}"
+        for s in sessions:
+            s._insert_items = counting(s._insert_items)  # type: ignore[method-assign]
+        for _ in range(4):
+            await asyncio.gather(
+                *(s.add_items([{"role": "user", "content": "x"}]) for s in sessions)
+            )
+        # One database per busy worker, doubled because the count is not atomic
+        # against other workers opening and closing. Retained connections reach 200+.
+        peak = max(samples)
+        assert 1 <= peak <= 2 * workers, f"in-flight database descriptors peaked at {peak}"
     finally:
         for s in sessions:
             s.close()
