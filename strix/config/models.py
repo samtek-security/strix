@@ -23,6 +23,7 @@ from agents.model_settings import ModelSettings
 from agents.models.fake_id import FAKE_RESPONSES_ID
 from agents.models.interface import Model, ModelProvider
 from agents.models.multi_provider import MultiProvider
+from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_responses import OpenAIResponsesModel
 from agents.retry import (
     ModelRetryBackoffSettings,
@@ -45,7 +46,7 @@ from strix.config.loader import load_settings
 from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
-from strix.llm import redaction, request_log
+from strix.llm import redaction, request_log, turn_retry
 
 
 if TYPE_CHECKING:
@@ -77,7 +78,7 @@ def request_timeout_extra_args(timeout_s: float | None) -> dict[str, float] | No
 def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     """Retry statusless provider errors (e.g. mid-stream quota/billing), but not aborts."""
     normalized = context.normalized
-    if normalized.is_abort:
+    if normalized.is_abort or isinstance(context.error, turn_retry.TurnFailedError):
         return False
     if codex.is_content_guardrail_error(context.error):
         return False
@@ -362,29 +363,45 @@ class _TurnGuardModel(Model):
         system_instructions, sanitized = _split_cached_prefix(
             system_instructions, sanitized, model_settings
         )
-        limiter = self._limiter()
-        stream = self._inner.stream_response(
-            system_instructions,
-            cast("str | list[TResponseInputItem]", sanitized),
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
+
+        async def attempt(
+            settings: ModelSettings, *, allow_long_silence: bool = False
+        ) -> AsyncIterator[TResponseStreamEvent]:
+            limiter = self._limiter()
+            stream = self._inner.stream_response(
+                system_instructions,
+                cast("str | list[TResponseInputItem]", sanitized),
+                settings,
+                tools,
+                output_schema,
+                handoffs,
+                tracing,
+                previous_response_id=previous_response_id,
+                conversation_id=conversation_id,
+                prompt=prompt,
+            )
+            first_event = self._first_event_timeout
+            if allow_long_silence and first_event is not None:
+                first_event = self._total_timeout
+            async for event in _with_timeouts(
+                stream,
+                idle=self._stream_idle_timeout,
+                first_event=first_event,
+                total=self._total_timeout,
+            ):
+                guarded = _guard_event(event, rewriter, limiter)
+                if guarded is not None:
+                    yield guarded
+            self._log_dropped(limiter)
+
+        scope = turn_retry.current()
+        events = (
+            attempt(model_settings)
+            if scope is None
+            else turn_retry.stream_once_changed(scope, model_settings, attempt)
         )
-        async for event in _with_timeouts(
-            stream,
-            idle=self._stream_idle_timeout,
-            first_event=self._first_event_timeout,
-            total=self._total_timeout,
-        ):
-            guarded = _guard_event(event, rewriter, limiter)
-            if guarded is not None:
-                yield guarded
-        self._log_dropped(limiter)
+        async for event in events:
+            yield event
 
 
 def _sanitize_input(model_input: str | list[TResponseInputItem]) -> str | list[Any]:
@@ -634,6 +651,8 @@ class StrixProvider(MultiProvider):
             )
         else:
             model = super().get_model(model_name)
+            if isinstance(model, OpenAIChatCompletionsModel) or _routes_via_litellm(model):
+                turn_retry.watch_finish_reason(model)
             resolved_name = model_name or llm.model or "unknown"
             if _routes_via_litellm(model):
                 # LiteLLM's callbacks log every reply; only a cancelled attempt

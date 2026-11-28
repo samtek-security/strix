@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from strix.core.sessions import session_write_lock
-from strix.llm import redaction
+from strix.llm import redaction, turn_retry
 
 
 if TYPE_CHECKING:
@@ -83,6 +83,7 @@ class AgentCoordinator:
         self.pending_counts: dict[str, int] = {}
         self.errors: dict[str, str] = {}
         self.recovery_counts: dict[str, int] = {}
+        self.turn_retries = turn_retry.RetryLedger()
         self.idle_resume_counts: dict[str, int] = {}
         self.wait_kinds: dict[str, WaitKind] = {}
         self.runtimes: dict[str, AgentRuntime] = {}
@@ -823,6 +824,7 @@ class AgentCoordinator:
                 },
                 "pending_counts": dict(self.pending_counts),
                 "recovery_counts": dict(self.recovery_counts),
+                "turn_retries": self.turn_retries.counts(),
                 "idle_resume_counts": dict(self.idle_resume_counts),
                 "wait_kinds": dict(self.wait_kinds),
                 "mailboxes": {
@@ -850,6 +852,7 @@ class AgentCoordinator:
             self.pending_counts = dict(snap.get("pending_counts", {}))
             self.errors = dict(snap.get("errors", {}))
             self.recovery_counts = dict(snap.get("recovery_counts", {}))
+            self.turn_retries.restore(snap.get("turn_retries", {}))
             self.idle_resume_counts = dict(snap.get("idle_resume_counts", {}))
             self.wait_kinds = dict(snap.get("wait_kinds", {}))
             mailboxes = snap.get("mailboxes", {})
