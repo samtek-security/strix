@@ -53,7 +53,7 @@ from strix.core.sessions import (
     seed_initial_input,
     strip_all_images_from_session,
 )
-from strix.llm import request_log
+from strix.llm import request_log, turn_retry
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.report.state import get_global_report_state
 from strix.skills import skill_turn_limit
@@ -512,6 +512,15 @@ async def run_agent_loop(
     token = request_log.bind_call_context(
         agent_id, agent_name if isinstance(agent_name, str) else None
     )
+    record = getattr(hooks, "record_discarded_usage", None)
+    retry_token = turn_retry.bind(
+        turn_retry.Scope(
+            coordinator.turn_retries,
+            agent_id,
+            _is_elapsed_budget_denial,
+            lambda usage: record and record(agent_id, agent_name, usage),
+        )
+    )
     try:
         return await _run_agent_loop(
             agent=agent,
@@ -528,6 +537,7 @@ async def run_agent_loop(
             hooks=hooks,
         )
     finally:
+        turn_retry.reset(retry_token)
         request_log.reset_call_context(token)
 
 

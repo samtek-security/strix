@@ -45,7 +45,7 @@ from strix.config.loader import load_settings
 from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
-from strix.llm import redaction, request_log
+from strix.llm import redaction, request_log, turn_retry
 
 
 if TYPE_CHECKING:
@@ -77,7 +77,7 @@ def request_timeout_extra_args(timeout_s: float | None) -> dict[str, float] | No
 def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     """Retry statusless provider errors (e.g. mid-stream quota/billing), but not aborts."""
     normalized = context.normalized
-    if normalized.is_abort:
+    if normalized.is_abort or isinstance(context.error, turn_retry.TurnFailedError):
         return False
     if codex.is_content_guardrail_error(context.error):
         return False
@@ -100,6 +100,13 @@ class _CodexResponsesModel(OpenAIResponsesModel):
     def _codex_settings(self, model_settings: ModelSettings) -> ModelSettings:
         overrides = ModelSettings(store=False, response_include=["reasoning.encrypted_content"])
         effort = self._reasoning_effort
+        # A turn retried at low effort (strix.llm.turn_retry) keeps it.
+        extra_body = model_settings.extra_body
+        asked = extra_body.get("reasoning_effort") if isinstance(extra_body, dict) else None
+        if model_settings.reasoning is not None:
+            asked = model_settings.reasoning.effort or asked
+        if asked == "low":
+            effort = "low"
         if effort and effort != "none":
             # Clamp to efforts the backend accepts.
             match effort:
@@ -283,8 +290,10 @@ class _TurnGuardModel(Model):
         stream_idle_timeout: float | None = None,
         first_event_timeout: float | None = None,
         total_timeout: float | None = None,
+        takes_effort: bool = True,
     ) -> None:
         self._inner = inner
+        self._takes_effort = takes_effort
         self._max_tool_calls_per_turn = max_tool_calls_per_turn
         self._stream_idle_timeout = stream_idle_timeout
         self._first_event_timeout = first_event_timeout
@@ -362,29 +371,47 @@ class _TurnGuardModel(Model):
         system_instructions, sanitized = _split_cached_prefix(
             system_instructions, sanitized, model_settings
         )
-        limiter = self._limiter()
-        stream = self._inner.stream_response(
-            system_instructions,
-            cast("str | list[TResponseInputItem]", sanitized),
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
+
+        async def attempt(
+            settings: ModelSettings, *, allow_long_silence: bool = False
+        ) -> AsyncIterator[TResponseStreamEvent]:
+            limiter = self._limiter()
+            stream = self._inner.stream_response(
+                system_instructions,
+                cast("str | list[TResponseInputItem]", sanitized),
+                settings,
+                tools,
+                output_schema,
+                handoffs,
+                tracing,
+                previous_response_id=previous_response_id,
+                conversation_id=conversation_id,
+                prompt=prompt,
+            )
+            first_event = self._first_event_timeout
+            if allow_long_silence and first_event is not None:
+                first_event = self._total_timeout or 2 * first_event
+            async for event in _with_timeouts(
+                stream,
+                idle=self._stream_idle_timeout,
+                first_event=first_event,
+                total=self._total_timeout,
+            ):
+                guarded = _guard_event(event, rewriter, limiter)
+                if guarded is not None:
+                    yield guarded
+            self._log_dropped(limiter)
+
+        scope = turn_retry.current()
+        events = (
+            attempt(model_settings)
+            if scope is None
+            else turn_retry.stream_once_changed(
+                scope, model_settings, attempt, takes_effort=self._takes_effort
+            )
         )
-        async for event in _with_timeouts(
-            stream,
-            idle=self._stream_idle_timeout,
-            first_event=self._first_event_timeout,
-            total=self._total_timeout,
-        ):
-            guarded = _guard_event(event, rewriter, limiter)
-            if guarded is not None:
-                yield guarded
-        self._log_dropped(limiter)
+        async for event in events:
+            yield event
 
 
 def _sanitize_input(model_input: str | list[TResponseInputItem]) -> str | list[Any]:
@@ -634,6 +661,8 @@ class StrixProvider(MultiProvider):
             )
         else:
             model = super().get_model(model_name)
+            if not isinstance(model, OpenAIResponsesModel):
+                turn_retry.watch_finish_reason(model)
             resolved_name = model_name or llm.model or "unknown"
             if _routes_via_litellm(model):
                 # LiteLLM's callbacks log every reply; only a cancelled attempt
@@ -665,7 +694,15 @@ class StrixProvider(MultiProvider):
             stream_idle_timeout=idle_timeout,
             first_event_timeout=first_event_timeout,
             total_timeout=total_timeout,
+            takes_effort=llm.reasoning_effort != "none"
+            and _may_take_effort(model_name or llm.model or ""),
         )
+
+
+def _may_take_effort(model_name: str) -> bool:
+    """False only for a model the catalog knows does not reason."""
+    entry = _catalog_entry(model_name)
+    return entry is None or bool(entry.get("supports_reasoning"))
 
 
 def _routes_via_litellm(model: Model) -> bool:
