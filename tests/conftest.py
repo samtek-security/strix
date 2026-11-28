@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import os
 import socket as _socket
+from typing import TYPE_CHECKING
 
 import pytest
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 # litellm fetches its pricing table from raw.githubusercontent.com at import
@@ -79,9 +84,28 @@ _socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
 _socket.getaddrinfo = _guarded_getaddrinfo
 
 
+@pytest.fixture
+def _restore_environ() -> Iterator[None]:
+    """Undo environment writes a test, or the code it drives, makes directly.
+
+    ``configure_sdk_model_defaults`` and the TUI setup flow assign into
+    ``os.environ``, which ``monkeypatch`` never sees, so a leftover
+    ``OPENAI_BASE_URL`` or ``STRIX_LLM`` changed what later tests resolved.
+    It must be set up before ``monkeypatch`` so that it is torn down after it,
+    which is why the first autouse fixture below names it ahead of that.
+    """
+    saved = dict(os.environ)
+    yield
+    for name in os.environ.keys() - saved.keys():
+        del os.environ[name]
+    os.environ.update(saved)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_mcp_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+    _restore_environ: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     """Keep the whole suite from reading the developer's real MCP config.
 
