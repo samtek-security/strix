@@ -513,12 +513,14 @@ async def run_agent_loop(
         agent_id, agent_name if isinstance(agent_name, str) else None
     )
     record = getattr(hooks, "record_discarded_usage", None)
+    check = getattr(hooks, "check_limits_before_resend", None)
     retry_token = turn_retry.bind(
         turn_retry.Scope(
             coordinator.turn_retries,
             agent_id,
             _is_elapsed_budget_denial,
             lambda usage: record and record(agent_id, agent_name, usage),
+            lambda: check and check(context),
         )
     )
     try:

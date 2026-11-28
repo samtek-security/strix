@@ -7,6 +7,7 @@ import logging
 import math
 import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from agents.lifecycle import RunHooks
@@ -418,6 +419,44 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         except Exception:
             logger.exception("failed to record SDK usage for agent %s", agent_id)
 
+    def check_limits_before_resend(self, context: dict[str, Any]) -> None:
+        """Refuse a second request inside one turn when a new turn would be refused.
+
+        The first reply is already in the ledger, so the limits see what it cost.
+        """
+        wrapper: Any = SimpleNamespace(context=context)
+        self._pause_if_operator_paused(wrapper)
+        if self._budget_policy == "pause":
+            self._pause_if_limited(wrapper)
+            return
+        report_state = get_global_report_state()
+        if report_state is not None:
+            self._enforce_cost_limit(context, report_state)
+
+    def _enforce_cost_limit(self, ctx: dict[str, Any], report_state: Any) -> None:
+        if self._max_budget_usd is None:
+            return
+        cost = report_state.get_total_llm_cost()
+        if cost >= self._max_budget_usd:
+            if self._interactive:
+                raise BudgetPausedError(
+                    f"Scan budget of ${self._max_budget_usd:.2f} reached "
+                    f"(spent ${cost:.4f}); pausing until the user continues"
+                )
+            raise BudgetExceededError(
+                f"Token budget of ${self._max_budget_usd:.2f} exceeded (spent ${cost:.4f})"
+            )
+        is_root = ctx.get("parent_id") is None
+        if not self._interactive and not is_root:
+            reserve_limit = self._max_budget_usd * _SUBAGENT_BUDGET_RESERVE
+            if cost >= reserve_limit:
+                raise SubagentBudgetReservedError(
+                    f"Sub-agent budget reserve reached: spent ${cost:.4f} of "
+                    f"${self._max_budget_usd:.2f} "
+                    f"(>= {round(_SUBAGENT_BUDGET_RESERVE * 100)}% reserve); stopping this "
+                    "sub-agent so the root agent can finish the scan."
+                )
+
     async def on_llm_end(
         self,
         context: RunContextWrapper[dict[str, Any]],
@@ -451,24 +490,4 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             # the agent parks before its next call, in ``on_llm_start``.
             return
 
-        if self._max_budget_usd is not None:
-            cost = report_state.get_total_llm_cost()
-            if cost >= self._max_budget_usd:
-                if self._interactive:
-                    raise BudgetPausedError(
-                        f"Scan budget of ${self._max_budget_usd:.2f} reached "
-                        f"(spent ${cost:.4f}); pausing until the user continues"
-                    )
-                raise BudgetExceededError(
-                    f"Token budget of ${self._max_budget_usd:.2f} exceeded (spent ${cost:.4f})"
-                )
-            is_root = ctx.get("parent_id") is None
-            if not self._interactive and not is_root:
-                reserve_limit = self._max_budget_usd * _SUBAGENT_BUDGET_RESERVE
-                if cost >= reserve_limit:
-                    raise SubagentBudgetReservedError(
-                        f"Sub-agent budget reserve reached: spent ${cost:.4f} of "
-                        f"${self._max_budget_usd:.2f} "
-                        f"(>= {round(_SUBAGENT_BUDGET_RESERVE * 100)}% reserve); stopping this "
-                        "sub-agent so the root agent can finish the scan."
-                    )
+        self._enforce_cost_limit(ctx, report_state)

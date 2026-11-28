@@ -79,6 +79,17 @@ def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
     normalized = context.normalized
     if normalized.is_abort or isinstance(context.error, turn_retry.TurnFailedError):
         return False
+    # A limit refused the resend inside the turn; replaying would send it anyway.
+    # Imported here: importing hooks at the top is a cycle.
+    from strix.core.hooks import (
+        BudgetExceededError,
+        BudgetPausedError,
+        SubagentBudgetReservedError,
+    )
+
+    limits = (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError)
+    if isinstance(context.error, limits):
+        return False
     if codex.is_content_guardrail_error(context.error):
         return False
     return normalized.status_code is None

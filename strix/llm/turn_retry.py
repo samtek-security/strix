@@ -75,6 +75,8 @@ class Scope:
     # Errors that already say why the run must end, and stay as they are.
     passthrough: Callable[[BaseException], bool]
     on_discarded: Callable[[Usage], None] = lambda _usage: None
+    # Raises when a pause or a budget limit forbids sending the turn again.
+    before_resend: Callable[[], None] = lambda: None
 
 
 _scope: ContextVar[Scope | None] = ContextVar("strix_turn_retry_scope", default=None)
@@ -255,6 +257,8 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
 
     if changed is None and not exhausted:
         raise TurnFailedError(f"{why}; not retried, nothing left to change")
+    if changed is not None:
+        scope.before_resend()
     if changed is None or not scope.ledger.take(scope.agent_id):
         raise TurnFailedError(f"{why}; not retried, retry limit reached")
     change = "low reasoning effort"
