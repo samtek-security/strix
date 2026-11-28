@@ -611,17 +611,23 @@ async def test_an_operator_pause_stops_the_resend(stub: _Stub) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restarted", [False, True])
 async def test_a_turn_resumed_after_a_pause_sends_only_the_changed_request(
-    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restarted: bool
 ) -> None:
     monkeypatch.setattr(hooks, "get_global_report_state", lambda: ledger)
     ledger = _Spend()
     stub.script = ["empty"]
     coordinator = AgentCoordinator()
+    coordinator.set_snapshot_path(tmp_path / "agents.json")
     guard = hooks.ReportUsageHooks(model="gw-model", max_budget_usd=1.0, budget_policy="pause")
     await _run(stub, coordinator, hooks=guard)
 
     guard.set_max_budget_usd(10.0)
+    if restarted:
+        snapshot = json.loads((tmp_path / "agents.json").read_text())
+        coordinator = AgentCoordinator()
+        await coordinator.restore(snapshot)
     exc = await _run(stub, coordinator, hooks=guard)
 
     assert isinstance(exc, turn_retry.TurnFailedError)

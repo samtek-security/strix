@@ -51,8 +51,8 @@ class RetryLedger:
 
     def __init__(self) -> None:
         self._used: dict[str, int] = {}
-        # A changed request a limit stopped before it was sent: (settings, reason, was empty).
-        self.held: dict[str, tuple[ModelSettings, str, bool]] = {}
+        # Retries a limit stopped before they were sent. Plain data, so a snapshot keeps them.
+        self.held: dict[str, dict[str, Any]] = {}
 
     def take(self, agent_id: str) -> bool:
         used = self._used.get(agent_id, 0)
@@ -64,8 +64,9 @@ class RetryLedger:
     def counts(self) -> dict[str, int]:
         return dict(self._used)
 
-    def restore(self, counts: Mapping[str, Any]) -> None:
+    def restore(self, counts: Mapping[str, Any], held: Mapping[str, Any] | None = None) -> None:
         self._used = {str(k): v for k, v in counts.items() if isinstance(v, int)}
+        self.held = {str(k): dict(v) for k, v in (held or {}).items() if isinstance(v, dict)}
 
 
 @dataclass(frozen=True)
@@ -224,7 +225,11 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     exhausted = False
     if held is not None:
         # The turn comes back after a pause: the original request is not sent again.
-        changed, why, was_empty = held
+        why, was_empty = held["why"], held["max_tokens"] is not None
+        lowered = _lower_effort(settings, takes_effort=takes_effort)
+        changed = (
+            replace(lowered or settings, max_tokens=held["max_tokens"]) if was_empty else lowered
+        )
     else:
         reasons: list[str] = []
         _finish.set(reasons)
@@ -273,7 +278,10 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
         try:
             scope.before_resend()
         except Exception:
-            scope.ledger.held[scope.agent_id] = (changed, why, was_empty)
+            scope.ledger.held[scope.agent_id] = {
+                "why": why,
+                "max_tokens": changed.max_tokens if was_empty else None,
+            }
             raise
     if changed is None or not scope.ledger.take(scope.agent_id):
         raise TurnFailedError(f"{why}; not retried, retry limit reached")
