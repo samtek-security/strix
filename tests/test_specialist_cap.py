@@ -113,6 +113,7 @@ async def test_spawn_refusal_and_startup_failure(monkeypatch, tmp_path):
         await spawn_child_agent(**kwargs)
     failed = next(aid for aid, status in coordinator.statuses.items() if status == "failed")
     assert coordinator.runtimes[failed].turn_settled.is_set()
+    assert not await coordinator.send(failed, {"from": "user", "content": "retry"})
     assert await register(coordinator, "retry", "root") is None
 
 
@@ -177,3 +178,34 @@ async def test_default_capacity_retries_all_classes(monkeypatch):
 def test_maximum_limit(monkeypatch):
     monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", "8")
     assert AgentCoordinator().specialist_limit == 8
+
+
+@pytest.mark.asyncio
+async def test_restored_pending_wake_cannot_bypass_capacity(monkeypatch):
+    monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", "1")
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await register(coordinator, "old", "root")
+    await coordinator.set_status("old", "completed")
+    await coordinator.mark_turn_settled("old")
+    assert await register(coordinator, "live", "root") is None
+    coordinator.pending_counts["old"] = 1
+    assert not await coordinator.wait_for_message("old", timeout=0.01)
+    assert coordinator.statuses["old"] == "completed"
+    assert coordinator.pending_counts["old"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rejected_wake_does_not_extend_budget(monkeypatch):
+    monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", "1")
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await register(coordinator, "old", "root")
+    await coordinator.set_status("old", "completed")
+    await coordinator.mark_turn_settled("old")
+    assert await register(coordinator, "live", "root") is None
+    await coordinator.pause_for_budget("live")
+    assert coordinator.budget_paused
+    assert not await coordinator.send("old", {"from": "user", "content": "resume"})
+    assert coordinator.budget_paused
+    assert coordinator.statuses["live"] == "budget_paused"

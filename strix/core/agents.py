@@ -535,7 +535,9 @@ class AgentCoordinator:
         if self.statuses.get(agent_id) not in TERMINAL_STATUSES:
             return False
         runtime = self.runtimes.get(agent_id)
-        return runtime is not None and not runtime.resumable
+        return runtime is not None and (
+            not runtime.resumable or (runtime.task is not None and runtime.task.done())
+        )
 
     async def reachability(self, agent_id: str) -> tuple[bool, Status | None]:
         """Whether a message to ``agent_id`` can still be acted on, plus its status."""
@@ -554,13 +556,6 @@ class AgentCoordinator:
         unknown, or it is terminal and its loop does not park for wake-ups.
         """
         from_user = message.get("from") == "user"
-        if (
-            from_user
-            and self._budget_paused
-            and not self._operator_paused
-            and self._budget_policy != "pause"
-        ):
-            await self.resume_from_budget_pause(exclude=target_agent_id)
         async with self._lock:
             if target_agent_id not in self.statuses:
                 logger.debug("agent.send dropped unknown target=%s", target_agent_id)
@@ -600,6 +595,14 @@ class AgentCoordinator:
             runtime.wake.set()
             stream = runtime.stream
             interrupt_on_message = runtime.interrupt_on_message
+            extend_budget = (
+                from_user
+                and self._budget_paused
+                and not self._operator_paused
+                and self._budget_policy != "pause"
+            )
+        if extend_budget:
+            await self.resume_from_budget_pause(exclude=target_agent_id)
         if stream is not None and interrupt and interrupt_on_message:
             stream.cancel(mode="immediate")
         await self._maybe_snapshot()
@@ -610,11 +613,26 @@ class AgentCoordinator:
         while True:
             async with self._lock:
                 runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+                runtime.parked = self.statuses.get(agent_id) in TERMINAL_STATUSES
                 reserve_exit = self._reserve_stopped and self.parent_of.get(agent_id) is not None
                 pending_ready = (
                     self.pending_counts.get(agent_id, 0) > 0 and not runtime.user_wake_required
                 )
-                if self._budget_stopped or reserve_exit or pending_ready:
+                if self._budget_stopped or reserve_exit:
+                    return True
+                if pending_ready and self.statuses.get(agent_id) in TERMINAL_STATUSES:
+                    parent = self.parent_of.get(agent_id)
+                    if (
+                        parent is not None
+                        and not self._occupied_locked(agent_id)
+                        and self._admission_error_locked(parent, exclude=agent_id)
+                    ):
+                        runtime.user_wake_required = True
+                        pending_ready = False
+                    else:
+                        self.statuses[agent_id] = "waiting"
+                        runtime.parked = False
+                if pending_ready:
                     return True
                 runtime.parked = self.statuses.get(agent_id) in TERMINAL_STATUSES
                 wake = runtime.wake

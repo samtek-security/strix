@@ -646,7 +646,7 @@ async def _run_agent_loop(  # noqa: PLR0912
                 await _notify_parent_on_stall(coordinator, agent_id)
                 continue
             logger.info("agent %s reached its waiting timeout; auto-resuming", agent_id)
-            await coordinator.send(
+            delivered = await coordinator.send(
                 agent_id,
                 {
                     "from": "system",
@@ -655,6 +655,8 @@ async def _run_agent_loop(  # noqa: PLR0912
                 },
                 interrupt=False,
             )
+            if not delivered:
+                continue
 
         await coordinator.consume_pending(agent_id)
         with contextlib.suppress(BudgetPausedError):
@@ -735,6 +737,7 @@ async def spawn_child_agent(
             hooks=hooks,
         )
     except BaseException:
+        await coordinator.attach_runtime(child_id, resumable=False)
         await coordinator.set_status(child_id, "failed")
         await coordinator.mark_turn_settled(child_id)
         raise
@@ -769,6 +772,8 @@ async def respawn_subagents(
         ]
         candidates: list[tuple[str, str, str | None, dict[str, Any]]] = []
         for aid, status, md in agents_snapshot:
+            if not interactive and aid in coordinator.runtimes:
+                coordinator.runtimes[aid].resumable = False
             if not interactive and status not in {"running", "waiting", "budget_paused"}:
                 continue
             if coordinator.parent_of.get(aid) is None or aid == root_id:
@@ -827,6 +832,7 @@ async def respawn_subagents(
         except Exception:
             logger.exception("respawn %s failed; marking crashed", child_id)
             with contextlib.suppress(Exception):
+                await coordinator.attach_runtime(child_id, resumable=False)
                 await coordinator.set_status(child_id, "crashed")
 
 
