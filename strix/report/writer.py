@@ -18,6 +18,7 @@ from pygments.lexers.special import TextLexer
 from pygments.util import ClassNotFound
 
 from strix.core.paths import run_record_path
+from strix.report.proof import proof_label, severity_label
 
 
 if TYPE_CHECKING:
@@ -203,7 +204,7 @@ def write_vulnerabilities(
     )
     csv_path = run_dir / "vulnerabilities.csv"
     csv_buf = io.StringIO()
-    fieldnames = ["id", "title", "severity", "timestamp", "file"]
+    fieldnames = ["id", "title", "severity", "timestamp", "file", "proof"]
     csv_writer = csv.DictWriter(csv_buf, fieldnames=fieldnames, lineterminator="\r\n")
     csv_writer.writeheader()
     for report in sorted_reports:
@@ -214,6 +215,7 @@ def write_vulnerabilities(
                 "severity": csv_safe(report["severity"].upper()),
                 "timestamp": csv_safe(report["timestamp"]),
                 "file": csv_safe(f"vulnerabilities/{report['id']}.md"),
+                "proof": proof_label(report) or "validated",
             },
         )
     atomic_write_text(csv_path, csv_buf.getvalue())
@@ -259,7 +261,7 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
     lines: list[str] = [
         f"# {report.get('title', 'Untitled Vulnerability')}\n",
         f"**ID:** {report.get('id', 'unknown')}",
-        f"**Severity:** {report.get('severity', 'unknown').upper()}",
+        f"**Severity:** {severity_label(report, report.get('severity', 'unknown'))}",
         f"**Found:** {report.get('timestamp', 'unknown')}",
     ]
 

@@ -57,7 +57,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
-from strix.report.proof import is_validated
+from strix.report.proof import is_lead
 
 
 logger = logging.getLogger(__name__)
@@ -248,7 +248,7 @@ def build_sarif_report(
 
         # A lead gets its own rule: rule-level severity is what code-scanning shows, so a rule
         # shared with a validated finding would present the lead at that finding's severity.
-        rule_id = _rule_id(report) + ("" if is_validated(report) else _LEAD_RULE_SUFFIX)
+        rule_id = _rule_id(report) + (_LEAD_RULE_SUFFIX if is_lead(report) else "")
         if rule_id not in rules_by_id:
             rule_index_by_id[rule_id] = len(rules_by_id)
             rules_by_id[rule_id] = _build_rule(rule_id, report)
@@ -536,7 +536,7 @@ def _result_properties(
     properties: dict[str, Any] = {
         "security-severity": _security_severity(report),
     }
-    if not is_validated(report):
+    if is_lead(report):
         # The level and score above are the lead's; the severity it claimed stays visible here.
         properties["claimed_severity"] = _string_value(report.get("severity"))
         properties["claimed_cvss"] = report.get("cvss")
@@ -1183,7 +1183,7 @@ def _sarif_level(severity: Any) -> str:
 
 def _report_level(report: dict[str, Any]) -> str:
     """SARIF level for a report: a lead is a note whatever severity it claims."""
-    if not is_validated(report):
+    if is_lead(report):
         return "note"
     return _sarif_level(report.get("severity"))
 
@@ -1193,7 +1193,7 @@ def _security_severity(report: dict[str, Any]) -> str:
 
     Uses CVSS when present, otherwise falls back to the severity label.
     """
-    if not is_validated(report):
+    if is_lead(report):
         return _SEVERITY_TO_SCORE["info"]
     cvss = report.get("cvss")
     if cvss is not None:

@@ -66,12 +66,12 @@ export function IssueSeveritySummary({
         <div
           className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-dashed border-[#444] px-3 py-2"
           role="group"
-          aria-label="Leads, not validated"
+          aria-label="Findings not validated"
         >
           <span className="text-sm font-semibold text-[#bbb] tabular-nums">
-            {leads.total} {leads.total === 1 ? "lead" : "leads"}
+            {leads.total} not validated
           </span>
-          <span className="text-xs text-[#888]">not validated, counted apart from the findings above</span>
+          <span className="text-xs text-[#888]">counted apart from the findings above</span>
           {SEVERITIES.map(({ key, label }) =>
             leads[key] > 0 ? (
               <span key={key} className="text-xs text-[#aaa] tabular-nums">

@@ -36,7 +36,7 @@ function SeverityChips({ counts, leads = 0 }: { counts: RunSeverityCounts; leads
       ))}
       {leads > 0 && (
         <span className="rounded border border-dashed border-[#777] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#bbb]">
-          {leads} {leads === 1 ? "lead" : "leads"}, not validated
+          {leads} not validated
         </span>
       )}
     </div>

@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Tests for the /api/runs gating and the ?run= resolver (pure functions)."""
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ def _make_run(base: Path, name: str, *, severity: str = "high") -> Path:
     }
     (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
     (run_dir / "vulnerabilities.json").write_text(
-        json.dumps([{"title": "v", "severity": severity}]), encoding="utf-8"
+        json.dumps([{"title": "v", "severity": severity, "proof_status": "exploited"}]),
+        encoding="utf-8",
     )
     return run_dir
 

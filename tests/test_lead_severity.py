@@ -12,14 +12,19 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pypdf import PdfReader
 
-from strix.interface.utils import build_final_stats_text, build_live_stats_text
+from strix.interface.utils import (
+    build_final_stats_text,
+    build_live_stats_text,
+    format_vulnerability_report,
+)
 from strix.interface.viewer.report_pdf import generate_report_pdf
 from strix.interface.viewer.server import run_list_entry
 from strix.interface.viewer.transcript import lead_count_of, severity_counts
-from strix.report.proof import is_validated, lead_count
+from strix.report.proof import is_validated, lead_count, proof_label
 from strix.report.runs import _title
 from strix.report.sarif import write_sarif
 from strix.report.state import ReportState, set_global_report_state
+from strix.report.writer import render_vulnerability_md
 from strix.tools.exploitation import tool as ex
 from strix.tools.reporting.tool import _severity_counts, _to_report_summary_entry
 
@@ -45,11 +50,39 @@ def _report(severity: str, proof_status: str | None = None, **extra: Any) -> dic
     return report
 
 
-def test_only_exploited_or_unset_proof_status_is_validated() -> None:
-    assert is_validated(_report("high"))
+def test_only_an_explicit_exploited_or_validated_status_is_validated() -> None:
     assert is_validated(_report("high", "exploited"))
-    assert not is_validated(_report("high", "lead"))
-    assert lead_count([_report("high"), _report("high", "lead"), _report("low", "lead")]) == 2
+    assert is_validated(_report("high", "Validated"))
+    for status in (None, "", "  ", "lead", "pending"):
+        assert not is_validated(_report("high", status))
+    assert lead_count([_report("high"), _report("high", "lead"), _report("low", "exploited")]) == 2
+
+
+@pytest.mark.parametrize("status", [None, ""])
+def test_a_report_with_no_proof_status_is_unverified_but_still_gated(
+    status: str | None, tmp_path: Path
+) -> None:
+    report = _report("critical", status)
+    assert proof_label(report) == "unverified"
+    assert sum(severity_counts([report]).values()) == 0
+    assert cli_main.findings_fail_build([report], "high")
+    write_sarif(tmp_path, [report])
+    run = json.loads((tmp_path / "findings.sarif").read_text(encoding="utf-8"))["runs"][0]
+    assert run["results"][0]["level"] == "error"
+
+
+@pytest.mark.parametrize("status", [None, ""])
+def test_pdf_prints_a_report_with_no_proof_status_as_unverified(
+    status: str | None, tmp_path: Path
+) -> None:
+    run_dir = _mixed_run(tmp_path)
+    reports = [_report("critical", status, title="Old injection")]
+    (run_dir / "vulnerabilities.json").write_text(json.dumps(reports), encoding="utf-8")
+    pdf = PdfReader(BytesIO(generate_report_pdf(run_dir)))
+    text = " ".join(" ".join(page.extract_text() for page in pdf.pages).split())
+    assert "Old injection (unverified)" in text
+    assert "CLAIMED CRITICAL" in text
+    assert "0 validated findings across this assessment, plus 1 not validated" in text
 
 
 def test_a_downgraded_lead_does_not_trip_fail_on() -> None:
@@ -60,7 +93,7 @@ def test_a_downgraded_lead_does_not_trip_fail_on() -> None:
 
 def test_a_validated_finding_with_the_same_severity_trips_fail_on() -> None:
     assert cli_main.findings_fail_build([_report("critical", "exploited")], "high")
-    assert cli_main.findings_fail_build([_report("critical")], "high")
+    assert cli_main.findings_fail_build([_report("critical", "validated")], "high")
 
 
 def test_a_lead_beside_a_validated_finding_does_not_change_the_gate() -> None:
@@ -70,7 +103,11 @@ def test_a_lead_beside_a_validated_finding_does_not_change_the_gate() -> None:
 
 
 def test_severity_counts_leave_leads_out_and_count_them_apart() -> None:
-    reports = [_report("critical", "lead"), _report("critical", "exploited"), _report("low")]
+    reports = [
+        _report("critical", "lead"),
+        _report("critical", "exploited"),
+        _report("low", "exploited"),
+    ]
     assert severity_counts(reports) == {"critical": 1, "high": 0, "medium": 0, "low": 1}
     assert lead_count_of(reports) == 1
 
@@ -123,7 +160,11 @@ def test_report_summary_entry_carries_the_proof_status() -> None:
 
 
 def test_list_reports_counts_leads_apart() -> None:
-    reports = [_report("critical", "lead"), _report("critical", "exploited"), _report("low")]
+    reports = [
+        _report("critical", "lead"),
+        _report("critical", "exploited"),
+        _report("low", "exploited"),
+    ]
     assert _severity_counts(reports) == {"critical": 1, "low": 1}
 
 
@@ -167,7 +208,7 @@ def _mixed_run(base: Path) -> Path:
 def test_pdf_summary_counts_leads_apart_and_marks_the_lead_heading(tmp_path: Path) -> None:
     pdf = PdfReader(BytesIO(generate_report_pdf(_mixed_run(tmp_path))))
     text = " ".join(" ".join(page.extract_text() for page in pdf.pages).split())
-    assert "1 validated findings across this assessment, plus 1 leads that did not verify" in text
+    assert "1 validated findings across this assessment, plus 1 not validated" in text
     assert "Unproven injection (lead, not validated)" in text
     assert text.count("(lead, not validated)") == 1
 
@@ -187,4 +228,13 @@ def test_cli_summaries_count_leads_apart(build: Any) -> None:
     )
     text = build(state).plain
     assert "CRITICAL: 1" in text
-    assert "LEADS: 1" in text
+    assert "NOT VALIDATED: 1" in text
+
+
+def test_text_and_file_outputs_mark_an_unverified_severity_as_claimed() -> None:
+    report = _report("critical")
+    assert "CLAIMED CRITICAL (unverified)" in format_vulnerability_report(report).plain
+    assert "**Severity:** CLAIMED CRITICAL (unverified)" in render_vulnerability_md(report)
+    proven = _report("critical", "exploited")
+    assert "**Severity:** CRITICAL\n" in render_vulnerability_md(proven)
+    assert "CLAIMED" not in format_vulnerability_report(proven).plain

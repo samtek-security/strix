@@ -53,7 +53,11 @@ func (m Model) vulnerabilitiesView(width, height int) string {
 			if !ok {
 				color = blue // matches SEVERITY_COLORS.get(severity, "#3b82f6")
 			}
-			prefix = lipgloss.NewStyle().Foreground(color).Render("● ")
+			dot := "● "
+			if render.ProofLabel(m.snapshot.Vulnerabilities[row.index]["proof_status"]) != "" {
+				dot, color = "○ ", render.Gray
+			}
+			prefix = lipgloss.NewStyle().Foreground(color).Render(dot)
 		}
 		lines = append(lines, prefix+style.Render(row.text))
 	}
@@ -331,7 +335,7 @@ func vulnerabilityBody(v map[string]any) string {
 	field("Title", render.StringValue(v["title"]))
 	if sev := render.StringValue(v["severity"]); sev != "" {
 		b.WriteString("\n\n" + fieldStyle.Render("Severity: ") +
-			lipgloss.NewStyle().Bold(true).Foreground(render.SeverityColor(sev)).Render(strings.ToUpper(sev)))
+			render.SeverityText(sev, v["proof_status"], render.SeverityColor(sev)))
 	}
 	if score, ok := render.NumericValue(v["cvss"]); ok {
 		b.WriteString("\n\n" + fieldStyle.Render("CVSS Score: ") +
