@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -76,19 +77,37 @@ def _verify_session_marker(conn: sqlite3.Connection, sealer: StateSealer) -> Non
         raise ValueError("invalid protected session key marker")
 
 
+def _verify_protected_db(path: Path, sealer: StateSealer) -> None:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        marked = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
+        ).fetchone()
+        if marked is None:
+            raise ValueError("protected session cannot reuse an unsealed database") from None
+        _verify_session_marker(conn, sealer)
+
+
 def _prepare_protected_db(path: Path, sealer: StateSealer) -> None:
+    if path.exists():
+        _verify_protected_db(path, sealer)
+        return
+
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    os.close(fd)
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            marked = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
-            ).fetchone()
-            if marked is None:
-                raise ValueError("protected session cannot reuse an unsealed database") from None
-            _verify_session_marker(conn, sealer)
-    else:
-        os.close(fd)
+        with closing(sqlite3.connect(temporary)) as conn:
+            marker = seal_bytes(sealer, "session-key-check", b"protected-session-v1")
+            with conn:
+                conn.execute(
+                    "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
+                )
+                conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (marker,))
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            _verify_protected_db(path, sealer)
+    finally:
+        Path(temporary).unlink()
 
 
 class _PooledConnectionSession(SQLiteSession):
