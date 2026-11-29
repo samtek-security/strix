@@ -108,3 +108,15 @@ uv pip install --python /app/.venv/bin/python <package>
 
 Plain `pip install <package>` also works because the venv is active. Install
 before you import, so scripts don't fail with `ModuleNotFoundError`.
+
+Some sandboxes have a read-only root filesystem, and both commands then fail
+with `Read-only file system`. Install into `/tmp` instead, and add it to
+`PYTHONPATH` when you run the script:
+
+```bash
+uv pip install --python /app/.venv/bin/python --target /tmp/pylib <package>
+PYTHONPATH="/tmp/pylib:$PYTHONPATH" python3 <name>.py
+```
+
+If the package index is unreachable, don't retry. Write the script with the
+pre-installed libraries.
