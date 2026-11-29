@@ -104,9 +104,9 @@ another agent may need a different version, and some sandboxes mount it
 read-only. Create a separate target for your script instead:
 
 ```bash
-PYLIB=$(mktemp -d /tmp/pylib.XXXXXXXX)
-printf '%s\n' "$PYLIB"
-uv pip install --python /app/.venv/bin/python --target "$PYLIB" <package>
+PYLIB=$(mktemp -d /tmp/pylib.XXXXXXXX) &&
+printf '%s\n' "$PYLIB" &&
+uv pip install --python /app/.venv/bin/python --target "$PYLIB" <package> &&
 PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}" python3 <name>.py
 ```
 
