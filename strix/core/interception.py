@@ -7,8 +7,8 @@ Recon supplies rules compiled from an engagement's signed RoE and an
 :class:`ApprovalGateway` that talks to its control plane; this module knows
 nothing about either.
 
-Any matching deny wins. Otherwise rules are evaluated in list order. No match
-is an implicit allow, matching every tool's behaviour before this module existed.
+Rules are evaluated in list order unless the caller selects deny-first policy.
+No match is an implicit allow.
 """
 
 from __future__ import annotations
@@ -176,8 +176,9 @@ def evaluate(
     tool_input_text: str,
     *,
     verbatim: bool = False,
+    deny_first: bool = False,
 ) -> InterceptionDecision | None:
-    """Return a matching deny, then the first other match, or ``None``.
+    """Apply the caller's precedence, or return ``None`` for an implicit allow.
 
     Function-tool arguments are JSON and are matched in their canonical form.
     ``verbatim=True`` is for a native custom tool's payload, which is opaque text
@@ -194,7 +195,7 @@ def evaluate(
             continue
         if _rule_matches(rule, tool_name, tool_input_text):
             decision = InterceptionDecision(rule=rule, action=rule.action)
-            if rule.action == "deny":
+            if not deny_first or rule.action == "deny":
                 return decision
             if first is None:
                 first = decision
@@ -266,6 +267,7 @@ def dedup_key(tool_name: str, input_text: str) -> str:
 # opt into interception. Absent keys mean "no rules configured": every tool call
 # allows, exactly like before this module existed.
 INTERCEPTION_RULES_KEY = "interception_rules"
+DENY_FIRST_KEY = "interception_deny_first"
 APPROVAL_GATEWAY_KEY = "approval_gateway"
 ASK_TIMEOUT_SECONDS_KEY = "ask_timeout_seconds"
 # Absolute epoch second past which no ask may still be waiting (the engagement's

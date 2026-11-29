@@ -76,10 +76,19 @@ async def test_function_tool_deny_needs_approval_is_false() -> None:
 async def test_later_deny_blocks_call_before_earlier_ask() -> None:
     wrapped = factory._with_function_tool_interception(_tool())
     ctx = _ctx([_ask_rule(), _deny_rule()])
+    ctx.context[interception.DENY_FIRST_KEY] = True
     needs = wrapped.needs_approval
     assert callable(needs)
     assert await needs(ctx, {"cmd": "ls"}, "call-1") is False
     assert "deny-1" in await wrapped.on_invoke_tool(ctx, '{"cmd":"ls"}')
+
+
+@pytest.mark.asyncio
+async def test_old_policy_keeps_first_match() -> None:
+    wrapped = factory._with_function_tool_interception(_tool())
+    needs = wrapped.needs_approval
+    assert callable(needs)
+    assert await needs(_ctx([_ask_rule(), _deny_rule()]), {"cmd": "ls"}, "call-1") is True
 
 
 @pytest.mark.asyncio

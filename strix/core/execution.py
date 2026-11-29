@@ -36,6 +36,7 @@ from strix.core.hooks import (
 )
 from strix.core.inputs import child_initial_input
 from strix.core.interception import (
+    DENY_FIRST_KEY,
     ApprovalGateway,
     InterceptionDecision,
     ask_deadline_at_from_context,
@@ -483,7 +484,13 @@ async def _resolve_interruptions(
     for item in stream.interruptions:
         tool_name = item.tool_name or ""
         input_text, verbatim = _interruption_input(item, context)
-        decision = evaluate(rules, tool_name, input_text, verbatim=verbatim)
+        decision = evaluate(
+            rules,
+            tool_name,
+            input_text,
+            verbatim=verbatim,
+            deny_first=context.get(DENY_FIRST_KEY) is True,
+        )
         if decision is None or decision.action != "ask" or gateway is None:
             state.reject(item, rejection_message=_unexplained_pause_rejection_message(tool_name))
             continue

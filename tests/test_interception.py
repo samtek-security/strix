@@ -79,7 +79,7 @@ def test_deny_beats_an_earlier_allow_or_ask() -> None:
         _rule("allow-read", pattern="view_", action="allow"),
         _rule("deny-everything-else", pattern="", action="deny"),
     ]
-    allowed = evaluate(rules, "view_request", "{}")
+    allowed = evaluate(rules, "view_request", "{}", deny_first=True)
     assert allowed is not None
     assert allowed.rule.id == "deny-everything-else"
     assert allowed.action == "deny"
@@ -89,7 +89,8 @@ def test_deny_beats_an_earlier_allow_or_ask() -> None:
     assert decision.rule.id == "deny-everything-else"
 
     ask = _rule("ask", pattern="view_", action="ask")
-    assert evaluate([ask, rules[1]], "view_request", "{}").action == "deny"
+    assert evaluate([ask, rules[1]], "view_request", "{}", deny_first=True).action == "deny"
+    assert evaluate([ask, rules[1]], "view_request", "{}").action == "ask"
 
 
 def test_first_non_deny_match_wins() -> None:
@@ -97,7 +98,7 @@ def test_first_non_deny_match_wins() -> None:
         _rule("ask", pattern="view_", action="ask"),
         _rule("allow", pattern="view_", action="allow"),
     ]
-    assert evaluate(rules, "view_request", "{}").rule.id == "ask"
+    assert evaluate(rules, "view_request", "{}", deny_first=True).rule.id == "ask"
 
 
 def test_later_non_denies_are_not_evaluated(monkeypatch) -> None:
@@ -113,7 +114,7 @@ def test_later_non_denies_are_not_evaluated(monkeypatch) -> None:
         _rule("later", pattern="", action="allow"),
         _rule("deny", pattern="", action="deny"),
     ]
-    assert evaluate(rules, "tool", "{}").rule.id == "ask"
+    assert evaluate(rules, "tool", "{}", deny_first=True).rule.id == "ask"
     assert seen == ["ask", "deny"]
 
 
