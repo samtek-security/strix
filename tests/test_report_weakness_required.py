@@ -16,6 +16,7 @@ from strix.tools.exploitation import tool as exploitation
 from strix.tools.reporting.tool import (
     _do_create,
     _do_create_dependency,
+    create_dependency_report,
     create_vulnerability_report,
 )
 
@@ -191,3 +192,13 @@ def test_the_filing_instructions_never_offer_to_leave_an_unsure_cwe_out() -> Non
     assert "closest CWE" in rules
     assert "no_cwe_reason" in rules
     assert "Never invent" in rules
+
+
+def test_the_dependency_instructions_ask_for_a_cwe_the_advisory_does_not_name() -> None:
+    params = create_dependency_report.params_json_schema["properties"]
+    cwe = " ".join(params["cwe"]["description"].split())
+    reason = " ".join(params["no_cwe_reason"]["description"].split())
+
+    assert "closest CWE" in cwe
+    assert "Never invent" in cwe
+    assert "describes the weakness" in reason

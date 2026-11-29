@@ -2609,11 +2609,12 @@ async def create_dependency_report(
         assumptions: Exploitability/reachability assumptions & confidence.
         package_ecosystem: e.g. ``npm`` / ``pypi`` / ``maven`` / ``go``.
         fixed_version: First non-vulnerable version, if known.
-        cwe: ``CWE-NNN`` (most specific). Required unless
-            ``no_cwe_reason`` says why the advisory has no CWE.
-            Never guess an id.
+        cwe: ``CWE-NNN`` (most specific), from the advisory. If it names
+            none, pass the closest CWE you have verified describes the
+            weakness. Required unless ``no_cwe_reason`` says why none does.
+            Never invent an id.
         no_cwe_reason: Only when ``cwe`` is omitted: one sentence on why
-            no CWE is known for this advisory.
+            no CWE describes the weakness.
         advisory_cvss: **Required.** Published advisory base score
             (0.0-10.0) — read it off the advisory (trivy CVSS / NVD / GHSA).
             It is the published reference the finding is rated against and
