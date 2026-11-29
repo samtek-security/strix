@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import hashlib
 import inspect
+import json
 import logging
 import re
 import time
@@ -35,6 +36,7 @@ from strix.core.hooks import (
 )
 from strix.core.inputs import child_initial_input
 from strix.core.interception import (
+    DENY_FIRST_KEY,
     ApprovalGateway,
     InterceptionDecision,
     ask_deadline_at_from_context,
@@ -357,6 +359,15 @@ async def _within(deadline: float, awaitable: Awaitable[Any]) -> Any:
         raise
 
 
+def _approval_request(
+    gateway: ApprovalGateway, details: dict[str, Any] | None, **kwargs: Any
+) -> Any:
+    request = getattr(gateway, "request_for_call", None) if details else None
+    if details is not None and callable(request):
+        return request(**kwargs, **details)
+    return gateway.request(**kwargs)
+
+
 async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct outcome
     gateway: ApprovalGateway,
     *,
@@ -365,6 +376,7 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     input_text: str,
     timeout: float,
     report: Callable[[str], None] | None,
+    call_details: dict[str, Any] | None = None,
 ) -> Literal["approved", "denied"]:
     """Open (or join) a pending approval and poll it to a decision or a deadline.
 
@@ -388,7 +400,9 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     try:
         approval_id = await _within(
             deadline,
-            gateway.request(
+            _approval_request(
+                gateway,
+                call_details,
                 dedup_key=_dedup_key(tool_name, input_text),
                 tool_name=tool_name,
                 tool_input_summary=_bounded_summary(input_text),
@@ -466,15 +480,44 @@ async def _resolve_interruptions(
     configured_timeout = ask_timeout_from_context(context)
     deadline_at = ask_deadline_at_from_context(context)
     rules = rules_from_context(context)
-    outcomes: dict[str, Literal["approved", "denied"]] = {}
+    outcomes: dict[object, Literal["approved", "denied"]] = {}
     for item in stream.interruptions:
         tool_name = item.tool_name or ""
         input_text, verbatim = _interruption_input(item, context)
-        decision = evaluate(rules, tool_name, input_text, verbatim=verbatim)
+        decision = evaluate(
+            rules,
+            tool_name,
+            input_text,
+            verbatim=verbatim,
+            deny_first=context.get(DENY_FIRST_KEY) is True,
+        )
         if decision is None or decision.action != "ask" or gateway is None:
             state.reject(item, rejection_message=_unexplained_pause_rejection_message(tool_name))
             continue
-        key = _dedup_key(tool_name, input_text)
+        raw = item.raw_item
+        call_id = raw.get("call_id") if isinstance(raw, dict) else getattr(raw, "call_id", None)
+        agent_id = context.get("agent_id")
+        call_details = None
+        if (
+            not verbatim
+            and isinstance(call_id, str)
+            and call_id
+            and isinstance(agent_id, str)
+            and agent_id
+        ):
+            try:
+                arguments = json.loads(input_text)
+            except ValueError:
+                arguments = None
+            if isinstance(arguments, dict):
+                call_details = {"agent_id": agent_id, "call_id": call_id, "arguments": arguments}
+        # A gateway that accepts structured calls must see every distinct call,
+        # even when their tool inputs are identical.
+        structured = call_details is not None and callable(
+            getattr(gateway, "request_for_call", None)
+        )
+        dedup = _dedup_key(tool_name, input_text)
+        key = (agent_id, call_id, dedup) if structured else dedup
         if key not in outcomes:
             # What is left is measured when this ask is made, never reused from an
             # earlier one: a late or concurrent ask must not outlast the budget.
@@ -488,6 +531,7 @@ async def _resolve_interruptions(
                 input_text=input_text,
                 timeout=timeout,
                 report=report,
+                call_details=call_details,
             )
         outcome = outcomes[key]
         if outcome == "approved":

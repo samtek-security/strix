@@ -451,6 +451,7 @@ async def _run_scan(
     coverage_context: Any = None,
     run_coverage_worker_on_exit: bool = False,
     interception_rules: Sequence[InterceptionRule] | None = None,
+    interception_deny_first: bool = False,
     approval_gateway: ApprovalGateway | None = None,
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
@@ -494,9 +495,9 @@ async def _run_scan(
     upstream path (empty gateway policy, no coverage worker) is byte-for-byte the
     old behaviour.
     ``interception_rules`` are allow/deny/ask rules (see ``strix.core.interception``)
-    evaluated against every tool call's name and JSON-encoded arguments, in list
-    order, first match wins; ``None``/empty matches nothing, so a caller that never
-    passes them (every upstream use, and the plain CLI) sees no behaviour change.
+    evaluated against every tool call's name and JSON-encoded arguments. The first
+    match wins unless ``interception_deny_first`` is set. ``None``/empty matches
+    nothing, so callers that never pass rules see no behaviour change.
     An "ask" match needs ``approval_gateway`` to actually pause for a human
     decision; without one, an ask-matched call is rejected outright rather than
     silently allowed. ``ask_timeout_seconds`` bounds that wait (default-deny past
@@ -504,6 +505,9 @@ async def _run_scan(
     itself bound by (Recon clamps it to the engagement's remaining elapsed
     budget), since this function has no notion of one.
     """
+
+    if not isinstance(interception_deny_first, bool):
+        raise ValueError("interception_deny_first must be a boolean")  # noqa: TRY004
 
     def report(phase: str) -> None:
         if status_sink is not None:
@@ -891,6 +895,7 @@ async def _run_scan(
             # not a hang. None when the caller gave no status_sink (plain CLI use).
             "status_sink": status_sink,
             INTERCEPTION_RULES_KEY: list(interception_rules or ()),
+            "interception_deny_first": interception_deny_first,
             APPROVAL_GATEWAY_KEY: approval_gateway,
             ASK_TIMEOUT_SECONDS_KEY: ask_timeout_seconds,
             ASK_DEADLINE_AT_KEY: ask_deadline_at,
@@ -1232,6 +1237,7 @@ async def run_strix_scan(
     coverage_tools: bool = True,
     subagent_turn_limits: Mapping[str, int] | None = None,
     interception_rules: Sequence[InterceptionRule] | None = None,
+    interception_deny_first: bool = False,
     approval_gateway: ApprovalGateway | None = None,
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
@@ -1278,6 +1284,7 @@ async def run_strix_scan(
         coverage_tools=coverage_tools,
         subagent_turn_limits=subagent_turn_limits,
         interception_rules=interception_rules,
+        interception_deny_first=interception_deny_first,
         approval_gateway=approval_gateway,
         ask_timeout_seconds=ask_timeout_seconds,
         ask_deadline_at=ask_deadline_at,
@@ -1317,6 +1324,7 @@ async def run_recon_scan(
     coverage_context: Any = None,
     run_coverage_worker_on_exit: bool = False,
     interception_rules: Sequence[InterceptionRule] | None = None,
+    interception_deny_first: bool = False,
     approval_gateway: ApprovalGateway | None = None,
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
@@ -1390,6 +1398,7 @@ async def run_recon_scan(
         coverage_context=coverage_context,
         run_coverage_worker_on_exit=run_coverage_worker_on_exit,
         interception_rules=interception_rules,
+        interception_deny_first=interception_deny_first,
         approval_gateway=approval_gateway,
         ask_timeout_seconds=ask_timeout_seconds,
         ask_deadline_at=ask_deadline_at,

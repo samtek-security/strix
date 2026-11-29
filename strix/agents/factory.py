@@ -313,7 +313,10 @@ def _interception_decision(
 ) -> interception.InterceptionDecision | None:
     context = getattr(ctx, "context", None)
     rules = interception.rules_from_context(context if isinstance(context, dict) else None)
-    return interception.evaluate(rules, tool_name, input_text, verbatim=verbatim)
+    deny_first = isinstance(context, dict) and context.get(interception.DENY_FIRST_KEY) is True
+    return interception.evaluate(
+        rules, tool_name, input_text, verbatim=verbatim, deny_first=deny_first
+    )
 
 
 def _interception_denied_message(decision: interception.InterceptionDecision) -> str:

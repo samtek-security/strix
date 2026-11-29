@@ -74,19 +74,48 @@ def test_invalid_regex_is_skipped_not_raised() -> None:
     assert decision.rule.id == "fallback"
 
 
-def test_first_match_wins_in_list_order() -> None:
+def test_deny_beats_an_earlier_allow_or_ask() -> None:
     rules = [
         _rule("allow-read", pattern="view_", action="allow"),
         _rule("deny-everything-else", pattern="", action="deny"),
     ]
-    allowed = evaluate(rules, "view_request", "{}")
+    allowed = evaluate(rules, "view_request", "{}", deny_first=True)
     assert allowed is not None
-    assert allowed.rule.id == "allow-read"
-    assert allowed.action == "allow"
+    assert allowed.rule.id == "deny-everything-else"
+    assert allowed.action == "deny"
 
     decision = evaluate(rules, "exec_command", "{}")
     assert decision is not None
     assert decision.rule.id == "deny-everything-else"
+
+    ask = _rule("ask", pattern="view_", action="ask")
+    assert evaluate([ask, rules[1]], "view_request", "{}", deny_first=True).action == "deny"
+    assert evaluate([ask, rules[1]], "view_request", "{}").action == "ask"
+
+
+def test_first_non_deny_match_wins() -> None:
+    rules = [
+        _rule("ask", pattern="view_", action="ask"),
+        _rule("allow", pattern="view_", action="allow"),
+    ]
+    assert evaluate(rules, "view_request", "{}", deny_first=True).rule.id == "ask"
+
+
+def test_later_non_denies_are_not_evaluated(monkeypatch) -> None:
+    seen = []
+
+    def matches(rule, _name, _text):
+        seen.append(rule.id)
+        return rule.id == "ask"
+
+    monkeypatch.setattr(interception, "_rule_matches", matches)
+    rules = [
+        _rule("ask", pattern="", action="ask"),
+        _rule("later", pattern="", action="allow"),
+        _rule("deny", pattern="", action="deny"),
+    ]
+    assert evaluate(rules, "tool", "{}", deny_first=True).rule.id == "ask"
+    assert seen == ["ask", "deny"]
 
 
 def test_context_helpers_default_safely() -> None:

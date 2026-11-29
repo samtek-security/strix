@@ -19,6 +19,13 @@ from strix.core.agents import AgentCoordinator
 from strix.runtime import session_manager
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["true", 1, None])
+async def test_non_boolean_interception_precedence_is_refused(value: Any) -> None:
+    with pytest.raises(ValueError, match="interception_deny_first must be a boolean"):
+        await runner.run_strix_scan(scan_config={}, image="unused", interception_deny_first=value)
+
+
 def _make_rate_limit_error() -> RateLimitError:
     request = httpx.Request("POST", "https://api.openai.com/v1/responses")
     response = httpx.Response(status_code=429, request=request)
