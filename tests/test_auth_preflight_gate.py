@@ -1,0 +1,318 @@
+"""What the host login check accepts as proof, against a fake of the sandbox browser."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from strix.runtime import auth_preflight as ap
+
+
+TARGET = "https://app.example.test"
+LOGIN = TARGET + "/login"
+SEED = "JBSWY3DPEHPK3PXP"
+
+
+class _Result:
+    def __init__(self, out: str = "", code: int = 0) -> None:
+        self.stdout, self.stderr, self.exit_code = out.encode(), b"", code
+
+
+class FakeBrowser:
+    """One page per ``--session``. ``statuses`` and ``redirects`` decide what an open does."""
+
+    def __init__(
+        self,
+        after_login: str = TARGET + "/dashboard",
+        statuses: dict[str, int] | None = None,
+        redirects: dict[str, str] | None = None,
+        counts: dict[str, int] | None = None,
+    ) -> None:
+        self.after_login = after_login
+        self.statuses = statuses or {}
+        self.redirects = redirects or {}
+        self.counts = counts or {}
+        self.url = "about:blank"
+        self.requests: list[dict[str, Any]] = []
+        self.calls: list[tuple[str, ...]] = []
+        self.shell: list[str] = []
+
+    async def exec(self, *command: str, shell: bool = False, **_kwargs: Any) -> _Result:
+        if shell:
+            self.shell.append(command[0])
+            return _Result()
+        self.calls.append(command)
+        if command[0] == "cat":
+            return _Result('{"cookies":[{"name":"anon","value":"1"}],"origins":[]}')
+        if command[0] != "recon-browser":
+            return _Result()
+        assert command[1] == "--session", command
+        return self._browser(command[3:])
+
+    def _browser(self, args: tuple[str, ...]) -> _Result:
+        out = ""
+        if args[:2] == ("auth", "login"):
+            self.url = self.after_login
+        elif args[0] == "open":
+            self.url = self.redirects.get(args[1], args[1])
+            request = str(len(self.requests))
+            if self.url != args[1]:
+                self.requests.append({"url": args[1], "requestId": request})
+            status = self.statuses.get(self.url, 200)
+            self.requests.append({"url": self.url, "requestId": request, "status": status})
+        elif args[:2] == ("get", "url"):
+            out = self.url
+        elif args[:2] == ("get", "count"):
+            out = str(self.counts.get(args[2], 0))
+        elif args[:3] == ("network", "requests", "--clear"):
+            self.requests = []
+        elif args[:2] == ("network", "requests"):
+            out = json.dumps({"data": {"requests": self.requests}})
+        return _Result(out)
+
+    def sent(self, verb: str) -> list[tuple[str, ...]]:
+        return [c[3:] for c in self.calls if c[0] == "recon-browser" and c[3] == verb]
+
+
+def _run(browser: FakeBrowser, condition: str, **kwargs: Any) -> dict[str, Any]:
+    flow = {"role": "admin", "login_url": LOGIN, "success_condition": condition, "username": "a"}
+    flow.update(kwargs.pop("flow", {}))
+    return asyncio.run(ap.preflight_role(browser, flow, target_url=TARGET, **kwargs))
+
+
+@pytest.mark.parametrize(
+    ("status", "ok"), [(200, True), (204, True), (401, False), (403, False), (500, False)]
+)
+def test_api_ok_needs_a_2xx_status(status: int, ok: bool) -> None:
+    result = _run(FakeBrowser(statuses={TARGET + "/api/me": status}), "api_ok:/api/me")
+
+    assert result["checks"]["success_condition"] is ok
+    assert result["authenticated"] is ok
+
+
+def _hop(url: str, request: str, status: int | None = None) -> dict[str, Any]:
+    return {"url": TARGET + url, "requestId": request, **({"status": status} if status else {})}
+
+
+@pytest.mark.parametrize(
+    ("documents", "ok"),
+    [
+        ([_hop("/api/me", "1", 200)], True),
+        ([_hop("/api/me", "1", 200), _hop("/frame", "2", 200)], True),
+        ([_hop("/api/me", "1"), _hop("/sso", "1"), _hop("/api/me", "1", 200)], False),
+        ([_hop("/api/me", "1"), _hop("/api/me", "1", 200)], False),
+        ([_hop("/api/me", "1", 401), _hop("/sso", "2", 200), _hop("/api/me", "3", 200)], False),
+        ([_hop("/api/me", "1")], False),
+        ([], False),
+    ],
+)
+def test_api_ok_refuses_any_redirect_even_one_that_comes_back(
+    documents: list[dict[str, Any]], ok: bool
+) -> None:
+    log = json.dumps({"data": {"requests": documents}})
+
+    assert ap._answered_directly(log, TARGET + "/api/me") is ok
+
+
+def test_a_blocked_role_is_never_handed_to_the_agent_to_log_in() -> None:
+    result = _run(FakeBrowser(), "api_ok:/api/me", url_allowed=lambda _url: False)
+
+    text = ap.preflight_instruction([result])
+
+    assert "Do NOT log in or test as them" in text
+    assert "Role 'admin'" in text
+    assert "log in yourself" not in text
+
+
+def test_api_ok_accepts_a_path_that_looks_like_a_login_route() -> None:
+    assert _run(FakeBrowser(), "api_ok:/api/auth/me")["authenticated"] is True
+
+
+def test_api_ok_refuses_a_redirect_that_ends_in_200() -> None:
+    browser = FakeBrowser(redirects={TARGET + "/api/me": TARGET + "/"})
+
+    assert _run(browser, "api_ok:/api/me")["authenticated"] is False
+
+
+@pytest.mark.parametrize(
+    ("probe", "ends_on"),
+    [("/api%2Fme", "/api/me"), ("/api/me?next=a%26b", "/api/me?next=a&b")],
+)
+def test_api_ok_does_not_read_an_escape_as_the_character_it_stands_for(
+    probe: str, ends_on: str
+) -> None:
+    browser = FakeBrowser(redirects={TARGET + probe: TARGET + ends_on})
+
+    assert _run(browser, f"api_ok:{probe}")["authenticated"] is False
+
+
+def test_api_ok_allows_the_escapes_the_browser_adds() -> None:
+    asked, shown = TARGET + "/caf\u00e9?q=a b", TARGET + "/caf%C3%A9?q=a%20b"
+
+    class Encoding(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            sent = tuple(shown if part == asked else part for part in command)
+            return await super().exec(*sent, shell=shell, **kwargs)
+
+    assert _run(Encoding(), "api_ok:/caf\u00e9?q=a b")["authenticated"] is True
+
+
+def test_a_session_that_cannot_be_reset_fails_the_role() -> None:
+    class Stuck(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            result = await super().exec(*command, shell=shell, **kwargs)
+            return _Result(code=1) if command[-1] == "close" else result
+
+    browser = Stuck()
+    result = _run(browser, "url_contains:/dashboard")
+
+    assert result["authenticated"] is False
+    assert "could not be reset" in result["reason"]
+    assert browser.shell == []
+    assert browser.sent("open") == []
+
+
+@pytest.mark.parametrize(
+    ("landed", "condition", "ok"),
+    [
+        ("/dashboard", "url_contains:/dashboard", True),
+        ("/#/dashboard", "url_contains:#/dashboard", True),
+        ("/login?next=/dashboard", "url_contains:/dashboard", False),
+        ("/home?from=/dashboard", "url_contains:/dashboard", False),
+        ("/signin/dashboard", "url_contains:/dashboard", False),
+        ("/login", "url_contains:/log", False),
+    ],
+)
+def test_url_contains_reads_the_path_off_the_login_page(
+    landed: str, condition: str, ok: bool
+) -> None:
+    result = _run(FakeBrowser(after_login=TARGET + landed), condition)
+
+    assert result["checks"]["success_condition"] is ok
+
+
+def test_roles_get_isolated_sessions_with_the_engines_names() -> None:
+    browser = FakeBrowser()
+    flows = [
+        {"role": role, "login_url": LOGIN, "success_condition": "url_contains:/dashboard"}
+        for role in ("Team  Lead", "user")
+    ]
+
+    results = asyncio.run(ap.run_auth_preflight(browser, flows, target_url=TARGET))
+
+    assert [r["session_name"] for r in results] == ["recon-team--lead", "recon-user"]
+    assert "printenv RECON_CRED_TEAM__LEAD |" in browser.shell[0]
+    assert "--session recon-team--lead " in browser.shell[0]
+    assert not any("--session-name" in part for c in browser.calls for part in c)
+    assert "`--session recon-user`" in ap.preflight_instruction(results)
+
+
+@pytest.mark.parametrize("roles", [("a b", "a-b"), ("ß", "ss")])
+def test_roles_that_would_share_a_credential_are_both_refused(roles: tuple[str, str]) -> None:
+    browser = FakeBrowser()
+    flows = [
+        {"role": role, "login_url": LOGIN, "success_condition": "url_contains:/dashboard"}
+        for role in roles
+    ]
+
+    results = asyncio.run(ap.run_auth_preflight(browser, flows, target_url=TARGET))
+
+    assert [r["session_collision"] for r in results] == [True, True]
+    assert browser.shell == []
+
+
+@pytest.mark.parametrize("excluded", [LOGIN, TARGET, TARGET + "/api/me"])
+def test_a_role_that_needs_an_excluded_url_sends_nothing(excluded: str) -> None:
+    browser = FakeBrowser()
+
+    result = _run(browser, "api_ok:/api/me", url_allowed=lambda url: url != excluded)
+
+    assert result["authenticated"] is False
+    assert result["blocked"] is True
+    assert browser.calls == []
+    assert browser.shell == []
+
+
+def test_a_url_check_that_raises_blocks() -> None:
+    def broken(url: str) -> bool:
+        raise ValueError(url)
+
+    assert _run(FakeBrowser(), "api_ok:/api/me", url_allowed=broken)["blocked"] is True
+
+
+def test_reverify_never_opens_an_excluded_url() -> None:
+    browser = FakeBrowser()
+    browser.url = TARGET + "/dashboard"
+
+    result = asyncio.run(
+        ap.reverify_role(
+            browser,
+            {"role": "admin", "success_condition": "api_ok:/api/me"},
+            target_url=TARGET,
+            url_allowed=lambda _url: False,
+        )
+    )
+
+    assert result["authenticated"] is False
+    assert browser.sent("open") == []
+
+
+def test_totp_uses_the_seed_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ap.time, "time", lambda: 59.0)
+    browser = FakeBrowser(counts={ap._CODE_FIELD: 1})
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "mfa": "totp",
+        "success_condition": "url_contains:/dashboard",
+    }
+
+    results = asyncio.run(
+        ap.run_auth_preflight(browser, [flow], target_url=TARGET, totp_seeds={"admin": SEED})
+    )
+
+    assert results[0]["authenticated"] is True
+    assert browser.sent("fill") == [("fill", ap._CODE_FIELD, ap._totp_code(SEED, now=59.0))]
+
+
+def test_totp_code_is_derived_after_the_page_settles(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [59.0]
+    monkeypatch.setattr(ap.time, "time", lambda: clock[0])
+
+    class SlowPage(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            if "networkidle" in command:
+                clock[0] += 45
+            return await super().exec(*command, shell=shell, **kwargs)
+
+    browser = SlowPage(counts={ap._CODE_FIELD: 1})
+    asyncio.run(ap._complete_totp(browser, {}, "recon-admin", SEED))
+
+    assert browser.sent("fill") == [("fill", ap._CODE_FIELD, ap._totp_code(SEED, now=104.0))]
+
+
+def test_totp_ignores_the_host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RECON_TOTP_ADMIN", SEED)
+    browser = FakeBrowser(counts={ap._CODE_FIELD: 1})
+
+    result = _run(browser, "url_contains:/dashboard", flow={"mfa": "totp"})
+
+    assert result["authenticated"] is False
+    assert browser.sent("fill") == []
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [{'input[type="password"]': 1, ap._CODE_FIELD: 1}, {ap._CODE_FIELD: 0}, {ap._CODE_FIELD: 2}],
+)
+def test_no_code_is_typed_without_exactly_one_code_page(counts: dict[str, int]) -> None:
+    browser = FakeBrowser(counts=counts)
+
+    result = _run(browser, "url_contains:/dashboard", flow={"mfa": "totp"}, totp_seed=SEED)
+
+    assert result["authenticated"] is False
+    assert browser.sent("fill") == []
+    assert browser.sent("press") == []

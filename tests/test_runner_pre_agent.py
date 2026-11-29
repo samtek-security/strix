@@ -1,0 +1,95 @@
+"""The ``pre_agent`` hook runs on a ready sandbox before any model turn."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+from typing import Any
+
+import pytest
+
+from strix.core import runner
+from strix.runtime import session_manager
+
+
+_wiring: Any = importlib.import_module("tests.test_runner_mcp")
+
+
+class _RefusedError(Exception):
+    def __init__(self, message: str, *, role: str) -> None:
+        super().__init__(message)
+        self.role = role
+
+
+def _scan(hook: Any, **kwargs: Any) -> Any:
+    return asyncio.run(
+        runner.run_recon_scan(
+            scan_config={"targets": [], "user_instructions": "base"},
+            scan_id="pre-agent",
+            image="img",
+            model="openai/gpt-4o",
+            mcp_connection_requests=[],
+            pre_agent=hook,
+            **kwargs,
+        )
+    )
+
+
+@pytest.fixture
+def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
+    _wiring._wire_runner(monkeypatch, tmp_path)
+    bundle = {"client": object(), "session": "box", "caido_client": None}
+    record: dict[str, Any] = {"bundle": bundle}
+
+    async def _create(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return record["bundle"]
+
+    def _task(config: dict[str, Any]) -> str:
+        record["config"] = config
+        return "task"
+
+    async def _loop(**_kwargs: Any) -> None:
+        record["agent_ran"] = True
+
+    async def _coverage(*_a: Any, **_k: Any) -> None:
+        record["coverage_ran"] = True
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _create)
+    monkeypatch.setattr(runner, "build_root_task", _task)
+    monkeypatch.setattr(runner, "run_agent_loop", _loop)
+    monkeypatch.setattr(runner, "_run_coverage_on_exit", _coverage)
+    return record
+
+
+def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
+    seen: dict[str, Any], tmp_path: Any
+) -> None:
+    calls: list[tuple[Any, bool]] = []
+
+    async def hook(session: Any, new_sandbox: bool) -> str:
+        calls.append((session, new_sandbox))
+        return "signed in as admin"
+
+    _scan(hook, cleanup_on_exit=False)
+    assert seen["config"]["user_instructions"] == "base\n\nsigned in as admin"
+    assert seen["agent_ran"]
+
+    (tmp_path / "agents.db").touch()  # the second call resumes the first
+    _scan(hook, cleanup_on_exit=False)
+    assert calls == [("box", True), ("box", False)]
+    assert seen["config"]["resume_instruction"] == "signed in as admin"
+
+
+def test_a_refusal_leaves_unchanged_and_nothing_else_runs(seen: dict[str, Any]) -> None:
+    refusal = _RefusedError("login check failed", role="admin")
+
+    async def hook(_session: Any, _new_sandbox: bool) -> str:
+        raise refusal
+
+    with pytest.raises(_RefusedError) as raised:
+        _scan(hook, run_coverage_worker_on_exit=True)
+
+    assert raised.value is refusal
+    assert "agent_ran" not in seen
+    assert "coverage_ran" not in seen
+    assert "config" not in seen
