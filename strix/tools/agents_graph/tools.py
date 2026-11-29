@@ -243,9 +243,14 @@ async def send_message_to_agent(
         },
     )
     if not delivered:
-        _, status = await coordinator.reachability(target_agent_id)
+        reachable, status = await coordinator.reachability(target_agent_id)
         if status is None:
             error = f"Target agent '{target_agent_id}' not found"
+        elif reachable:
+            error = (
+                f"Target agent '{target_agent_id}' cannot be woken now. If capacity is full, "
+                "retry after work finishes. Failed agents require an operator message."
+            )
         else:
             error = (
                 f"Target agent '{target_agent_id}' is '{status}' and cannot be woken in "
@@ -808,13 +813,14 @@ async def create_agent(
     except Exception as e:
         logger.exception("create_agent: scan runner failed to spawn child '%s'", name)
         return json.dumps(
-            {"success": False, "error": f"child spawn failed: {e!s}"},
+            {"success": False, "agent_id": None, "error": f"child spawn failed: {e!s}"},
             ensure_ascii=False,
             default=str,
         )
 
     logger.info(
-        "create_agent: spawned %s (%s) parent=%s skills=%d task_len=%d",
+        "create_agent: result=%s agent=%s (%s) parent=%s skills=%d task_len=%d",
+        result.get("success"),
         result.get("agent_id"),
         name,
         parent_id or "-",

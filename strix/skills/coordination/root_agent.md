@@ -92,6 +92,13 @@ Complex findings warrant specialized subagents:
 - Validation agent confirms exploitability
 - Reporting agent documents with reproduction steps AND supplies the fix inline (the report tool carries the patch via `code_locations`/`fix_pr_body`) — do not add a separate fix agent that re-derives the same patch
 
+**Specialist capacity**
+
+Keep a list of every planned class that has not started. If a spawn is refused,
+leave that class on the list, wait for an existing specialist to finish, and
+retry it. Continue until every planned class has been attempted. A refusal does
+not queue the work. Specialists can do work locally when their child limit is full.
+
 **Resource Efficiency**
 
 - Avoid duplicate coverage across agents

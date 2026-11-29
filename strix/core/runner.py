@@ -556,6 +556,7 @@ async def _run_scan(
         raise ValueError(f"unknown budget_policy: {budget_policy!r}")
     if coordinator is None:
         coordinator = AgentCoordinator()
+    logger.info("Direct specialist limit for scan: %d", coordinator.specialist_limit)
     coordinator.set_snapshot_path(agents_path)
     coordinator.set_budget_policy(budget_policy)
     coordinator.root_finish_tool = root_finish_tool.name

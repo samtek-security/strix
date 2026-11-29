@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +60,7 @@ class AgentRuntime:
     # agent is terminal nothing will ever read its mailbox again.
     resumable: bool = True
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    parked: bool = False
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
     # Cleared by mark_turn_unsettled/attach_stream before each point in
@@ -76,6 +78,14 @@ class AgentCoordinator:
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
     def __init__(self) -> None:
+        raw_limit = os.environ.get("STRIX_MAX_DIRECT_SPECIALISTS", "4")
+        try:
+            self.specialist_limit = int(raw_limit)
+        except ValueError as exc:
+            raise ValueError("STRIX_MAX_DIRECT_SPECIALISTS must be an integer from 1 to 8") from exc
+        if not 1 <= self.specialist_limit <= 8:
+            raise ValueError("STRIX_MAX_DIRECT_SPECIALISTS must be an integer from 1 to 8")
+        logger.info("Direct specialist limit: %d", self.specialist_limit)
         self.statuses: dict[str, Status] = {}
         self.parent_of: dict[str, str | None] = {}
         self.names: dict[str, str] = {}
@@ -313,6 +323,79 @@ class AgentCoordinator:
         logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
         await self._maybe_snapshot()
 
+    def _occupied_locked(self, agent_id: str) -> bool:
+        runtime = self.runtimes.get(agent_id)
+        if self.statuses.get(agent_id) in ACTIVE_STATUSES:
+            return True
+        if runtime is not None:
+            if not runtime.turn_settled.is_set():
+                return True
+            if runtime.task is not None and not runtime.task.done() and not runtime.parked:
+                return True
+        return any(
+            self._occupied_locked(child)
+            for child, parent in self.parent_of.items()
+            if parent == agent_id
+        )
+
+    def _admission_error_locked(self, parent_id: str, *, exclude: str | None = None) -> str | None:
+        if parent_id not in self.parent_of or self.statuses.get(parent_id) not in ACTIVE_STATUSES:
+            return "Parent agent is not active."
+        grandparent = self.parent_of[parent_id]
+        if grandparent is None:
+            live = sum(
+                self._occupied_locked(aid)
+                for aid, parent in self.parent_of.items()
+                if parent == parent_id and aid != exclude
+            )
+            if live >= self.specialist_limit:
+                return (
+                    f"Specialist limit reached ({self.specialist_limit} direct children). "
+                    "Wait for a child to finish, then retry this task."
+                )
+        elif self.parent_of.get(grandparent) is None:
+            live_direct = sum(
+                self._occupied_locked(aid)
+                for aid, parent in self.parent_of.items()
+                if parent == grandparent
+            )
+            if live_direct > self.specialist_limit:
+                return "Specialist limit exceeded after resume. Wait for a child to finish."
+            if any(
+                parent == parent_id and aid != exclude and self._occupied_locked(aid)
+                for aid, parent in self.parent_of.items()
+            ):
+                return "One-child limit reached. Finish existing work or do this task locally."
+        else:
+            return "Specialist depth limit reached. Do this task locally."
+        return None
+
+    async def register_specialist(
+        self,
+        agent_id: str,
+        name: str,
+        parent_id: str,
+        *,
+        task: str,
+        skills: list[str],
+        class_key: str | None,
+    ) -> str | None:
+        async with self._lock:
+            error = self._admission_error_locked(parent_id)
+            if error:
+                return error
+            self.statuses[agent_id] = "running"
+            self.parent_of[agent_id] = parent_id
+            self.names[agent_id] = name
+            self.pending_counts[agent_id] = 0
+            self.metadata[agent_id] = {"task": task, "skills": list(skills)}
+            key = class_key or self.metadata.get(parent_id, {}).get("class_key")
+            if key:
+                self.metadata[agent_id]["class_key"] = key
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            runtime.turn_settled.clear()
+        return None
+
     async def attach_runtime(
         self,
         agent_id: str,
@@ -490,6 +573,18 @@ class AgentCoordinator:
                 )
                 return False
             runtime = self.runtimes.setdefault(target_agent_id, AgentRuntime())
+            if self.statuses[target_agent_id] in TERMINAL_STATUSES and (
+                from_user or not runtime.user_wake_required
+            ):
+                parent = self.parent_of.get(target_agent_id)
+                if (
+                    parent is not None
+                    and not self._occupied_locked(target_agent_id)
+                    and self._admission_error_locked(parent, exclude=target_agent_id)
+                ):
+                    return False
+                self.statuses[target_agent_id] = "waiting"
+                runtime.parked = False
             runtime.mailbox.append(dict(message))
             self.pending_counts[target_agent_id] = self.pending_counts.get(target_agent_id, 0) + 1
             if from_user:
@@ -521,6 +616,7 @@ class AgentCoordinator:
                 )
                 if self._budget_stopped or reserve_exit or pending_ready:
                     return True
+                runtime.parked = self.statuses.get(agent_id) in TERMINAL_STATUSES
                 wake = runtime.wake
                 wake.clear()
             if timeout is None:

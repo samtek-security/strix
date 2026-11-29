@@ -696,40 +696,48 @@ async def spawn_child_agent(
         raise TypeError("Parent agent_id missing from context")
 
     child_id = uuid.uuid4().hex[:8]
-    child_agent = factory(name=name, skills=skills)
-    await coordinator.register(
+    error = await coordinator.register_specialist(
         child_id,
         name,
         parent_id,
         task=task,
         skills=skills,
-        class_key=class_key or coordinator.metadata.get(parent_id, {}).get("class_key"),
+        class_key=class_key,
     )
+    if error:
+        return {"success": False, "agent_id": None, "error": error}
 
-    await _start_child_runner(
-        parent_ctx=parent_ctx,
-        coordinator=coordinator,
-        agents_db_path=agents_db_path,
-        sessions_to_close=sessions_to_close,
-        run_config=run_config,
-        max_turns=max_turns,
-        interactive=interactive,
-        child_agent=child_agent,
-        child_id=child_id,
-        name=name,
-        parent_id=parent_id,
-        task=task,
-        skills=skills,
-        initial_input=child_initial_input(
-            name=name,
+    try:
+        await coordinator._maybe_snapshot()
+        child_agent = factory(name=name, skills=skills)
+        await _start_child_runner(
+            parent_ctx=parent_ctx,
+            coordinator=coordinator,
+            agents_db_path=agents_db_path,
+            sessions_to_close=sessions_to_close,
+            run_config=run_config,
+            max_turns=max_turns,
+            interactive=interactive,
+            child_agent=child_agent,
             child_id=child_id,
+            name=name,
             parent_id=parent_id,
             task=task,
-            parent_history=parent_history,
-        ),
-        event_sink=event_sink,
-        hooks=hooks,
-    )
+            skills=skills,
+            initial_input=child_initial_input(
+                name=name,
+                child_id=child_id,
+                parent_id=parent_id,
+                task=task,
+                parent_history=parent_history,
+            ),
+            event_sink=event_sink,
+            hooks=hooks,
+        )
+    except BaseException:
+        await coordinator.set_status(child_id, "failed")
+        await coordinator.mark_turn_settled(child_id)
+        raise
 
     return {
         "success": True,
@@ -761,7 +769,7 @@ async def respawn_subagents(
         ]
         candidates: list[tuple[str, str, str | None, dict[str, Any]]] = []
         for aid, status, md in agents_snapshot:
-            if not interactive and status not in {"running", "waiting"}:
+            if not interactive and status not in {"running", "waiting", "budget_paused"}:
                 continue
             if coordinator.parent_of.get(aid) is None or aid == root_id:
                 continue
@@ -1578,4 +1586,9 @@ async def _start_child_runner(
                 await _notify_parent_on_exit(coordinator, child_id)
 
     task_handle = asyncio.create_task(_child_loop(), name=f"agent-{name}-{child_id}")
-    await coordinator.attach_runtime(child_id, task=task_handle)
+    try:
+        await coordinator.attach_runtime(child_id, task=task_handle)
+    except BaseException:
+        task_handle.cancel()
+        await asyncio.gather(task_handle, return_exceptions=True)
+        raise

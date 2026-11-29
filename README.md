@@ -282,3 +282,10 @@ Strix builds on the incredible work of open-source projects like [LiteLLM](https
 > Only test apps you own or have permission to test. You are responsible for using Strix ethically and legally.
 
 </div>
+
+### Specialist capacity
+
+`STRIX_MAX_DIRECT_SPECIALISTS` sets the maximum live direct specialists per scan.
+It defaults to 4 and accepts integers from 1 through 8. Each direct specialist
+may run one child. A refused spawn is not queued; wait for completion and retry.
+Waiting and budget-paused specialists count against the limit.
