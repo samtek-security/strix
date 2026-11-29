@@ -12,6 +12,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+class ReservationPendingError(Exception):
+    """Another call holds the budget needed by this request."""
+
+
 async def wait_for_reservation[T](
     reserve: Callable[[threading.Event], T], release: Callable[[T], None]
 ) -> T:
@@ -31,24 +35,27 @@ async def wait_for_reservation[T](
             raise asyncio.CancelledError
         return result
 
-    task = asyncio.create_task(asyncio.to_thread(acquire))
-    try:
-        result = await asyncio.shield(task)
-    except asyncio.CancelledError:
-        with lock:
-            cancelled.set()
-            abandoned = ready[:]
-            ready.clear()
-        if abandoned:
-            await asyncio.to_thread(release, abandoned[0])
+    while True:
+        task = asyncio.create_task(asyncio.to_thread(acquire))
+        try:
+            result = await asyncio.shield(task)
+        except ReservationPendingError:
+            await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            with lock:
+                cancelled.set()
+                abandoned = ready[:]
+                ready.clear()
+            if abandoned:
+                release(abandoned[0])
 
-        def consume(done: asyncio.Task) -> None:
-            if not done.cancelled():
-                done.exception()
+            def consume(done: asyncio.Task[T]) -> None:
+                if not done.cancelled():
+                    done.exception()
 
-        task.add_done_callback(consume)
-        raise
-    else:
-        with lock:
-            ready.clear()
-        return result
+            task.add_done_callback(consume)
+            raise
+        else:
+            with lock:
+                ready.clear()
+            return result
