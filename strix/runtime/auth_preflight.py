@@ -63,7 +63,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +246,12 @@ def _may_open(url: str, url_allowed: UrlAllowed | None) -> bool:
         return False
 
 
+# Left as written when two URLs are compared. The browser adds escapes (a space, a non-ASCII letter),
+# so both sides get them; nothing is ever decoded, since ``/api%2Fme`` and ``/api/me`` differ.
+_PATH_AS_IS = "/%:@!$&'()*+,;=[]|^\\"
+_QUERY_AS_IS = "/?%:@!$&()*+,;=[]|^\\"
+
+
 def _page_of(url: str) -> tuple[str, str, int | None, str, str] | None:
     try:
         parts = urlsplit(url or "")
@@ -253,8 +259,8 @@ def _page_of(url: str) -> tuple[str, str, int | None, str, str] | None:
         port = parts.port or {"http": 80, "https": 443}.get(scheme)
     except ValueError:
         return None
-    return (scheme, (parts.hostname or "").lower(), port, unquote(parts.path) or "/",
-            unquote(parts.query))
+    return (scheme, (parts.hostname or "").lower(), port,
+            quote(parts.path, safe=_PATH_AS_IS) or "/", quote(parts.query, safe=_QUERY_AS_IS))
 
 
 def _route(url: str) -> tuple[str, str]:
@@ -1022,7 +1028,11 @@ async def preflight_role(
         result["reason"] = "not attempted: a URL this login check opens is excluded"
         return result
     # Nothing left in this browser session may count as this login.
-    await _run(session, "recon-browser", "--session", ctx.session_name, "close")
+    # ``close`` succeeds when there was no session, so a failure means one may still be open.
+    closed, _ = await _run(session, "recon-browser", "--session", ctx.session_name, "close")
+    if not closed:
+        result["reason"] = "not attempted: the browser session could not be reset"
+        return result
     resumed = (await _resume_from_host_state(ctx, result, external_state, can_prove)
                or await _resume_from_local_state(ctx, result, can_prove))
     if resumed is not None:

@@ -101,6 +101,44 @@ def test_api_ok_refuses_a_redirect_that_ends_in_200() -> None:
 
 
 @pytest.mark.parametrize(
+    ("probe", "ends_on"),
+    [("/api%2Fme", "/api/me"), ("/api/me?next=a%26b", "/api/me?next=a&b")],
+)
+def test_api_ok_does_not_read_an_escape_as_the_character_it_stands_for(
+    probe: str, ends_on: str
+) -> None:
+    browser = FakeBrowser(redirects={TARGET + probe: TARGET + ends_on})
+
+    assert _run(browser, f"api_ok:{probe}")["authenticated"] is False
+
+
+def test_api_ok_allows_the_escapes_the_browser_adds() -> None:
+    asked, shown = TARGET + "/caf\u00e9?q=a b", TARGET + "/caf%C3%A9?q=a%20b"
+
+    class Encoding(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            sent = tuple(shown if part == asked else part for part in command)
+            return await super().exec(*sent, shell=shell, **kwargs)
+
+    assert _run(Encoding(), "api_ok:/caf\u00e9?q=a b")["authenticated"] is True
+
+
+def test_a_session_that_cannot_be_reset_fails_the_role() -> None:
+    class Stuck(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            result = await super().exec(*command, shell=shell, **kwargs)
+            return _Result(code=1) if command[-1] == "close" else result
+
+    browser = Stuck()
+    result = _run(browser, "url_contains:/dashboard")
+
+    assert result["authenticated"] is False
+    assert "could not be reset" in result["reason"]
+    assert browser.shell == []
+    assert browser.sent("open") == []
+
+
+@pytest.mark.parametrize(
     ("landed", "condition", "ok"),
     [
         ("/dashboard", "url_contains:/dashboard", True),
