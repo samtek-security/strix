@@ -670,3 +670,44 @@ async def test_history_records_capture_verification_with_unchanged_digest(
     result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
     assert result["success"] is True
     assert "capture_integrity_sha256" in report["update_history"][-1]["fields"]
+
+
+async def test_promoted_mismatch_takes_precedence_over_an_unavailable_capture(
+    state: ReportState,
+) -> None:
+    _promote(state)
+
+    class Mixed(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            if request_id == _OTHER:
+                return None
+            result = await super().view_request(request_id, part=part)
+            result.integrity_verified = False
+            return result
+
+    ctx = ToolContext(
+        context={"caido_client": Mixed({_GOOD, _OTHER})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {"report_id": "vuln-0001", "update_reason": "Correction", "poc_description": "new"}
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
+    assert result["success"] is True
+    assert state.vulnerability_reports[0]["proof_status"] == "lead"
+
+
+async def test_direct_missing_and_unavailable_exchanges_leave_report_unchanged(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = state.vulnerability_reports[0]
+    report["http_exchange_ids"] = [_GOOD, _OTHER]
+
+    async def mixed(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [_GOOD]:
+            return set()
+        raise TimeoutError("unavailable")
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", mixed)
+    result = await _update({_GOOD, _OTHER}, poc_description="new")
+    assert result["success"] is False
+    assert report["proof_status"] == "exploited"
+    assert "poc_description" not in report
