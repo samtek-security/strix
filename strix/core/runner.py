@@ -66,7 +66,7 @@ from strix.core.interception import (
     ASK_TIMEOUT_SECONDS_KEY,
     INTERCEPTION_RULES_KEY,
 )
-from strix.core.paths import run_dir_for, runtime_state_dir
+from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sessions import open_agent_session
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
@@ -276,15 +276,48 @@ def _sanitized_failure(exc: BaseException) -> BaseException:
 # recon.heartbeat_path, so both reapers can tell a live run (fresh) from a crashed worker (stale).
 # The interval is far below the 900s staleness window.
 _HEARTBEAT_INTERVAL_SEC = 30
+_HEARTBEAT_PRUNE_MARGIN_SEC = 24 * 3600
 
 
-def _attempt_heartbeat_path(run_dir: Path) -> Path:
-    """A heartbeat file unique to this attempt.
+def _attempt_heartbeat_path(directory: Path) -> Path:
+    """A heartbeat file unique to this attempt, in ``directory`` (see ``paths.heartbeat_dir``).
 
     Containers left by a crashed attempt keep pointing at their own file, which stops advancing.
     A retry sharing one file would refresh the dead owner's signal, so the orphan never reaps.
+    The directory sits outside the run directory a cold retry clears, so that file stays readable.
+    The name records the sandbox TTL the attempt's containers are created under, for pruning.
     """
-    return run_dir / f".heartbeat-{uuid.uuid4().hex[:8]}"
+    from strix.runtime.docker_client import sandbox_ttl_sec
+
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logger.warning("could not create heartbeat directory %s", directory, exc_info=True)
+    return directory / f".heartbeat-{uuid.uuid4().hex[:8]}-ttl{sandbox_ttl_sec()}"
+
+
+def _prune_heartbeats(root: Path) -> None:
+    """Remove the heartbeat files under ``root`` that no reaper can still need, and emptied dirs.
+
+    A file last written longer ago than its own attempt's TTL can only be named by containers past
+    their TTL deadline, which the reapers act on without reading it. The TTL comes from the file's
+    name, so a setting changed since then cannot shorten it. The margin covers a last beat written
+    before the containers were created. A file naming no TTL is kept. Symlinked directories are
+    not followed: a checkout can carry one that points outside the run tree.
+    """
+    if root.is_symlink():
+        return
+    now = time.time()
+    scans = [d for d in root.glob("*") if d.is_dir() and not d.is_symlink()]
+    for path in (p for d in scans for p in d.glob(".heartbeat-*")):
+        ttl = path.name.rpartition("-ttl")[2]
+        if not ttl.isdigit():
+            continue
+        # Another scan on this host may be pruning the same files.
+        with contextlib.suppress(OSError):
+            if now - path.stat().st_mtime > int(ttl) + _HEARTBEAT_PRUNE_MARGIN_SEC:
+                path.unlink()
+                path.parent.rmdir()  # refused while other attempts still have files here
 
 
 def _touch_heartbeat(path: Path) -> None:
@@ -364,13 +397,13 @@ class _SandboxHeartbeat:
 _HEARTBEAT_STOPS: set[asyncio.Task[None]] = set()
 
 
-def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat) -> None:
-    """Stop ``heartbeat`` once any sandbox teardown still running for it has finished.
+def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -> None:
+    """Stop ``heartbeat`` once any sandbox teardown still running for ``scan_id`` has finished.
 
     A cancelled bring-up leaves the shielded creation running and discards it afterwards. Until that
     delete ends the boundary is still in use, so it must keep looking live to the reaper.
     """
-    pending = set(session_manager._DISCARD_TASKS)
+    pending = session_manager.pending_discards(scan_id)
 
     async def _stop() -> None:
         if pending:
@@ -589,10 +622,11 @@ async def _run_scan(
     heartbeat = cached.get("_heartbeat")
     started_heartbeat = heartbeat is None or heartbeat.stopped
     if started_heartbeat:
+        _prune_heartbeats(heartbeat_dir(run_dir).parent)
         heartbeat = _SandboxHeartbeat(
             Path(cached["_heartbeat_path"])
             if cached.get("_heartbeat_path")
-            else _attempt_heartbeat_path(run_dir)
+            else _attempt_heartbeat_path(heartbeat_dir(run_dir))
         )
     # The active owner's liveness check stays in place until create_or_reuse has accepted this call:
     # a call it rejects (another engagement, a changed gateway policy) must not swap the callback of
@@ -618,11 +652,10 @@ async def _run_scan(
         )
     except BaseException:
         if started_heartbeat:
-            _stop_heartbeat_after_discards(heartbeat)
+            _stop_heartbeat_after_discards(heartbeat, scan_id)
         raise
     heartbeat.alive = heartbeat_alive
     bundle["_heartbeat"] = heartbeat
-    report("Waiting for the first model response")
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -645,6 +678,9 @@ async def _run_scan(
     scan_cancelled = False
     scan_abnormal = False
     try:
+        # Inside the lifecycle: a status_sink that raises here fails the scan through the handlers
+        # below, so the finally block tears the sandbox down and stops the heartbeat.
+        report("Waiting for the first model response")
         targets = scan_config.get("targets") or []
         scan_mode = str(scan_config.get("scan_mode") or "deep")
         is_whitebox = any(t.get("type") == "local_code" for t in targets)

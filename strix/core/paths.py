@@ -8,12 +8,22 @@ from pathlib import Path
 
 RUNS_DIR_NAME = "recon_runs"
 RUNTIME_STATE_DIR_NAME = ".state"
+HEARTBEAT_DIR_NAME = ".heartbeats"
 RUN_RECORD_FILENAME = "run.json"
 
 
 def run_dir_for(run_name: str, *, cwd: Path | None = None) -> Path:
     base = cwd or Path.cwd()
     return base / RUNS_DIR_NAME / run_name
+
+
+def heartbeat_dir(run_dir: Path) -> Path:
+    """Where a run's sandbox heartbeat files live: beside its run directory, not inside it.
+
+    A cold retry clears the run directory. The previous attempt's heartbeat must stay readable, or
+    the orphan reaper cannot see that its owner is dead and waits out the TTL instead.
+    """
+    return run_dir.parent / HEARTBEAT_DIR_NAME / run_dir.name
 
 
 def runtime_state_dir(run_dir: Path) -> Path:

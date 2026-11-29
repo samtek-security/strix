@@ -6,9 +6,11 @@ import asyncio
 import contextlib
 import inspect
 import os
+import shutil
 import threading
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -82,6 +84,7 @@ def _run(
     containers: list[MagicMock] | None = None,
     engagement_id: str = ENG,
     create_error: Exception | None = None,
+    heartbeat_path: str = "",
 ) -> tuple[MagicMock, RuntimeError | None]:
     spec = tmp_path / "gateway.json"
     spec.write_text("{}")
@@ -147,6 +150,7 @@ def _run(
                 scan_id=SCAN,
                 engagement_id=engagement_id,
                 gateway_spec_path=str(spec),
+                heartbeat_path=heartbeat_path,
             )
         )
     except RuntimeError as exc:
@@ -836,7 +840,7 @@ async def test_a_cancelled_bring_up_keeps_the_heartbeat_until_its_teardown_ends(
     discard = asyncio.get_running_loop().create_task(_slow_discard())
 
     async def _cancelled_creation(*_a: Any, **_k: Any) -> dict[str, Any]:
-        session_manager._DISCARD_TASKS.add(discard)  # what _create_or_discard leaves behind
+        session_manager._track_discard("scan-cx", discard)  # what _create_or_discard leaves behind
         raise asyncio.CancelledError
 
     monkeypatch.setattr(session_manager, "create_or_reuse", _cancelled_creation)
@@ -859,7 +863,7 @@ async def test_a_cancelled_bring_up_keeps_the_heartbeat_until_its_teardown_ends(
         assert not beating(), "once the discard has ended the heartbeat stops"
     finally:
         release.set()
-        session_manager._DISCARD_TASKS.discard(discard)
+        session_manager._DISCARD_TASKS.pop("scan-cx", None)
 
 
 def test_each_attempt_gets_its_own_ca_volume_name(
@@ -1023,3 +1027,309 @@ async def test_stopping_the_heartbeat_ends_its_thread(tmp_path: Any) -> None:
     frozen = beat.path.stat().st_mtime_ns
     await asyncio.sleep(0.1)
     assert beat.stopped and beat.path.stat().st_mtime_ns == frozen
+
+
+async def test_a_cold_retry_leaves_the_old_attempts_heartbeat_readable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    run_dir = tmp_path / "recon_runs" / "scan-cold"
+    monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: run_dir)
+    monkeypatch.setattr(runner, "runtime_state_dir", lambda d: d / ".state")
+    passed: dict[str, str] = {}
+
+    async def _create_or_reuse(*_a: Any, **kw: Any) -> dict[str, Any]:
+        passed["path"] = kw["heartbeat_path"]
+        return {"client": object(), "session": object(), "caido_client": None}
+
+    async def _root(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _create_or_reuse)
+    monkeypatch.setattr(runner, "run_agent_loop", _root)
+    await runner.run_strix_scan(
+        scan_config={"targets": [], "scan_mode": "deep"},
+        scan_id="scan-cold",
+        image="img",
+        coordinator=runner.AgentCoordinator(),
+    )
+    heartbeat = Path(passed["path"])
+    assert run_dir not in heartbeat.parents, "the heartbeat must not live in the run directory"
+    assert heartbeat.exists()
+    shutil.rmtree(run_dir)  # what a cold retry does to the run directory
+    assert heartbeat.exists() and heartbeat.read_text().isdigit()
+    # The dead attempt's file ages out on its own and is what the reaper reads.
+    past = time.time() - backends._heartbeat_stale_sec() - 60
+    os.utime(heartbeat, (past, past))
+    gw = _container(
+        GW, {**OWNER, "recon.role": "egress-gateway", "recon.heartbeat_path": str(heartbeat)}
+    )
+    _reap_directly(_net(), gw)
+    gw.remove.assert_called_once_with(force=True)
+
+
+async def test_a_status_sink_that_raises_after_setup_leaves_the_heartbeat_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    cleaned: list[str] = []
+
+    async def _cleanup(scan_id: str, *_a: Any, **_k: Any) -> None:
+        cleaned.append(scan_id)
+
+    def _sink(phase: str) -> None:
+        if phase == "Waiting for the first model response":
+            raise RuntimeError("sink broke")
+
+    monkeypatch.setattr(session_manager, "cleanup", _cleanup)
+    with pytest.raises(RuntimeError):
+        await runner.run_strix_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-sink",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+            status_sink=_sink,
+        )
+    assert cleaned == ["scan-sink"], "the sandbox must be torn down, not left cached"
+    assert "heartbeat-scan-sink" not in {t.name for t in threading.enumerate()}
+
+
+def test_a_staging_helper_does_not_make_a_dead_boundary_look_alive(tmp_path: Any) -> None:
+    gw = _container(GW, _with_heartbeat(tmp_path, age=3600) | {"recon.role": "egress-gateway"})
+    # The helper carries no heartbeat, which alone reads as "owner unverifiable".
+    helper = _container(
+        "recon-gwstage-helper", {**OWNER, "recon.role": gateway_staging.HELPER_ROLE}
+    )
+    dc = MagicMock()
+    dc.networks.list.return_value = [_net()]
+    dc.volumes.list.return_value = []
+    dc.containers.list.side_effect = lambda **kw: (
+        [gw, helper] if "label" in (kw.get("filters") or {}) else []
+    )
+    backends._reap_orphaned_boundary(dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW)
+    gw.remove.assert_called_once_with(force=True)
+    helper.remove.assert_called_once_with(force=True)  # still reaped, just not counted as an owner
+
+
+def test_a_live_gateway_still_blocks_the_reap_next_to_a_staging_helper(tmp_path: Any) -> None:
+    gw = _container(GW, _with_heartbeat(tmp_path, age=5) | {"recon.role": "egress-gateway"})
+    helper = _container(
+        "recon-gwstage-helper", {**OWNER, "recon.role": gateway_staging.HELPER_ROLE}
+    )
+    dc = MagicMock()
+    dc.networks.list.return_value = [_net()]
+    dc.volumes.list.return_value = []
+    dc.containers.list.side_effect = lambda **kw: (
+        [gw, helper] if "label" in (kw.get("filters") or {}) else []
+    )
+    with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+        backends._reap_orphaned_boundary(
+            dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW
+        )
+    gw.remove.assert_not_called()
+    helper.remove.assert_not_called()
+
+
+async def test_another_scans_teardown_does_not_hold_this_scans_heartbeat_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    release = asyncio.Event()
+
+    async def _slow_discard() -> None:
+        await release.wait()
+
+    other = asyncio.get_running_loop().create_task(_slow_discard())
+    session_manager._track_discard("scan-other", other)
+
+    async def _cancelled_creation(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise asyncio.CancelledError  # this scan has no discard of its own
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _cancelled_creation)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await runner._run_scan(
+                scan_config={"targets": [], "scan_mode": "deep"},
+                scan_id="scan-mine",
+                image="img",
+                coordinator=runner.AgentCoordinator(),
+            )
+        await asyncio.sleep(0.05)
+        assert "heartbeat-scan-mine" not in {t.name for t in threading.enumerate()}, (
+            "an unrelated scan's pending discard kept this heartbeat running"
+        )
+        assert session_manager.pending_discards("scan-other") == {other}
+    finally:
+        release.set()
+        await other
+    assert "scan-other" not in session_manager._DISCARD_TASKS, "finished discards are forgotten"
+
+
+async def test_pruning_follows_each_attempts_own_ttl_not_the_current_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "run_dir_for", lambda scan_id: tmp_path / "recon_runs" / scan_id)
+    root = tmp_path / "recon_runs" / ".heartbeats"
+    day = 24 * 3600
+
+    def _beat(scan: str, name: str, age: int) -> Path:
+        path = root / scan / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("1")
+        past = time.time() - age
+        os.utime(path, (past, past))
+        return path
+
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", str(30 * day))
+    long_lived = runner._attempt_heartbeat_path(root / "scan-long")
+    _beat("scan-long", long_lived.name, 8 * day)
+    # Shortened since: the 30-day attempt above must keep its own deadline.
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", "3600")
+    short = runner._attempt_heartbeat_path(root / "scan-gone").name
+    expired = _beat("scan-gone", short, 2 * day)
+    within_margin = _beat("scan-recent", short, 5400)
+    unlabelled = _beat("scan-odd", ".heartbeat-odd", 90 * day)
+
+    async def _refused(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise RuntimeError("no sandbox")
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _refused)
+    with pytest.raises(RuntimeError, match="no sandbox"):
+        await runner._run_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-new",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+        )
+    assert not expired.parent.exists()
+    assert long_lived.exists()
+    assert within_margin.exists()
+    assert unlabelled.exists()
+
+
+async def test_a_retry_during_a_long_staging_step_leaves_the_live_boundary_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setattr(backends, "_heartbeat_stale_sec", lambda: 1)
+    beat = runner._SandboxHeartbeat(tmp_path / ".heartbeat", interval=0.05)
+    beat.start("hb-staging")
+    created = datetime.now(UTC).isoformat()
+    # While the helper exists, only its own labels can prove the owner alive.
+    net = _net()
+    net.attrs["Created"] = created
+
+    release = threading.Event()
+    helpers: list[MagicMock] = []
+    first = MagicMock()
+
+    def _run_helper(*_a: Any, **kw: Any) -> MagicMock:
+        helper = _container("recon-gwstage-helper", kw["labels"])
+        helper.wait.side_effect = lambda: {"StatusCode": 0 if release.wait(10) else 1}
+        helpers.append(helper)
+        return helper
+
+    first.containers.run.side_effect = _run_helper
+    staging = asyncio.create_task(
+        asyncio.to_thread(
+            gateway_staging.stage,
+            first,
+            image="gw",
+            boundary_labels=dict(OWNER),
+            spec_path=tmp_path / "spec.json",
+            token_path=tmp_path / "token",
+            uid=1000,
+            heartbeat_path=str(beat.path),
+        )
+    )
+
+    def _retry(containers: list[Any]) -> None:
+        dc = MagicMock()
+        dc.networks.list.return_value = [net]
+        dc.volumes.list.return_value = []
+        dc.containers.list.side_effect = lambda **kw: (
+            containers if "label" in (kw.get("filters") or {}) else []
+        )
+        backends._reap_orphaned_boundary(
+            dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW
+        )
+
+    try:
+        await asyncio.sleep(1.5)  # staging stays open past the stale window
+        with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+            _retry(list(helpers))
+        helpers[0].remove.assert_not_called()
+        net.remove.assert_not_called()
+    finally:
+        release.set()
+        await staging
+    # The helper is gone and the gateway not yet created: the network's heartbeat still holds.
+    net.attrs["Labels"]["recon.heartbeat_path"] = str(beat.path)
+    with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+        _retry([])
+    net.remove.assert_not_called()
+
+    await beat.stop()
+    await asyncio.sleep(1.2)
+    _retry([])
+    net.remove.assert_called_once_with()
+
+
+def test_the_boundary_network_names_the_launching_attempts_heartbeat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    client, error = _run(monkeypatch, tmp_path, heartbeat_path="/runs/.heartbeats/s/hb")
+    assert _reached_egress(error), error
+    labels = client.networks.create.call_args.kwargs["labels"]
+    assert labels["recon.heartbeat_path"] == "/runs/.heartbeats/s/hb"
+
+
+@pytest.mark.parametrize("linked", ["root", "scan"])
+def test_pruning_never_follows_a_symlinked_directory(tmp_path: Any, linked: str) -> None:
+    outside = tmp_path / "outside" / "scan"
+    outside.mkdir(parents=True)
+    victim = outside / ".heartbeat-x-ttl1"
+    victim.write_text("1")
+    os.utime(victim, (0, 0))
+    root = tmp_path / "recon_runs" / ".heartbeats"
+    root.parent.mkdir()
+    if linked == "root":
+        root.symlink_to(outside.parent, target_is_directory=True)
+    else:
+        root.mkdir()
+        (root / "scan").symlink_to(outside, target_is_directory=True)
+    runner._prune_heartbeats(root)
+    assert victim.exists()
+
+
+def test_a_running_helper_without_a_heartbeat_path_is_not_reaped_on_age_alone() -> None:
+    # A bring-up started before helpers named the heartbeat: nothing else says its owner is alive.
+    helper = _container(
+        "recon-gwstage-helper",
+        {
+            **OWNER,
+            "recon.role": gateway_staging.HELPER_ROLE,
+            "recon.ttl_deadline": str(int(time.time()) + 3600),
+        },
+    )
+    net = _net()
+    dc = MagicMock()
+    dc.networks.list.return_value = [net]
+    dc.volumes.list.return_value = []
+    dc.containers.list.side_effect = lambda **kw: (
+        [helper] if "label" in (kw.get("filters") or {}) else []
+    )
+
+    def _retry() -> None:
+        backends._reap_orphaned_boundary(
+            dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW
+        )
+
+    with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+        _retry()
+    helper.remove.assert_not_called()
+    net.remove.assert_not_called()
+
+    helper.labels["recon.ttl_deadline"] = str(int(time.time()) - 1)
+    _retry()
+    helper.remove.assert_called_once_with(force=True)

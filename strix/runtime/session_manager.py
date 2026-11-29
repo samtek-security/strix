@@ -633,6 +633,7 @@ async def create_or_reuse(  # noqa: PLR0915
             {"local_sources": local_sources} if is_k8s and _source_mount_enabled() else {}
         )
         client, session = await _create_or_discard(
+            scan_id,
             backend(
                 image=image,
                 manifest=manifest,
@@ -645,7 +646,7 @@ async def create_or_reuse(  # noqa: PLR0915
                 gateway_target_ports=normalized_ports,
                 **_engagement_kwargs(backend, engagement_id),
                 **source_kwargs,
-            )
+            ),
         )
         try:
             if is_k8s and local_sources:
@@ -719,8 +720,7 @@ async def create_or_reuse(  # noqa: PLR0915
             )
     except BaseException:
         discard = asyncio.ensure_future(_discard_session(client, session))
-        _DISCARD_TASKS.add(discard)
-        discard.add_done_callback(_DISCARD_TASKS.discard)
+        _track_discard(scan_id, discard)
         with contextlib.suppress(BaseException):
             await asyncio.shield(discard)
         raise
@@ -738,17 +738,35 @@ async def create_or_reuse(  # noqa: PLR0915
     return bundle
 
 
-_DISCARD_TASKS: set[asyncio.Task[None]] = set()
+# Teardowns still running, by scan ID: a sandbox keeps looking live to the reaper until its own
+# discard ends, and one scan's slow teardown must not hold another scan's heartbeat open.
+_DISCARD_TASKS: dict[str, set[asyncio.Task[None]]] = {}
 
 
-async def _create_or_discard(create: Awaitable[tuple[Any, Any]]) -> tuple[Any, Any]:
+def _track_discard(scan_id: str, task: asyncio.Task[None]) -> None:
+    _DISCARD_TASKS.setdefault(scan_id, set()).add(task)
+
+    def _forget(done: asyncio.Task[None]) -> None:
+        tasks = _DISCARD_TASKS.get(scan_id)
+        if tasks is not None:
+            tasks.discard(done)
+            if not tasks:
+                del _DISCARD_TASKS[scan_id]
+
+    task.add_done_callback(_forget)
+
+
+def pending_discards(scan_id: str) -> set[asyncio.Task[None]]:
+    """The teardowns still running for ``scan_id``."""
+    return set(_DISCARD_TASKS.get(scan_id, ()))
+
+
+async def _create_or_discard(scan_id: str, create: Awaitable[tuple[Any, Any]]) -> tuple[Any, Any]:
     pending = asyncio.ensure_future(create)
     try:
         return await asyncio.shield(pending)
     except asyncio.CancelledError:
-        discard = asyncio.create_task(_discard_when_created(pending))
-        _DISCARD_TASKS.add(discard)
-        discard.add_done_callback(_DISCARD_TASKS.discard)
+        _track_discard(scan_id, asyncio.create_task(_discard_when_created(pending)))
         raise
 
 
