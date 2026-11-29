@@ -140,6 +140,17 @@ def _plain_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_exploitation_queue(_restore_environ: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep queued findings and their persistence state within each test."""
+    from strix.tools.exploitation import tool as exploitation  # noqa: PLC0415
+
+    monkeypatch.setattr(exploitation, "_queue", {})
+    monkeypatch.setattr(exploitation, "_in_flight", set())
+    monkeypatch.setattr(exploitation, "_queue_path", None)
+    monkeypatch.setattr(exploitation, "_seq", 0)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_wallet_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep a developer's real mppx wallet out of the top-up tests.
 
