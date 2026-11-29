@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -402,6 +403,21 @@ def _reap_orphaned_boundary(
             ) from exc
 
 
+def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
+    with open(spec_path, encoding="utf-8") as spec_file:
+        spec = json.load(spec_file)
+    scope = spec.get("scope") or {}
+    hosts = scope.get("allow_hosts") or []
+    benchmark_hosts = [h for h in hosts if isinstance(h, str) and h.lower().endswith(".xbow.test")]
+    if not benchmark_hosts:
+        return ""
+    if (len(benchmark_hosts) != 1 or not engagement_id
+            or spec.get("engagement_id") != engagement_id
+            or not re.fullmatch(r"xben-[0-9]{3}-24-[a-z0-9]{8,32}\.xbow\.test", benchmark_hosts[0])):
+        raise ValueError("invalid benchmark target or engagement identity")
+    return "recon-bench-" + hashlib.sha256(engagement_id.encode()).hexdigest()[:32]
+
+
 async def _contained_docker_backend(
     *,
     image: str,
@@ -681,7 +697,9 @@ async def _contained_docker_backend(
 
     # Practice targets live on their own isolated network that only the gateway joins. Verify it
     # and probe the host from it before the gateway reaches the targets.
-    targets_net_name = os.environ.get("RECON_TARGETS_NETWORK", "").strip()
+    targets_net_name = _benchmark_targets_network(_gsp, engagement_id)
+    if not targets_net_name:
+        targets_net_name = os.environ.get("RECON_TARGETS_NETWORK", "").strip()
     if targets_net_name:
         try:
             targets_net = dc.networks.get(targets_net_name)

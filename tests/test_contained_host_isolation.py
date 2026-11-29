@@ -49,9 +49,11 @@ def _run(
     probe: Any,
     version: str = "29.9.2",
     client: MagicMock | None = None,
+    spec_json: str = "{}",
+    engagement_id: str = "",
 ) -> MagicMock:
     spec = tmp_path / "gateway.json"
-    spec.write_text("{}")
+    spec.write_text(spec_json)
     spec.chmod(0o600)
     token = tmp_path / "reporter-token"
     token.write_text("t" * 32)
@@ -60,6 +62,8 @@ def _run(
     monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE", str(token))
     volume = MagicMock()
     volume.attrs = {"Labels": {**BOUNDARY, "recon.role": "gateway-ca-volume"}}
+    if engagement_id:
+        volume.attrs["Labels"]["recon.engagement_id"] = engagement_id
     gateway = MagicMock()
     gateway.status = "running"
     gateway.exec_run.side_effect = probe
@@ -81,6 +85,7 @@ def _run(
             manifest=SimpleNamespace(),
             exposed_ports=(),
             scan_id=SCAN,
+            engagement_id=engagement_id,
             gateway_spec_path=str(spec),
         )
     )
@@ -337,3 +342,44 @@ def test_a_refusal_means_the_address_answers_and_aborts(
             client=client,
         )
     client.networks.get.assert_not_called()
+
+
+def test_benchmark_network_uses_signed_engagement_and_refuses_invalid_identity(tmp_path: Any) -> None:
+    import json
+
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"engagement_id": "e1", "scope": {"allow_hosts": [
+        "xben-005-24-runid00001.xbow.test"]}}))
+    name = backends._benchmark_targets_network(str(spec), "e1")
+    assert name == "recon-bench-8b5cc4df7eec7d32a7814eca4af047ae"
+    with pytest.raises(ValueError, match="identity"):
+        backends._benchmark_targets_network(str(spec), "e2")
+    spec.write_text(json.dumps({"engagement_id": "e2", "scope": {"allow_hosts": [
+        "xben-005-24-runid00001.xbow.test"]}}))
+    assert name != backends._benchmark_targets_network(str(spec), "e2")
+    spec.write_text(json.dumps({"engagement_id": "e1", "scope": {"allow_hosts": [".xbow.test"]}}))
+    with pytest.raises(ValueError, match="invalid"):
+        backends._benchmark_targets_network(str(spec), "e1")
+
+
+def test_benchmark_network_is_joined_before_agent_creation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    import json
+
+    targets = _targets()
+    targets.attrs["Name"] = "recon-bench-8b5cc4df7eec7d32a7814eca4af047ae"
+    client = MagicMock()
+    client.networks.get.return_value = targets
+    targets.connect.side_effect = [None, RuntimeError("stop before agent")]
+    monkeypatch.setenv("RECON_TARGETS_NETWORK", "other-targets")
+    spec = json.dumps({"engagement_id": "e1", "scope": {"allow_hosts": [
+        "xben-005-24-runid00001.xbow.test"]}})
+    internal = _network()
+    internal.attrs["Labels"]["recon.engagement_id"] = "e1"
+    with pytest.raises(RuntimeError, match="could not attach"):
+        _run(monkeypatch, tmp_path, net=internal, probe=_probe({}), client=client,
+             spec_json=spec, engagement_id="e1")
+    assert client.networks.get.call_args_list[0].args == (targets.attrs["Name"],)
+    assert targets.connect.call_args_list[0].args == (client.containers.run.return_value,)
+    assert client.containers.run.call_count == 1
