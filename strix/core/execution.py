@@ -1071,7 +1071,28 @@ async def _run_cycle_parked(
         return None
 
 
-async def _run_cycle(  # noqa: PLR0912, PLR0915
+async def _run_cycle(
+    agent: Any,
+    coordinator: AgentCoordinator,
+    agent_id: str,
+    **kwargs: Any,
+) -> RunResultBase | None:
+    context = kwargs["context"]
+    slots = context.get("specialist_slots")
+    if slots is None or context.get("parent_id") is None:
+        return await _run_cycle_inner(agent, coordinator, agent_id, **kwargs)
+    async with slots.slot() as lease:
+        if not await coordinator.try_claim_next_cycle(agent_id):
+            await coordinator.mark_turn_settled(agent_id)
+            return None
+        context["specialist_lease"] = lease
+        try:
+            return await _run_cycle_inner(agent, coordinator, agent_id, **kwargs)
+        finally:
+            context.pop("specialist_lease", None)
+
+
+async def _run_cycle_inner(  # noqa: PLR0912, PLR0915
     agent: Any,
     coordinator: AgentCoordinator,
     agent_id: str,

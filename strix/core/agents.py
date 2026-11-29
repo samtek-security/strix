@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import tempfile
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -16,7 +17,7 @@ from strix.llm import redaction, turn_retry
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
     from agents.items import TResponseInputItem
     from agents.memory import Session
@@ -70,6 +71,50 @@ class AgentRuntime:
     # after a stop, so the task finishing is not a usable "turn is over"
     # signal — this event is, for a non-interactive agent.
     turn_settled: asyncio.Event = field(default_factory=_settled_event)
+
+
+class SpecialistSlots:
+    """Bound executing specialists while allowing parked parents to yield a slot."""
+
+    def __init__(self, limit: int) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("max_active_specialists must be a positive integer")
+        self._semaphore = asyncio.Semaphore(limit)
+
+    @asynccontextmanager
+    async def slot(self) -> AsyncIterator[SpecialistLease]:
+        await self._semaphore.acquire()
+        lease = SpecialistLease(self._semaphore)
+        try:
+            yield lease
+        finally:
+            lease.release()
+
+
+class SpecialistLease:
+    def __init__(self, semaphore: asyncio.Semaphore) -> None:
+        self._semaphore = semaphore
+        self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._semaphore.release()
+
+    @asynccontextmanager
+    async def while_waiting(self) -> AsyncIterator[None]:
+        self.release()
+        try:
+            yield
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            await self._semaphore.acquire()
+            self._held = True
+            raise
+        else:
+            await self._semaphore.acquire()
+            self._held = True
 
 
 class AgentCoordinator:

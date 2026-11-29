@@ -442,6 +442,7 @@ async def _run_scan(
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
     subagent_turn_limits: Mapping[str, int] | None = None,
+    max_active_specialists: int | None = None,
     gateway_spec_path: str = "",
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
@@ -508,6 +509,11 @@ async def _run_scan(
         if status_sink is not None:
             status_sink(phase)
 
+    from strix.core.agents import SpecialistSlots
+
+    specialist_slots = (
+        SpecialistSlots(max_active_specialists) if max_active_specialists is not None else None
+    )
     if scan_id is None:
         scan_id = f"scan-{uuid.uuid4().hex[:8]}"
 
@@ -847,7 +853,7 @@ async def _run_scan(
             is_whitebox=is_whitebox,
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
-            parallel_tool_calls=settings.llm.parallel_tool_calls,
+            parallel_tool_calls=settings.llm.parallel_tool_calls and specialist_slots is None,
             chat_completions_tools=chat_completions_tools,
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=scope_context,
@@ -872,6 +878,7 @@ async def _run_scan(
 
         context: dict[str, Any] = {
             "coordinator": coordinator,
+            "specialist_slots": specialist_slots,
             "sandbox_session": bundle["session"],
             "caido_client": bundle["caido_client"],
             "mcp_registry": mcp_registry,
@@ -1230,6 +1237,7 @@ async def run_strix_scan(
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
     subagent_turn_limits: Mapping[str, int] | None = None,
+    max_active_specialists: int | None = None,
     interception_rules: Sequence[InterceptionRule] | None = None,
     approval_gateway: ApprovalGateway | None = None,
     ask_timeout_seconds: float | None = None,
@@ -1276,6 +1284,7 @@ async def run_strix_scan(
         report_tool=report_tool,
         coverage_tools=coverage_tools,
         subagent_turn_limits=subagent_turn_limits,
+        max_active_specialists=max_active_specialists,
         interception_rules=interception_rules,
         approval_gateway=approval_gateway,
         ask_timeout_seconds=ask_timeout_seconds,
@@ -1308,6 +1317,7 @@ async def run_recon_scan(
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
     subagent_turn_limits: Mapping[str, int] | None = None,
+    max_active_specialists: int | None = None,
     gateway_spec_path: str = "",
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
@@ -1352,6 +1362,10 @@ async def run_recon_scan(
     engagement's signed RoE and clamps the timeout to its remaining elapsed
     budget before calling in.
 
+    ``max_active_specialists`` caps executing child agents when set to a positive
+    integer. Waiting agents release their slots, so the number of live agents can
+    exceed the cap. The root agent does not consume a slot.
+
     ``pre_agent`` is awaited once the sandbox is ready and before any model turn, with the sandbox
     session and whether this sandbox is new to the hook. Text it returns joins the root's
     instructions. An exception ends the run, unchanged, with no model turn and no coverage worker.
@@ -1381,6 +1395,7 @@ async def run_recon_scan(
         report_tool=report_tool,
         coverage_tools=coverage_tools,
         subagent_turn_limits=subagent_turn_limits,
+        max_active_specialists=max_active_specialists,
         gateway_spec_path=gateway_spec_path,
         gateway_spec_json=gateway_spec_json,
         gateway_target_ports=gateway_target_ports,

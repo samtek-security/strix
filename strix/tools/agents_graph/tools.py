@@ -9,6 +9,7 @@ import logging
 import re
 import uuid
 from collections import Counter
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
@@ -26,6 +27,16 @@ from strix.tools.output_store import bound_text
 logger = logging.getLogger(__name__)
 
 _CLASS_KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
+@asynccontextmanager
+async def _wait_without_specialist_slot(inner: dict[str, Any]):
+    lease = inner.get("specialist_lease")
+    if lease is None:
+        yield
+    else:
+        async with lease.while_waiting():
+            yield
 
 
 def _ctx(ctx: RunContextWrapper) -> dict[str, Any]:
@@ -655,7 +666,8 @@ async def wait_for_agents(  # noqa: PLR0911
 
     await coordinator.park_waiting(me, wait_kind="agents")
     try:
-        await asyncio.wait_for(coordinator.wait_for_message(me), timeout_seconds)
+        async with _wait_without_specialist_slot(inner):
+            await asyncio.wait_for(coordinator.wait_for_message(me), timeout_seconds)
     except TimeoutError:
         await coordinator.mark_running(me)
         return json.dumps(
