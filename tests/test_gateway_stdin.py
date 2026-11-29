@@ -3,6 +3,7 @@ from __future__ import annotations
 import socket
 import struct
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -65,3 +66,23 @@ def test_truncated_output_fails_closed():
         client._gateway_exec_with_stdin(SimpleNamespace(id="gateway"), ["reader"], b"", 2)
     api.thread.join(timeout=2)
     assert api.client.fileno() == -1
+
+
+def test_tls_is_refused_before_creating_exec():
+    api = SimpleNamespace(base_url="https://daemon.example:2376")
+    client = ReconDockerSandboxClient.__new__(ReconDockerSandboxClient)
+    client.docker_client = SimpleNamespace(api=api)
+    with pytest.raises(RuntimeError, match="unavailable over TLS"):
+        client._gateway_exec_with_stdin(SimpleNamespace(id="gateway"), ["reader"], b"secret", 2)
+
+
+def test_expired_create_never_starts_exec():
+    def create(*_args, **_kwargs):
+        time.sleep(0.03)
+        return {"Id": "exec-1"}
+
+    api = SimpleNamespace(exec_create=create)
+    client = ReconDockerSandboxClient.__new__(ReconDockerSandboxClient)
+    client.docker_client = SimpleNamespace(api=api)
+    with pytest.raises(TimeoutError):
+        client._gateway_exec_with_stdin(SimpleNamespace(id="gateway"), ["reader"], b"secret", 0.01)

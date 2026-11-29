@@ -408,22 +408,31 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     ) -> tuple[int, tuple[bytes, bytes]]:
         """Send stdin over Docker's exec socket and keep its output streams separate."""
         api = self.docker_client.api
-        exec_id = api.exec_create(gateway.id, command, stdin=True, stdout=True, stderr=True)["Id"]
-        connection = api.exec_start(exec_id, socket=True)
-        sock = getattr(connection, "_sock", connection)
+        # TLS sockets cannot half-close stdin without discarding their TLS state.
+        if getattr(api, "base_url", "").startswith("https://"):
+            raise RuntimeError("Docker gateway stdin is unavailable over TLS")
         deadline = None if timeout is None else time.monotonic() + timeout
 
-        def remaining() -> None:
-            if deadline is not None:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError("Docker gateway exec timed out")
-                sock.settimeout(left)
+        def remaining() -> float | None:
+            if deadline is None:
+                return None
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("Docker gateway exec timed out")
+            return left
+
+        exec_id = api.exec_create(gateway.id, command, stdin=True, stdout=True, stderr=True)["Id"]
+        remaining()
+        connection = api.exec_start(exec_id, socket=True)
+        sock = getattr(connection, "_sock", connection)
+
+        def set_timeout() -> None:
+            sock.settimeout(remaining())
 
         def read_exact(size: int, *, allow_eof: bool = False) -> bytes:
             result = bytearray()
             while len(result) < size:
-                remaining()
+                set_timeout()
                 data = sock.recv(size - len(result))
                 if not data:
                     if allow_eof and not result:
@@ -433,7 +442,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             return bytes(result)
 
         try:
-            remaining()
+            set_timeout()
             sock.sendall(payload)
             sock.shutdown(socket.SHUT_WR)
             outputs = {1: bytearray(), 2: bytearray()}
