@@ -103,6 +103,32 @@ async def test_protected_state_refuses_plaintext_and_wrong_key(tmp_path):
         assert conn.execute("SELECT count(*) FROM agent_messages").fetchone()[0] == 1
 
 
+async def test_interrupted_first_initialization_can_retry(tmp_path, monkeypatch):
+    db = tmp_path / "agents.db"
+    key = Sealer()
+    link = os.link
+
+    def interrupted(source, _destination):
+        with sqlite3.connect(source) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert conn.execute("SELECT version FROM sealed_state").fetchone() == (1,)
+        raise OSError("interrupted before publication")
+
+    with protect_state(tmp_path, key, run_id="run-1"):
+        monkeypatch.setattr(os, "link", interrupted)
+        with pytest.raises(OSError, match="interrupted"):
+            open_agent_session("root", db)
+        assert not db.exists()
+        monkeypatch.setattr(os, "link", link)
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private canary"}])
+        session.close()
+        resumed = open_agent_session("root", db)
+        assert (await resumed.get_items())[0]["content"] == "private canary"
+        resumed.close()
+    assert b"private canary" not in db.read_bytes()
+
+
 async def test_session_ciphertext_cannot_be_moved_to_another_row(tmp_path):
     db = tmp_path / "agents.db"
     with protect_state(tmp_path, Sealer(), run_id="run-1"):
