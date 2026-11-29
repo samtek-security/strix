@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -759,6 +760,40 @@ def test_archives_in_globally_ignored_directory_are_counted_within_cap(
     capped = source_upload.select_source(source)
     assert capped.excluded["git_ignored_truncated"] == 1
     assert capped.excluded_total <= 3  # two ignored entries plus the hidden .gitignore
+
+
+def test_ignored_parent_audit_stays_inside_selected_source(tmp_path: Path) -> None:
+    ignored = tmp_path / "ignored"
+    selected = ignored / "selected"
+    selected.mkdir(parents=True)
+    (selected / "inside.zip").write_bytes(b"archive")
+    (ignored / "outside.zip").write_bytes(b"archive")
+
+    counts, truncated = source_upload._tally_ignored(io.BytesIO(b"ignored/\0"), tmp_path, selected)
+
+    assert not truncated
+    assert counts["nested_archive"] == 1
+    assert counts["git_ignored"] == 1
+
+
+def test_ignored_directory_walk_budget_does_not_hide_later_git_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignored = tmp_path / "ignored"
+    ignored.mkdir()
+    for index in range(12):
+        (ignored / f"file{index}.txt").write_text("ordinary", encoding="utf-8")
+    (tmp_path / "later.zip").write_bytes(b"archive")
+    monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 3)
+    monkeypatch.setattr(source_upload, "_RAW_RECORD_FACTOR", 1)
+
+    counts, truncated = source_upload._tally_ignored(
+        io.BytesIO(b"ignored/\0later.zip\0"), tmp_path, tmp_path
+    )
+
+    assert truncated
+    assert counts["git_ignored"] == 1
+    assert counts["nested_archive"] == 1
 
 
 def test_ignored_directory_counts_once_and_classifier_exclusions_are_not_double_counted(

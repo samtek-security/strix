@@ -413,7 +413,7 @@ def _count_git_ignored(git: str, git_root: Path, source: Path, excluded: Counter
     assert process.stdout is not None
     truncated = False
     try:
-        counts, truncated = _tally_ignored(process.stdout, git_root)
+        counts, truncated = _tally_ignored(process.stdout, git_root, source)
         if truncated:
             process.terminate()
         if process.wait() != 0 and not truncated:
@@ -478,10 +478,32 @@ def _count_ignored_directory(path: Path, counts: Counter[str], raw: int) -> tupl
     return raw, False
 
 
-def _tally_ignored(stream: IO[bytes], git_root: Path) -> tuple[Counter[str], bool]:
-    """Count ignored entries and archives, stopping at the existing bounds."""
+def _record_ignored_path(
+    record: bytes, git_root: Path, source: Path, counts: Counter[str], directories: list[Path]
+) -> None:
+    relative = _git_relative_path(record, Path())
+    if relative is None:
+        return
+    path = git_root / relative
+    if record.endswith(b"/"):
+        if source.is_relative_to(path):
+            path = source
+        elif not path.is_relative_to(source):
+            return
+        counts["git_ignored"] += 1
+        directories.append(path)
+    elif path.is_relative_to(source):
+        if _ignored_is_archive(path):
+            counts["nested_archive"] += 1
+        else:
+            counts["git_ignored"] += 1
+
+
+def _tally_ignored(stream: IO[bytes], git_root: Path, source: Path) -> tuple[Counter[str], bool]:
+    """Count Git records before spending the separate archive traversal budget."""
     buffer = b""
     counts: Counter[str] = Counter()
+    directories: list[Path] = []
     raw = 0
     ignored_dir = b"\0"
     while chunk := stream.read(64 * 1024):
@@ -496,22 +518,16 @@ def _tally_ignored(stream: IO[bytes], git_root: Path) -> tuple[Counter[str], boo
                 continue
             if sum(counts.values()) >= MAX_GIT_IGNORED_COUNT:
                 return counts, True
-            relative = _git_relative_path(record, Path())
-            if relative is None:
-                continue
-            path = git_root / relative
             if record.endswith(b"/"):
                 ignored_dir = record
-                counts["git_ignored"] += 1
-                raw, truncated = _count_ignored_directory(path, counts, raw)
-                if truncated:
-                    return counts, True
-            elif _ignored_is_archive(path):
-                counts["nested_archive"] += 1
-            else:
-                counts["git_ignored"] += 1
+            _record_ignored_path(record, git_root, source, counts, directories)
     if buffer:
         raise http.CloudError("Git returned a malformed ignored-file listing.")
+    raw = 0
+    for directory in directories:
+        raw, truncated = _count_ignored_directory(directory, counts, raw)
+        if truncated:
+            return counts, True
     return counts, False
 
 
