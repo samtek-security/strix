@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES_PER_AGENT = 5
 MAX_RETRIES_PER_RUN = 20
 
+STALLED = "model stream stalled after partial output"
+
 _LOW_EFFORTS = frozenset({"none", "minimal", "low"})
 _LIMIT_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 
@@ -47,28 +49,37 @@ class TurnFailedError(AgentsException):
 
 
 class RetryLedger:
-    """Changed retries spent, per agent, across one run."""
+    """Changed retries spent and partial stalls, per agent, across one run."""
 
     def __init__(self) -> None:
         self._used: dict[str, int] = {}
         # Retries a limit stopped before they were sent. Plain data, so a snapshot keeps them.
         self.held: dict[str, dict[str, Any]] = {}
-
-    def has_room(self, agent_id: str) -> bool:
-        used = self._used.get(agent_id, 0)
-        return used < MAX_RETRIES_PER_AGENT and sum(self._used.values()) < MAX_RETRIES_PER_RUN
+        self.stalls: dict[str, int] = {}
 
     def take(self, agent_id: str) -> bool:
-        if not self.has_room(agent_id):
+        used = self._used.get(agent_id, 0)
+        if used >= MAX_RETRIES_PER_AGENT or sum(self._used.values()) >= MAX_RETRIES_PER_RUN:
             return False
-        self._used[agent_id] = self._used.get(agent_id, 0) + 1
+        self._used[agent_id] = used + 1
         return True
 
     def counts(self) -> dict[str, int]:
         return dict(self._used)
 
-    def restore(self, counts: Mapping[str, Any], held: Mapping[str, Any] | None = None) -> None:
+    def stalled(self, agent_id: str, why: str) -> TurnFailedError:
+        """Count a half-delivered turn that stalled, and name its failure."""
+        self.stalls[agent_id] = self.stalls.get(agent_id, 0) + 1
+        return TurnFailedError(f"{STALLED}; {why}")
+
+    def restore(
+        self,
+        counts: Mapping[str, Any],
+        held: Mapping[str, Any] | None = None,
+        stalls: Mapping[str, Any] | None = None,
+    ) -> None:
         self._used = {str(k): v for k, v in counts.items() if isinstance(v, int)}
+        self.stalls = {str(k): v for k, v in (stalls or {}).items() if isinstance(v, int)}
         self.held = {str(k): dict(v) for k, v in (held or {}).items() if isinstance(v, dict)}
 
 
@@ -232,12 +243,6 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     ``attempt(settings, allow_long_silence=...)`` streams one request.
     """
     held = scope.ledger.held.pop(scope.agent_id, None)
-    exhausted = False
-    if held is not None and held.get("stalled"):
-        # The loop's resend of a half-delivered turn, held by a limit until now.
-        if not scope.ledger.take(scope.agent_id):
-            raise TurnFailedError(f"{held['why']}; not retried, retry limit reached")
-        held = None
     if held is not None:
         # The turn comes back after a pause: the original request is not sent again.
         why, was_empty = held["why"], held["max_tokens"] is not None
@@ -250,7 +255,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
         _finish.set(reasons)
         empty: ResponseCompletedEvent | ResponseIncompleteEvent | None = None
         delivered = False
-        stalled: Exception | None = None
+        stalled = False
         try:
             async for event in attempt(settings):
                 if _empty_at_limit(event, reasons):
@@ -263,11 +268,9 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
                 raise
             why = f"model_timeout: {exc}"
             if delivered:
-                changed = None
-                if scope.ledger.has_room(scope.agent_id):
-                    stalled = exc
-                else:
-                    exhausted = True
+                # A second reply cannot be mixed into this one, and the same request is
+                # not sent again. The agent layer decides on a changed one.
+                stalled = True
             else:
                 changed = _lower_effort(settings, takes_effort=takes_effort)
         else:
@@ -286,31 +289,23 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
                 lowered = _lower_effort(settings, takes_effort=takes_effort) or settings
                 changed = replace(lowered, max_tokens=2 * limit)
 
-        if stalled is not None:
-            # Left to the agent loop, which starts the turn over cleanly. It is
-            # checked and counted here, outside the handler, like any other resend.
-            try:
-                scope.before_resend()
-            except Exception:
-                scope.ledger.held[scope.agent_id] = {"why": why, "stalled": True}
-                raise
-            scope.ledger.take(scope.agent_id)
-            raise stalled
+        if stalled:
+            # Raised outside the handler, so no retry policy finds the timeout behind it.
+            raise scope.ledger.stalled(scope.agent_id, why)
 
         was_empty = empty is not None
 
-    if changed is None and not exhausted:
+    if changed is None:
         raise TurnFailedError(f"{why}; not retried, nothing left to change")
-    if changed is not None:
-        try:
-            scope.before_resend()
-        except Exception:
-            scope.ledger.held[scope.agent_id] = {
-                "why": why,
-                "max_tokens": changed.max_tokens if was_empty else None,
-            }
-            raise
-    if changed is None or not scope.ledger.take(scope.agent_id):
+    try:
+        scope.before_resend()
+    except Exception:
+        scope.ledger.held[scope.agent_id] = {
+            "why": why,
+            "max_tokens": changed.max_tokens if was_empty else None,
+        }
+        raise
+    if not scope.ledger.take(scope.agent_id):
         raise TurnFailedError(f"{why}; not retried, retry limit reached")
     change = "low reasoning effort"
     if was_empty:
@@ -320,6 +315,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     reasons = []
     _finish.set(reasons)
     failed: str | None = None
+    delivered = stalled = False
     try:
         # A larger limit means longer before a buffering endpoint says anything.
         async for event in attempt(changed, allow_long_silence=was_empty):
@@ -327,11 +323,15 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
                 _count_discarded(scope, event.response)
                 failed = "was empty too"
             else:
+                delivered = delivered or _delivers_output(event)
                 yield event
     except Exception as exc:
         if scope.passthrough(exc):
             raise
         failed = f"failed: {exc}"
+        stalled = delivered and _is_timeout(exc)
+    if stalled:
+        raise scope.ledger.stalled(scope.agent_id, f"{why}; one retry with {change} {failed}")
     if failed:
         # Raised outside the handler: a retry policy that finds the timeout behind
         # this error would send the original request again.

@@ -365,86 +365,36 @@ async def test_every_paid_reply_reaches_the_usage_ledger(
 
 
 @pytest.mark.asyncio
-async def test_a_stall_after_output_is_not_retried_inside_the_turn(
-    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("model", ["gw-model", "litellm/openai/gw-model"])
+async def test_a_stall_after_output_is_sent_once_and_fails_by_name(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str
 ) -> None:
-    # Mixing a second reply into a half-delivered one would corrupt the turn, so
-    # the loop replays it as before, within the same bound.
     monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
     monkeypatch.setattr(loader, "_cached", None)
-    monkeypatch.setattr(turn_retry, "MAX_RETRIES_PER_AGENT", 2)
     stub.script = ["half"]
-    coordinator = AgentCoordinator()
-
-    await _run(stub, coordinator)
-
-    assert len(stub.bodies) == 3
-    assert all("reasoning_effort" not in body for body in stub.bodies)
-    assert "retry limit reached" in coordinator.errors["root"]
-
-
-@pytest.mark.asyncio
-async def test_a_stall_after_output_is_not_resent_past_the_budget(
-    stub: _Stub, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
-    monkeypatch.setattr(loader, "_cached", None)
-    ledger = _Spend()
-    ledger.cost = 1.0
-    monkeypatch.setattr(hooks, "get_global_report_state", lambda: ledger)
-    stub.script = ["half"]
-    coordinator = AgentCoordinator()
-    guard = hooks.ReportUsageHooks(model="gw-model", max_budget_usd=1.0)
-
-    exc = await _run(stub, coordinator, hooks=guard)
-
-    assert isinstance(exc, hooks.BudgetExceededError)
-    assert len(stub.bodies) == 1
-    assert coordinator.turn_retries.counts() == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("restarted", [False, True])
-async def test_a_stalled_turn_held_by_a_pause_is_counted_when_it_goes_out(
-    stub: _Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restarted: bool
-) -> None:
-    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
-    monkeypatch.setattr(loader, "_cached", None)
-    ledger = _Spend()
-    monkeypatch.setattr(hooks, "get_global_report_state", lambda: ledger)
-    stub.script = ["half", "tool"]
     coordinator = AgentCoordinator()
     coordinator.set_snapshot_path(tmp_path / "agents.json")
 
-    class _SpentMidTurn(hooks.ReportUsageHooks):
-        def check_limits_before_resend(self, context: dict[str, Any]) -> None:
-            ledger.cost = 1.0
-            super().check_limits_before_resend(context)
+    exc = await _run(stub, coordinator, model=model)
 
-    guard = _SpentMidTurn(model="gw-model", max_budget_usd=1.0, budget_policy="pause")
-    await _run(stub, coordinator, hooks=guard)
+    assert isinstance(exc, turn_retry.TurnFailedError)
     assert len(stub.bodies) == 1
+    assert coordinator.statuses["root"] == "failed"
+    assert turn_retry.STALLED in coordinator.errors["root"]
+    assert coordinator.turn_retries.stalls == {"root": 1}
     assert coordinator.turn_retries.counts() == {}
-
-    guard.set_max_budget_usd(100.0)
-    if restarted:
-        snapshot = json.loads((tmp_path / "agents.json").read_text())
-        coordinator = AgentCoordinator()
-        await coordinator.restore(snapshot)
-    await _run(stub, coordinator, hooks=guard)
-
-    assert len(stub.bodies) > 1
-    assert coordinator.turn_retries.counts() == {"root": 1}
+    restored = AgentCoordinator()
+    await restored.restore(json.loads((tmp_path / "agents.json").read_text()))
+    assert restored.turn_retries.stalls == {"root": 1}
 
 
 @pytest.mark.asyncio
-async def test_a_wrapped_stream_timeout_counts_against_the_bound(
+async def test_a_wrapped_stream_timeout_after_output_is_a_stall(
     stub: _Stub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # LiteLLM reports a request timeout that ends a stream as a 503 around it.
     monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "0")
     monkeypatch.setattr(loader, "_cached", None)
-    monkeypatch.setattr(turn_retry, "MAX_RETRIES_PER_AGENT", 2)
     stub.script = ["half"]
     coordinator = AgentCoordinator()
 
@@ -455,9 +405,25 @@ async def test_a_wrapped_stream_timeout_counts_against_the_bound(
         settings=ModelSettings(extra_args={"timeout": 1}),
     )
 
-    assert len(stub.bodies) == 3
-    assert coordinator.turn_retries.counts() == {"root": 2}
-    assert "retry limit reached" in coordinator.errors["root"]
+    assert len(stub.bodies) == 1
+    assert turn_retry.STALLED in coordinator.errors["root"]
+    assert coordinator.turn_retries.stalls == {"root": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_changed_retry_that_stalls_after_output_fails_by_name(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
+    monkeypatch.setattr(loader, "_cached", None)
+    stub.script = ["silent", "half"]
+    coordinator = AgentCoordinator()
+
+    await _run(stub, coordinator)
+
+    assert len(stub.bodies) == 2
+    assert turn_retry.STALLED in coordinator.errors["root"]
+    assert coordinator.turn_retries.stalls == {"root": 1}
 
 
 def _response(*, status: str, output_tokens: int, cached: int) -> Response:
