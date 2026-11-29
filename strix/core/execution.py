@@ -1592,8 +1592,12 @@ async def _start_child_runner(
         unsettled=not (start_parked and interactive),
     )
     if resume_instruction:
-        async with session_write_lock(session):
-            await session.add_items([{"role": "user", "content": resume_instruction}])
+        try:
+            async with session_write_lock(session):
+                await session.add_items([{"role": "user", "content": resume_instruction}])
+        except BaseException:
+            await coordinator.mark_turn_settled(child_id)
+            raise
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
     child_ctx["agent_id"] = child_id
