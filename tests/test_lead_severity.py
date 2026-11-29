@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pypdf import PdfReader
 
-from strix.interface.utils import build_final_stats_text, build_live_stats_text
+from strix.interface.utils import (
+    build_final_stats_text,
+    build_live_stats_text,
+    format_vulnerability_report,
+)
 from strix.interface.viewer.report_pdf import generate_report_pdf
 from strix.interface.viewer.server import run_list_entry
 from strix.interface.viewer.transcript import lead_count_of, severity_counts
@@ -20,6 +24,7 @@ from strix.report.proof import is_validated, lead_count, proof_label
 from strix.report.runs import _title
 from strix.report.sarif import write_sarif
 from strix.report.state import ReportState, set_global_report_state
+from strix.report.writer import render_vulnerability_md
 from strix.tools.exploitation import tool as ex
 from strix.tools.reporting.tool import _severity_counts, _to_report_summary_entry
 
@@ -224,3 +229,12 @@ def test_cli_summaries_count_leads_apart(build: Any) -> None:
     text = build(state).plain
     assert "CRITICAL: 1" in text
     assert "NOT VALIDATED: 1" in text
+
+
+def test_text_and_file_outputs_mark_an_unverified_severity_as_claimed() -> None:
+    report = _report("critical")
+    assert "CLAIMED CRITICAL (unverified)" in format_vulnerability_report(report).plain
+    assert "**Severity:** CLAIMED CRITICAL (unverified)" in render_vulnerability_md(report)
+    proven = _report("critical", "exploited")
+    assert "**Severity:** CRITICAL\n" in render_vulnerability_md(proven)
+    assert "CLAIMED" not in format_vulnerability_report(proven).plain

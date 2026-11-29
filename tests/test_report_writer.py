@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Tests for strix.report.writer artifact helpers."""
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ def _sample_report(**overrides: Any) -> dict[str, Any]:
         "id": "vuln-0001",
         "title": "SQL Injection",
         "severity": "high",
+        "proof_status": "exploited",
         "timestamp": "2026-07-02 10:00:00 UTC",
         "description": "User input reaches SQL query unsanitized.",
         "impact": "Database read access.",

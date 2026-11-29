@@ -1243,6 +1243,7 @@ func TestVulnerabilityMarkdownReport(t *testing.T) {
 	report := vulnerabilityMarkdownReport(map[string]any{
 		"title":             "SQLi in login",
 		"severity":          "high",
+		"proof_status":      "exploited",
 		"cvss":              8.1,
 		"description":       "Injectable parameter.",
 		"poc_script_code":   "```python\nprint('x')\n```",

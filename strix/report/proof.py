@@ -40,6 +40,12 @@ def proof_label(report: Any) -> str | None:
     return "lead, not validated" if is_lead(report) else "unverified"
 
 
+def severity_label(report: Any, severity: str) -> str:
+    """``severity`` as text, marked as claimed when the report is not validated."""
+    label = proof_label(report)
+    return f"CLAIMED {severity.upper()} ({label})" if label else severity.upper()
+
+
 def lead_count(reports: list[Any]) -> int:
     """How many reports are not validated and so are counted apart from the severity buckets."""
     return sum(1 for r in reports if not is_validated(r))

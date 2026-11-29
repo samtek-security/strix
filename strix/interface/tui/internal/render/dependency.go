@@ -27,7 +27,7 @@ func renderDependencyReport(args map[string]any, result any) string {
 	field("Title", title)
 	if sev := StringValue(resultMap["severity"]); sev != "" {
 		b.WriteString("\n\n" + Bold(Field).Render("Severity: ") +
-			lipgloss.NewStyle().Bold(true).Foreground(SeverityColor(sev)).Render(strings.ToUpper(sev)))
+			SeverityText(sev, resultMap["proof_status"], SeverityColor(sev)))
 	}
 	if score, ok := NumericValue(args["advisory_cvss"]); ok {
 		b.WriteString("\n\n" + Bold(Field).Render("Advisory CVSS: ") +

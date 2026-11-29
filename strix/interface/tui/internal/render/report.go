@@ -37,7 +37,7 @@ func renderVulnerabilityReportDelete(args map[string]any, result any) string {
 	}
 	if sev := StringValue(resultMap["severity"]); sev != "" {
 		b.WriteString("\n\n" + Bold(Field).Render("Severity: ") +
-			lipgloss.NewStyle().Bold(true).Foreground(SeverityColor(sev)).Render(strings.ToUpper(sev)))
+			SeverityText(sev, resultMap["proof_status"], SeverityColor(sev)))
 	}
 	if reason := StringValue(args["delete_reason"]); reason != "" {
 		b.WriteString("\n\n" + Bold(Field).Render("Reason") + "\n" + reason)
@@ -68,7 +68,7 @@ func renderReport(args map[string]any, result any, heading, pending string) stri
 
 	if sev := StringValue(resultMap["severity"]); sev != "" {
 		b.WriteString("\n\n" + Bold(Field).Render("Severity: ") +
-			lipgloss.NewStyle().Bold(true).Foreground(SeverityColor(sev)).Render(strings.ToUpper(sev)))
+			SeverityText(sev, resultMap["proof_status"], SeverityColor(sev)))
 	}
 	if score, ok := NumericValue(resultMap["cvss_score"]); ok {
 		b.WriteString("\n\n" + Bold(Field).Render("CVSS Score: ") +

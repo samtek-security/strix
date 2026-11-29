@@ -65,7 +65,11 @@ func vulnerabilityMarkdownReport(v map[string]any) string {
 		}
 	}
 	field("ID", render.StringValue(v["id"]))
-	field("Severity", strings.ToUpper(render.StringValue(v["severity"])))
+	severity := strings.ToUpper(render.StringValue(v["severity"]))
+	if label := render.ProofLabel(v["proof_status"]); label != "" && severity != "" {
+		severity = "CLAIMED " + severity + " (" + label + ")"
+	}
+	field("Severity", severity)
 	field("Found", render.StringValue(v["timestamp"]))
 	field("Agent", render.StringValue(v["agent_name"]))
 	field("Target", render.StringValue(v["target"]))

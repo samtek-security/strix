@@ -48,7 +48,7 @@ func reportSummaryLine(b *strings.Builder, report map[string]any, prefix string)
 	severity := strings.TrimSpace(StringValue(report["severity"]))
 	b.WriteString(prefix)
 	if severity != "" {
-		b.WriteString(Bold(listSeverityColor(severity)).Render(strings.ToUpper(severity)) + " ")
+		b.WriteString(SeverityText(severity, report["proof_status"], listSeverityColor(severity)) + " ")
 	}
 	if id != "" {
 		b.WriteString(Dim().Render(id + " "))
@@ -85,6 +85,10 @@ func renderListReports(result any) string {
 			b.WriteString("  " + Col(listSeverityColor(severity)).Render(
 				severity+" "+StringValue(counts[severity])))
 		}
+	}
+
+	if leads, ok := NumericValue(resultMap["lead_count"]); ok && leads > 0 {
+		b.WriteString("  " + Dim().Render(fmt.Sprintf("not validated %d", int(leads))))
 	}
 
 	reports, _ := resultMap["reports"].([]any)

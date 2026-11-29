@@ -20,7 +20,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from strix.config import load_settings
-from strix.report.proof import is_validated, lead_count
+from strix.report.proof import is_validated, lead_count, proof_label, severity_label
 from strix.telemetry import report_error
 from strix.utils.api_spec import detect_spec_format
 
@@ -76,8 +76,9 @@ def format_vulnerability_report(report: dict[str, Any]) -> Text:  # noqa: PLR091
     if severity:
         text.append("\n\n")
         text.append("Severity: ", style=field_style)
-        severity_color = get_severity_color(severity.lower())
-        text.append(severity.upper(), style=f"bold {severity_color}")
+        # A claimed severity never takes the colour of a validated one.
+        severity_color = "#9ca3af" if proof_label(report) else get_severity_color(severity.lower())
+        text.append(severity_label(report, severity), style=f"bold {severity_color}")
 
     cvss = report.get("cvss")
     if cvss is not None:

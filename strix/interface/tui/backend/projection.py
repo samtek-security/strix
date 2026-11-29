@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Wire-safe projections of runtime state for the TUI backend."""
 
 from __future__ import annotations
@@ -115,6 +116,7 @@ def collection_item_projection(item: dict[str, Any]) -> dict[str, Any]:
             "timestamp",
             "title",
             "severity",
+            "proof_status",
             "description",
         )
         if key in item
