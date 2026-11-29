@@ -916,6 +916,7 @@ async def _run_scan(
                 interactive=interactive,
                 parent_ctx=context,
                 root_id=root_id,
+                resume_instruction=str(scan_config.get("resume_child_instruction") or "").strip(),
                 event_sink=event_sink,
                 hooks=hooks,
             )
