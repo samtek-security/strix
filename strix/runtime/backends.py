@@ -404,16 +404,19 @@ def _reap_orphaned_boundary(
 
 
 def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
-    with open(spec_path, encoding="utf-8") as spec_file:
+    with Path(spec_path).open(encoding="utf-8") as spec_file:
         spec = json.load(spec_file)
-    scope = spec.get("scope") or {}
-    hosts = scope.get("allow_hosts") or []
-    benchmark_hosts = [h for h in hosts if isinstance(h, str) and h.lower().endswith(".xbow.test")]
-    if not benchmark_hosts:
+    target = spec.get("benchmark_target_host")
+    if target is None:
         return ""
-    if (len(benchmark_hosts) != 1 or not engagement_id
-            or spec.get("engagement_id") != engagement_id
-            or not re.fullmatch(r"xben-[0-9]{3}-24-[a-z0-9]{8,32}\.xbow\.test", benchmark_hosts[0])):
+    scope = spec.get("scope") or {}
+    if (
+        not isinstance(target, str)
+        or not engagement_id
+        or spec.get("engagement_id") != engagement_id
+        or target not in (scope.get("allow_hosts") or [])
+        or not re.fullmatch(r"xben-[0-9]{3}-24-[a-z0-9]{8,32}\.xbow\.test", target)
+    ):
         raise ValueError("invalid benchmark target or engagement identity")
     return "recon-bench-" + hashlib.sha256(engagement_id.encode()).hexdigest()[:32]
 
@@ -461,6 +464,11 @@ async def _contained_docker_backend(
         raise ValueError(f"gateway_spec_path {_gsp!r} is not owned by the worker user")
     if _stat.S_IMODE(_stat_result.st_mode) & 0o077:
         raise ValueError(f"gateway_spec_path {_gsp!r} must not be accessible by group or other")
+
+    # Select before allocating resources so an invalid spec leaves nothing to reclaim.
+    targets_net_name = _benchmark_targets_network(_gsp, engagement_id)
+    if not targets_net_name:
+        targets_net_name = os.environ.get("RECON_TARGETS_NETWORK", "").strip()
 
     # Checked before any Docker resource exists (fail-closed).
     reporter_url, reporter_token_host = _reporter_settings()
@@ -697,9 +705,6 @@ async def _contained_docker_backend(
 
     # Practice targets live on their own isolated network that only the gateway joins. Verify it
     # and probe the host from it before the gateway reaches the targets.
-    targets_net_name = _benchmark_targets_network(_gsp, engagement_id)
-    if not targets_net_name:
-        targets_net_name = os.environ.get("RECON_TARGETS_NETWORK", "").strip()
     if targets_net_name:
         try:
             targets_net = dc.networks.get(targets_net_name)
