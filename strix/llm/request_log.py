@@ -44,7 +44,7 @@ from agents.models.interface import Model
 from agents.tool import FunctionTool
 from agents.usage import Usage
 from openai import APIError, APIStatusError
-from openai.types.responses import ResponseCompletedEvent
+from openai.types.responses import ResponseCompletedEvent, ResponseIncompleteEvent
 from pydantic import BaseModel
 
 from strix.llm import redaction
@@ -1318,7 +1318,7 @@ class RequestLoggingModel(Model):
             ):
                 if first_event_mono is None:
                     first_event_mono = time.monotonic()
-                if isinstance(event, ResponseCompletedEvent):
+                if isinstance(event, ResponseCompletedEvent | ResponseIncompleteEvent):
                     finish_reason = _openai_finish_reason(event)
                     raw_usage = event.response.usage
                     usage = Usage()
@@ -1335,17 +1335,21 @@ class RequestLoggingModel(Model):
                     raw_response = event.response
                 yield event
         except BaseException as exc:
-            if self._should_emit(exc):
+            # Giving up on a stream left open after its terminal event does not fail the request.
+            failure = None if completed is not None and _is_abandonment(exc) else exc
+            if self._should_emit(failure):
                 emit(
                     self._event(
                         started=started,
                         started_mono=started_mono,
                         streaming=True,
-                        response=None,
-                        exc=exc,
+                        response=completed,
+                        exc=failure,
                         request=eager or request(),
                         reply=reply,
                         first_event_mono=first_event_mono,
+                        finish_reason=finish_reason,
+                        raw_response=raw_response,
                     )
                 )
             raise
@@ -1434,7 +1438,7 @@ def _openai_response_details(
     return {"usage": response.usage, "output_items": len(response.output)}
 
 
-def _openai_finish_reason(event: ResponseCompletedEvent) -> str | None:
+def _openai_finish_reason(event: ResponseCompletedEvent | ResponseIncompleteEvent) -> str | None:
     """``completed`` / ``incomplete:<reason>`` from a Responses API terminal event."""
     status = _str_or_none(event.response.status)
     details = event.response.incomplete_details

@@ -9,6 +9,7 @@ retried instead of parking the agent forever.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -19,12 +20,13 @@ import pytest
 from agents.model_settings import ModelSettings
 from agents.models.interface import Model, ModelTracing
 from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
+from agents.models.openai_responses import OpenAIResponsesModel
 from openai import AsyncOpenAI
 
 from strix.config import loader
 from strix.config.loader import load_settings
 from strix.config.models import StrixProvider, _TurnGuardModel, _with_timeouts
-from strix.llm import request_log
+from strix.llm import request_log, turn_retry
 
 
 if TYPE_CHECKING:
@@ -65,18 +67,24 @@ class _StallingHandler(BaseHTTPRequestHandler):
         self.stop.wait(_STALL_SECONDS)
 
 
-@pytest.fixture
-def stalling_gateway() -> Iterator[str]:
-    _StallingHandler.stop.clear()
-    server = HTTPServer(("127.0.0.1", 0), _StallingHandler)
+@contextlib.contextmanager
+def _serve(handler: type[_StallingHandler]) -> Iterator[str]:
+    handler.stop.clear()
+    server = HTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}/v1"
     finally:
-        _StallingHandler.stop.set()
+        handler.stop.set()
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def stalling_gateway() -> Iterator[str]:
+    with _serve(_StallingHandler) as base_url:
+        yield base_url
 
 
 class _ServedByRelace(OpenAIChatCompletionsModel):
@@ -94,8 +102,11 @@ def _stream(base_url: str, *, idle_timeout: float | None) -> AsyncIterator[Any]:
         provider="openai",
         base_url=base_url,
     )
-    guarded = _TurnGuardModel(inner, stream_idle_timeout=idle_timeout)
-    return guarded.stream_response(
+    return _turn(_TurnGuardModel(inner, stream_idle_timeout=idle_timeout))
+
+
+def _turn(model: Model) -> AsyncIterator[Any]:
+    return model.stream_response(
         None,
         "go",
         ModelSettings(),
@@ -143,6 +154,87 @@ async def test_stalled_stream_is_abandoned_by_the_watchdog(stalling_gateway: str
             "attempt cancelled before the reply was consumed: strix:stream_idle_timeout",
         )
     ]
+
+
+class _OpenAfterReplyHandler(_StallingHandler):
+    """Sends a whole Responses API reply, then never ends the stream."""
+
+    status = "completed"
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", 0))
+        self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        kind = f"response.{self.status}"
+        response = {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "model": "gw-model",
+            "status": self.status,
+            "output": [
+                {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": self.status,
+                    "content": [{"type": "output_text", "text": "done", "annotations": []}],
+                }
+            ],
+            "tool_choice": "auto",
+            "tools": [],
+            "parallel_tool_calls": False,
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 7,
+                "total_tokens": 107,
+                "input_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0},
+            },
+        }
+        if self.status == "incomplete":
+            response["incomplete_details"] = {"reason": "max_output_tokens"}
+        event = {"type": kind, "sequence_number": 0, "response": response}
+        self.wfile.write(f"event: {kind}\ndata: {json.dumps(event)}\n\n".encode())
+        self.wfile.flush()
+        self.stop.wait(_STALL_SECONDS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "finish_reason"),
+    [("completed", "completed"), ("incomplete", "incomplete:max_output_tokens")],
+)
+async def test_a_reply_on_a_stream_left_open_is_logged_as_the_reply(
+    monkeypatch: pytest.MonkeyPatch, status: str, finish_reason: str
+) -> None:
+    monkeypatch.setattr(_OpenAfterReplyHandler, "status", status)
+    logged: list[request_log.LlmRequestEvent] = []
+    request_log.register_sink(logged.append)
+    token = turn_retry.bind(turn_retry.Scope(turn_retry.RetryLedger(), "root", lambda _: False))
+    try:
+        with _serve(_OpenAfterReplyHandler) as base_url:
+            client = AsyncOpenAI(api_key="tok", base_url=base_url, max_retries=0)
+            inner = request_log.RequestLoggingModel(
+                OpenAIResponsesModel(model="gw-model", openai_client=client),
+                model_name="gw-model",
+                provider="openai",
+                base_url=base_url,
+            )
+            guarded = _TurnGuardModel(inner, stream_idle_timeout=0.5)
+            events = [event async for event in _turn(guarded)]
+    finally:
+        turn_retry.reset(token)
+        request_log.unregister_sink(logged.append)
+
+    assert [event.type for event in events] == [f"response.{status}"]
+    [entry] = logged
+    assert (entry.outcome, entry.error_type, entry.error_message) == ("success", None, None)
+    assert (entry.status_code, entry.response_id) == (200, "resp_1")
+    assert (entry.input_tokens, entry.output_tokens, entry.cached_input_tokens) == (100, 7, 40)
+    assert entry.finish_reason == finish_reason
 
 
 @pytest.mark.asyncio
