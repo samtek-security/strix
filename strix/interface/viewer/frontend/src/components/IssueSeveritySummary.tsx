@@ -8,6 +8,7 @@ export interface IssueSeveritySummaryFindings {
   high: number;
   medium: number;
   low: number;
+  info: number;
 }
 
 interface IssueSeveritySummaryProps {
@@ -26,6 +27,7 @@ const SEVERITIES = [
   { key: "high", label: "high", dotClass: "bg-orange-500", textClass: "text-orange-500" },
   { key: "medium", label: "medium", dotClass: "bg-yellow-500", textClass: "text-yellow-500" },
   { key: "low", label: "low", dotClass: "bg-blue-500", textClass: "text-blue-500" },
+  { key: "info", label: "info", dotClass: "bg-cyan-500", textClass: "text-cyan-500" },
 ] as const;
 
 export function IssueSeveritySummary({

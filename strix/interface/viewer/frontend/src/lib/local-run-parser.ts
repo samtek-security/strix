@@ -3,6 +3,7 @@ import type {
   VulnerabilitySeverity,
   VulnerabilityStatus,
 } from "@/types/issues";
+import { coerceSeverity } from "./severity";
 
 /**
  * Pure, dependency-free parsers that turn a Strix CLI local run
@@ -33,16 +34,6 @@ export interface ParsedRunSummary {
   technicalAnalysis: string | null;
   methodology: string | null;
   recommendations: string | null;
-}
-
-const KNOWN_SEVERITIES: VulnerabilitySeverity[] = ["critical", "high", "medium", "low"];
-
-function coerceSeverity(raw: unknown): VulnerabilitySeverity {
-  const s = String(raw ?? "").toLowerCase().trim();
-  if ((KNOWN_SEVERITIES as string[]).includes(s)) return s as VulnerabilitySeverity;
-  // The app's severity type has no "info"/"informational" bucket; fold those
-  // (and anything unrecognized) into "low" so the shared UI renders cleanly.
-  return "low";
 }
 
 function toIsoTimestamp(raw: unknown): string {
@@ -204,7 +195,7 @@ function parseOneVulnerability(
     scan_id: runId,
     title: asStringOrNull(raw.title) ?? "Untitled finding",
     description: asStringOrNull(raw.description) ?? "",
-    severity: coerceSeverity(raw.severity),
+    severity: coerceSeverity(raw.severity, !isValidated({ proof_status: asStringOrNull(raw.proof_status) })),
     proof_status: asStringOrNull(raw.proof_status),
     status,
     created_at: toIsoTimestamp(raw.timestamp),
@@ -330,6 +321,7 @@ export function leadSeverityCounts(
     high: 0,
     medium: 0,
     low: 0,
+    info: 0,
   };
   for (const v of vulns) {
     if (!isValidated(v)) counts[v.severity] += 1;
@@ -345,6 +337,7 @@ export function severityCounts(
     high: 0,
     medium: 0,
     low: 0,
+    info: 0,
   };
   for (const v of vulns) {
     // A lead keeps the severity it claimed but is not counted in a severity bucket.

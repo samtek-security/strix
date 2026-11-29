@@ -56,7 +56,7 @@ export type View = "overview" | "issues" | "agents" | "history" | "email" | "fee
 const TRUST_BANNER =
   "Your findings stay on your machine. They're rendered here locally in your browser and never uploaded or stored by Strix.";
 
-const SEVERITY_ORDER: VulnerabilitySeverity[] = ["critical", "high", "medium", "low"];
+const SEVERITY_ORDER: VulnerabilitySeverity[] = ["critical", "high", "medium", "low", "info"];
 const POLL_MS = 500;
 
 export default function App() {
@@ -708,7 +708,7 @@ function OverviewTab({
   finished: boolean;
   onOpenEmail: () => void;
 }) {
-  const leadTotal = leads.critical + leads.high + leads.medium + leads.low;
+  const leadTotal = leads.critical + leads.high + leads.medium + leads.low + leads.info;
   const sections = (
     [
       ["Executive Summary", summary.executiveSummary],
