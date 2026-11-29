@@ -57,12 +57,15 @@ class FakeBrowser:
         if args[:2] == ("auth", "login"):
             self.url = self.after_login
         elif args[0] == "open":
-            self.url = self.redirects.get(args[1], args[1])
+            url = self.redirects.get(args[1], args[1])
             request = str(len(self.requests))
-            if self.url != args[1]:
+            if url != args[1]:
                 self.requests.append({"url": args[1], "requestId": request})
-            status = self.statuses.get(self.url, 200)
-            self.requests.append({"url": self.url, "requestId": request, "status": status})
+            status = self.statuses.get(url, 200)
+            self.requests.append({"url": url, "requestId": request, "status": status})
+            if status == 204:  # nothing to show: the navigation aborts where it was
+                return _Result(code=1)
+            self.url = url
         elif args[:2] == ("get", "url"):
             out = self.url
         elif args[:2] == ("get", "count"):
@@ -114,7 +117,53 @@ def test_api_ok_refuses_any_redirect_even_one_that_comes_back(
 ) -> None:
     log = json.dumps({"data": {"requests": documents}})
 
-    assert ap._answered_directly(log, TARGET + "/api/me") is ok
+    assert (ap._direct_status(log, TARGET + "/api/me") == 200) is ok
+
+
+def test_a_204_reached_through_a_redirect_is_refused() -> None:
+    browser = FakeBrowser(
+        redirects={TARGET + "/api/me": TARGET + "/api/ping"},
+        statuses={TARGET + "/api/ping": 204},
+    )
+
+    assert _run(browser, "api_ok:/api/me")["checks"]["success_condition"] is False
+
+
+@pytest.mark.parametrize(("status", "ok"), [(200, False), (204, True)])
+def test_only_a_204_may_pass_when_the_open_fails(status: int, ok: bool) -> None:
+    class Aborting(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            result = await super().exec(*command, shell=shell, **kwargs)
+            if command[3:4] == ("open",) and command[4].endswith("/api/me"):
+                result.exit_code = 1
+            return result
+
+    browser = Aborting(statuses={TARGET + "/api/me": status})
+
+    assert _run(browser, "api_ok:/api/me")["checks"]["success_condition"] is ok
+
+
+def test_a_204_on_an_identity_provider_is_refused() -> None:
+    result = _run(
+        FakeBrowser(statuses={TARGET + "/api/me": 204}),
+        "api_ok:/api/me",
+        flow={"oidc_provider_host": "app.example.test"},
+    )
+
+    assert result["authenticated"] is False
+
+
+def test_a_role_cannot_take_a_specialist_session_name() -> None:
+    browser = FakeBrowser()
+    flows = [
+        {"role": role, "login_url": LOGIN, "success_condition": "url_contains:/dashboard"}
+        for role in ("spec bola", "specialist")
+    ]
+
+    results = asyncio.run(ap.run_auth_preflight(browser, flows, target_url=TARGET))
+
+    assert [r["session_name"] for r in results] == ["recon_spec-bola", "recon-specialist"]
+    assert "--session recon_spec-bola " in browser.shell[0]
 
 
 def test_a_blocked_role_is_never_handed_to_the_agent_to_log_in() -> None:

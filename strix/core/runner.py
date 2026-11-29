@@ -971,6 +971,9 @@ async def _run_scan(
                 )
         return result  # noqa: TRY300
     except BudgetExceededError as exc:
+        if exc is pre_agent_error:
+            scan_abnormal = True
+            raise
         logger.info("Scan %s stopped: %s", scan_id, exc)
         _note_exit_reason(_budget_stop_exit_reason(coordinator))
         if root_id is not None:
@@ -978,6 +981,9 @@ async def _run_scan(
                 await coordinator.set_status(root_id, "stopped")
         return None
     except RateLimitError as exc:
+        if exc is pre_agent_error:
+            scan_abnormal = True
+            raise
         logger.warning(
             "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
             "Resume with 'recon --resume %s' once the limit clears.",

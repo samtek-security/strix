@@ -6,9 +6,12 @@ import asyncio
 import importlib
 from typing import Any
 
+import httpx
 import pytest
+from openai import RateLimitError
 
 from strix.core import runner
+from strix.core.hooks import BudgetExceededError
 from strix.runtime import session_manager
 
 
@@ -93,3 +96,23 @@ def test_a_refusal_leaves_unchanged_and_nothing_else_runs(seen: dict[str, Any]) 
     assert "agent_ran" not in seen
     assert "coverage_ran" not in seen
     assert "config" not in seen
+
+
+def _rate_limited() -> RateLimitError:
+    request = httpx.Request("POST", "http://model.invalid")
+    return RateLimitError("slow down", response=httpx.Response(429, request=request), body=None)
+
+
+@pytest.mark.parametrize("error", [BudgetExceededError("spent"), _rate_limited()])
+def test_a_hook_error_the_scan_normally_absorbs_still_reaches_the_caller(
+    seen: dict[str, Any], error: Exception
+) -> None:
+    async def hook(_session: Any, _new_sandbox: bool) -> str:
+        raise error
+
+    with pytest.raises(type(error)) as raised:
+        _scan(hook, run_coverage_worker_on_exit=True)
+
+    assert raised.value is error
+    assert "agent_ran" not in seen
+    assert "coverage_ran" not in seen
