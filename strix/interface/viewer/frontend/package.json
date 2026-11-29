@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test src/lib/code-location.test.ts src/lib/severity.test.ts"
+    "test": "node --test src/lib/code-location.test.ts src/lib/severity.test.ts src/lib/proof.test.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "^2.0.4",

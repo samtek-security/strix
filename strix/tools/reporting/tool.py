@@ -948,6 +948,7 @@ def _merge_stronger_proof(
         "report_id": duplicate_id,
         "merged_into": duplicate_id,
         "severity": merged.get("severity"),
+        "proof_status": merged.get("proof_status"),
     }, None
 
 

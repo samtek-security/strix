@@ -2,6 +2,7 @@
 
 import type { ToolRendererProps } from "@/types/events";
 import { TruncatedText } from "./ToolCard";
+import { proofLabel } from "@/lib/proof";
 
 const SEVERITY_COLORS: Record<string, string> = {
   critical: "text-red-400", high: "text-orange-400", medium: "text-yellow-400",
@@ -18,8 +19,7 @@ export default function VulnReportDeleteRenderer({ args, result, status }: ToolR
   const error = typeof res?.error === "string" ? res.error : "";
   const title = typeof res?.title === "string" ? res.title : "";
   const severity = typeof res?.severity === "string" ? res.severity.toLowerCase() : "";
-  const proofStatus = String(res?.proof_status ?? "").trim().toLowerCase();
-  const lead = proofStatus !== "" && proofStatus !== "exploited";
+  const proof = proofLabel(res?.proof_status);
   const failed = res != null ? !ok : status === "failed" || status === "error";
   const pending = res == null && !failed;
   const label = pending ? "withdrawing report\u2026" : failed ? "report not withdrawn" : "report withdrawn";
@@ -33,8 +33,13 @@ export default function VulnReportDeleteRenderer({ args, result, status }: ToolR
         </span>
         {reportId && <span className="text-[#555] font-mono text-[13px]">{reportId}</span>}
         {severity && (
-          <span className={`text-[13px] line-through ${lead ? "text-[#bbb]" : (SEVERITY_COLORS[severity] ?? "text-[#888]")}`}>
-            {lead ? `CLAIMED ${severity.toUpperCase()}` : severity.toUpperCase()}
+          <span className={`text-[13px] line-through ${proof ? "text-[#bbb]" : (SEVERITY_COLORS[severity] ?? "text-[#888]")}`}>
+            {proof ? `CLAIMED ${severity.toUpperCase()}` : severity.toUpperCase()}
+          </span>
+        )}
+        {severity && proof && (
+          <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border border-dashed border-[#777] text-[#bbb]">
+            {proof}
           </span>
         )}
       </div>

@@ -197,6 +197,7 @@ async def test_a_verified_direct_report_promotes_the_matched_lead_with_its_captu
         _Gateway(verified=True), tmp_path, monkeypatch
     )
     assert merged["merged_into"] == first["report_id"], merged
+    assert merged["proof_status"] == "exploited", merged
     report = rs.vulnerability_reports[0]
     assert report["proof_status"] == "exploited"
     assert report["capture_integrity_sha256"] == _SHA

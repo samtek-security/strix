@@ -5,6 +5,7 @@ import { TruncatedText } from "./ToolCard";
 import { MdCodeBlock } from "@/components/vulnerability/MdCodeBlock";
 import { parseFencedCode } from "@/lib/fenced-code";
 import Markdown from "./Markdown";
+import { proofLabel } from "@/lib/proof";
 
 const SEVERITY_COLORS: Record<string, string> = {
   critical: "text-red-400", high: "text-orange-400", medium: "text-yellow-400",
@@ -40,17 +41,16 @@ export default function VulnReportRenderer({ args, result }: ToolRendererProps) 
   const severity = String(rawSev).toLowerCase();
   const cvss = (res && typeof res === "object" ? (res.cvss_score as number) : null) ?? (args.cvss as number) ?? null;
   const sevColor = SEVERITY_COLORS[severity] ?? "text-yellow-400";
-  const proofStatus = String((res && typeof res === "object" ? res.proof_status : "") ?? "").trim().toLowerCase();
-  const lead = proofStatus !== "" && proofStatus !== "exploited";
+  const proof = proofLabel(res && typeof res === "object" ? res.proof_status : null);
 
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 flex-wrap">
-        {lead ? (
+        {proof ? (
           <>
             <span className="font-semibold text-sm text-[#bbb]">CLAIMED {severity.toUpperCase()}</span>
             <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border border-dashed border-[#777] text-[#bbb]">
-              lead, not validated
+              {proof}
             </span>
           </>
         ) : (
