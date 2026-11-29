@@ -1081,8 +1081,17 @@ async def _run_cycle(
     slots = context.get("specialist_slots")
     if slots is None or context.get("parent_id") is None:
         return await _run_cycle_inner(agent, coordinator, agent_id, **kwargs)
-    async with slots.slot() as lease:
-        if not await coordinator.try_claim_next_cycle(agent_id):
+    runtime = coordinator.runtimes[agent_id]
+    async with slots.slot(runtime.stop_requested) as lease:
+        if lease is None or not await coordinator.claim_specialist_cycle(agent_id):
+            if coordinator.budget_stopped:
+                await coordinator.set_status(agent_id, "stopped")
+                await coordinator.mark_turn_settled(agent_id)
+                raise BudgetExceededError("scan budget reached")
+            if coordinator.reserve_stopped:
+                await coordinator.set_status(agent_id, "stopped")
+                await coordinator.mark_turn_settled(agent_id)
+                raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
             await coordinator.mark_turn_settled(agent_id)
             return None
         context["specialist_lease"] = lease
@@ -1118,7 +1127,12 @@ async def _run_cycle_inner(  # noqa: PLR0912, PLR0915
         # read back as "settled" from the previous cycle's signal.
         await coordinator.mark_turn_unsettled(agent_id)
         try:
-            await coordinator.mark_running(agent_id)
+            if context.get("specialist_slots") is not None and context.get("parent_id") is not None:
+                if not await coordinator.resume_if_waiting(agent_id):
+                    await coordinator.mark_turn_settled(agent_id)
+                    return None
+            else:
+                await coordinator.mark_running(agent_id)
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):

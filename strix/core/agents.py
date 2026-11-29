@@ -60,6 +60,7 @@ class AgentRuntime:
     # agent is terminal nothing will ever read its mailbox again.
     resumable: bool = True
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
     # Cleared by mark_turn_unsettled/attach_stream before each point in
@@ -82,13 +83,32 @@ class SpecialistSlots:
         self._semaphore = asyncio.Semaphore(limit)
 
     @asynccontextmanager
-    async def slot(self) -> AsyncIterator[SpecialistLease]:
-        await self._semaphore.acquire()
-        lease = SpecialistLease(self._semaphore)
+    async def slot(
+        self, stop: asyncio.Event | None = None
+    ) -> AsyncIterator[SpecialistLease | None]:
+        acquire = asyncio.create_task(self._semaphore.acquire())
+        stopped = asyncio.create_task(stop.wait()) if stop is not None else None
+        lease: SpecialistLease | None = None
         try:
+            if stopped is not None:
+                await asyncio.wait({acquire, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                if stop is not None and stop.is_set():
+                    yield None
+                    return
+            await acquire
+            lease = SpecialistLease(self._semaphore)
             yield lease
         finally:
-            lease.release()
+            if not acquire.done():
+                acquire.cancel()
+            await asyncio.gather(acquire, return_exceptions=True)
+            if lease is not None:
+                lease.release()
+            elif not acquire.cancelled() and acquire.exception() is None:
+                self._semaphore.release()
+            if stopped is not None:
+                stopped.cancel()
+                await asyncio.gather(stopped, return_exceptions=True)
 
 
 class SpecialistLease:
@@ -106,15 +126,20 @@ class SpecialistLease:
         self.release()
         try:
             yield
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            await self._semaphore.acquire()
+        finally:
+            # The tool deadline can cancel this coroutine. Reacquire before the SDK
+            # converts that cancellation into a tool result and resumes the agent.
+            acquiring = asyncio.create_task(self._semaphore.acquire())
+            cancelled = False
+            while True:
+                try:
+                    await asyncio.shield(acquiring)
+                    break
+                except asyncio.CancelledError:
+                    cancelled = True
             self._held = True
-            raise
-        else:
-            await self._semaphore.acquire()
-            self._held = True
+            if cancelled:
+                raise asyncio.CancelledError
 
 
 class AgentCoordinator:
@@ -387,6 +412,23 @@ class AgentCoordinator:
                 self._set_running_locked(agent_id)
         await self._maybe_snapshot()
 
+    async def resume_if_waiting(self, agent_id: str) -> bool:
+        async with self._lock:
+            if self.statuses.get(agent_id) not in {"running", "waiting"}:
+                return False
+            self._set_running_locked(agent_id)
+            return True
+
+    async def claim_specialist_cycle(self, agent_id: str) -> bool:
+        async with self._lock:
+            if self.statuses.get(agent_id) not in {"running", "waiting"}:
+                return False
+            if self._budget_stopped or self._reserve_stopped:
+                return False
+            self._set_running_locked(agent_id)
+            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
+            return True
+
     async def resume_silent_user_wait(self, agent_id: str) -> bool:
         """Undo a park on the user, unless the agent's state has moved on since.
 
@@ -547,6 +589,7 @@ class AgentCoordinator:
                 held = self._operator_paused and self.statuses[target_agent_id] == "budget_paused"
                 if not held:
                     self.statuses[target_agent_id] = "waiting"
+                    runtime.stop_requested.clear()
             runtime.wake.set()
             stream = runtime.stream
             interrupt_on_message = runtime.interrupt_on_message
@@ -621,6 +664,7 @@ class AgentCoordinator:
                 return
             self.statuses[agent_id] = "stopped"
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            runtime.stop_requested.set()
             runtime.wake.set()
             stream = runtime.stream
         if stream is not None:

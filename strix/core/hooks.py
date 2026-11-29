@@ -463,11 +463,13 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         agent: Agent[dict[str, Any]],
         response: ModelResponse,
     ) -> None:
+        ctx = context.context if isinstance(context.context, dict) else {}
+        if ctx.get("specialist_slots") is not None and ctx.get("parent_id") is not None:
+            ctx["specialist_multi_output"] = len(response.output) > 1
         report_state = get_global_report_state()
         if report_state is None:
             return
 
-        ctx = context.context if isinstance(context.context, dict) else {}
         agent_name = getattr(agent, "name", None)
         if not isinstance(agent_name, str):
             agent_name = None

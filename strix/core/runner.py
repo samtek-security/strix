@@ -716,7 +716,7 @@ async def _run_scan(
             settings.llm.reasoning_effort,
             model_name=resolved_model,
             force_required_tool_choice=settings.llm.force_required_tool_choice,
-            parallel_tool_calls=settings.llm.parallel_tool_calls,
+            parallel_tool_calls=settings.llm.parallel_tool_calls and specialist_slots is None,
             request_timeout=settings.llm.timeout,
             prompt_cache=settings.llm.prompt_cache,
             extra_headers=settings.llm.extra_headers,

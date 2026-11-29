@@ -11,7 +11,7 @@ import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
@@ -24,13 +24,17 @@ from strix.skills import validate_requested_skills
 from strix.tools.output_store import bound_text
 
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+
 logger = logging.getLogger(__name__)
 
 _CLASS_KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
 @asynccontextmanager
-async def _wait_without_specialist_slot(inner: dict[str, Any]):
+async def _wait_without_specialist_slot(inner: dict[str, Any]) -> AsyncIterator[None]:
     lease = inner.get("specialist_lease")
     if lease is None:
         yield
@@ -579,6 +583,15 @@ async def wait_for_agents(  # noqa: PLR0911
             default=str,
         )
 
+    if inner.get("specialist_lease") is not None and inner.get("specialist_multi_output"):
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Call wait_for_agents alone, after other tools have finished.",
+            },
+            ensure_ascii=False,
+        )
+
     turn = inner.get(LLM_TURN_KEY)
     if turn is not None and inner.get(_WAITED_TURN_KEY) == turn:
         return json.dumps(
@@ -669,7 +682,8 @@ async def wait_for_agents(  # noqa: PLR0911
         async with _wait_without_specialist_slot(inner):
             await asyncio.wait_for(coordinator.wait_for_message(me), timeout_seconds)
     except TimeoutError:
-        await coordinator.mark_running(me)
+        if not await coordinator.resume_if_waiting(me):
+            return json.dumps({"success": True, "wait_outcome": "stopped", "reason": reason})
         return json.dumps(
             {
                 "success": True,
@@ -696,8 +710,9 @@ async def wait_for_agents(  # noqa: PLR0911
             default=str,
         )
 
+    if not await coordinator.resume_if_waiting(me):
+        return json.dumps({"success": True, "wait_outcome": "stopped", "reason": reason})
     pending, items = await coordinator.consume_pending(me, include_items=True)
-    await coordinator.mark_running(me)
 
     return json.dumps(
         {
