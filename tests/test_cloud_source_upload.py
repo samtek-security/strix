@@ -769,7 +769,9 @@ def test_ignored_parent_audit_stays_inside_selected_source(tmp_path: Path) -> No
     (selected / "inside.zip").write_bytes(b"archive")
     (ignored / "outside.zip").write_bytes(b"archive")
 
-    counts, truncated = source_upload._tally_ignored(io.BytesIO(b"ignored/\0"), tmp_path, selected)
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"ignored/\0"), tmp_path, selected
+    )
 
     assert not truncated
     assert counts["nested_archive"] == 1
@@ -787,7 +789,7 @@ def test_ignored_directory_walk_budget_does_not_hide_later_git_records(
     monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 3)
     monkeypatch.setattr(source_upload, "_RAW_RECORD_FACTOR", 1)
 
-    counts, truncated = source_upload._tally_ignored(
+    counts, truncated, _ = source_upload._tally_ignored(
         io.BytesIO(b"ignored/\0later.zip\0"), tmp_path, tmp_path
     )
 
@@ -817,7 +819,7 @@ def test_ignored_directory_swap_to_symlink_cannot_escape_source(
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(source_upload.os, "open", swap_directory)
-    counts, truncated = source_upload._tally_ignored(
+    counts, truncated, _ = source_upload._tally_ignored(
         io.BytesIO(b"source/ignored/\0"), tmp_path, source
     )
     assert swapped
@@ -843,7 +845,9 @@ def test_ignored_regular_file_replaced_by_fifo_does_not_block(
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(source_upload.os, "open", swap_file)
-    counts, truncated = source_upload._tally_ignored(io.BytesIO(b"payload\0"), tmp_path, tmp_path)
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"payload\0"), tmp_path, tmp_path
+    )
     assert swapped
     assert not truncated
     assert counts["git_ignored"] == 1
@@ -864,12 +868,54 @@ def test_unreadable_ignored_directory_marks_incomplete_and_counts_other_director
         return real_open_directory(parent_fd, relative)
 
     monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_directory)
-    counts, truncated = source_upload._tally_ignored(
+    counts, truncated, _ = source_upload._tally_ignored(
         io.BytesIO(b"denied/\0accessible/\0"), tmp_path, tmp_path
     )
     assert truncated
     assert counts["nested_archive"] == 1
     assert counts["git_ignored"] == 2
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_ignored_tree_budget_counts_every_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    ignored = tmp_path / "ignored"
+    ignored.mkdir()
+    for index in range(8):
+        entry = ignored / f"entry{index}"
+        if kind == "directory":
+            entry.mkdir()
+        else:
+            entry.symlink_to(tmp_path / "missing")
+    monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 2)
+    monkeypatch.setattr(source_upload, "_RAW_RECORD_FACTOR", 2)
+
+    counts, truncated, listing_stopped = source_upload._tally_ignored(
+        io.BytesIO(b"ignored/\0"), tmp_path, tmp_path
+    )
+    assert counts["git_ignored"] == 1
+    assert truncated
+    assert not listing_stopped
+
+
+def test_git_listing_error_is_not_masked_by_incomplete_archive_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "private").mkdir()
+    wrapper = tmp_path / "git-wrapper"
+    wrapper.write_text("#!/bin/sh\nprintf 'private/\\000'\nexit 128\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    real_open_directory = source_upload._open_ignored_directory
+
+    def reject_directory(parent_fd: int, relative: Path) -> int:
+        if relative.as_posix() == "private":
+            raise PermissionError("denied")
+        return real_open_directory(parent_fd, relative)
+
+    monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_directory)
+    with pytest.raises(http.CloudError, match="ignored source paths"):
+        source_upload._count_git_ignored(str(wrapper), tmp_path, tmp_path, source_upload.Counter())
 
 
 def test_ignored_directory_counts_once_and_classifier_exclusions_are_not_double_counted(
