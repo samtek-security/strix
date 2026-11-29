@@ -323,6 +323,26 @@ def _interception_denied_message(decision: interception.InterceptionDecision) ->
     return message
 
 
+async def _record_rule(ctx: Any, tool_name: str, text: str, decision: Any) -> bool:
+    context = getattr(ctx, "context", None)
+    gateway = interception.gateway_from_context(context if isinstance(context, dict) else None)
+    if gateway is None:
+        return False
+    try:
+        await gateway.record_rule(
+            dedup_key=interception.dedup_key(tool_name, text),
+            tool_name=tool_name,
+            tool_input_summary=text.encode("utf-8", "replace").decode("utf-8")[:3500],
+            rule_id=decision.rule.id,
+            rule_description=decision.rule.description,
+            action=decision.action,
+        )
+    except Exception:
+        logger.exception("could not record interception rule decision for %s", tool_name)
+        return False
+    return True
+
+
 def _with_function_tool_interception(
     tool: FunctionTool,
     *,
@@ -345,11 +365,8 @@ def _with_function_tool_interception(
     ``True``, which is the real SDK pause; nothing here resumes it — that is
     ``strix.core.execution``'s job once the run returns the interruption.
 
-    A tool that already declares its own unconditional or callable
-    ``needs_approval`` (none do today) keeps deciding its own pause; this only
-    adds "ask" on top of it. Pre-empting an intrinsic need with our own "deny"
-    is not attempted, since the SDK would already be mid-pause by the time our
-    code runs.
+    A tool's own approval requirement still applies. Rule decisions are
+    recorded when invocation reaches the tool boundary.
     """
     if getattr(tool, "_strix_intercepted", False):
         return tool
@@ -368,11 +385,14 @@ def _with_function_tool_interception(
         return interception.call_input(tool.name, arguments, payload_field=payload_field)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
-        if own_needs_approval is False:
-            text, verbatim = rule_text(raw_input)
-            decision = _interception_decision(ctx, tool.name, text, verbatim=verbatim)
-            if decision is not None and decision.action == "deny":
+        text, verbatim = rule_text(raw_input)
+        decision = _interception_decision(ctx, tool.name, text, verbatim=verbatim)
+        if decision is not None and decision.action in ("allow", "deny"):
+            recorded = await _record_rule(ctx, tool.name, text, decision)
+            if decision.action == "deny":
                 return _interception_denied_message(decision)
+            if not recorded:
+                return "Denied: interception decision could not be recorded."
         return await invoke_tool(ctx, raw_input)
 
     async def rule_needs_approval(ctx: Any, args: dict[str, Any], call_id: str) -> bool:
@@ -418,10 +438,13 @@ def _with_custom_tool_interception(tool: CustomTool) -> CustomTool:
     own_needs_approval = tool.needs_approval
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
-        if own_needs_approval is False:
-            decision = _interception_decision(ctx, tool.name, raw_input, verbatim=True)
-            if decision is not None and decision.action == "deny":
+        decision = _interception_decision(ctx, tool.name, raw_input, verbatim=True)
+        if decision is not None and decision.action in ("allow", "deny"):
+            recorded = await _record_rule(ctx, tool.name, raw_input, decision)
+            if decision.action == "deny":
                 return _interception_denied_message(decision)
+            if not recorded:
+                return "Denied: interception decision could not be recorded."
         return await invoke_tool(ctx, raw_input)
 
     async def rule_needs_approval(ctx: Any, raw_input: str, call_id: str) -> bool:  # noqa: ARG001

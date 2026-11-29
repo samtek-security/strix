@@ -88,8 +88,46 @@ async def test_function_tool_allow_runs_normally() -> None:
     allow_rule = InterceptionRule(
         id="allow-1", field="tool_name", pattern="exec_command", action="allow"
     )
-    result = await wrapped.on_invoke_tool(_ctx([allow_rule]), json.dumps({"cmd": "ls"}))
+    calls = []
+
+    class Gateway:
+        async def record_rule(self, **kwargs: Any) -> None:
+            calls.append(kwargs)
+
+    ctx = _ctx([allow_rule])
+    ctx.context[interception.APPROVAL_GATEWAY_KEY] = Gateway()
+    result = await wrapped.on_invoke_tool(ctx, json.dumps({"cmd": "ls"}))
     assert result == 'ran:{"cmd": "ls"}'
+    assert len(calls) == 1 and calls[0]["rule_id"] == "allow-1"
+
+
+@pytest.mark.asyncio
+async def test_allow_fails_closed_without_a_log() -> None:
+    rule = InterceptionRule(id="allow-1", field="tool_name", pattern="exec_command", action="allow")
+    wrapped = factory._with_function_tool_interception(_tool())
+    result = await wrapped.on_invoke_tool(_ctx([rule]), json.dumps({"cmd": "ls"}))
+    assert result.startswith("Denied:")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom", [False, True])
+async def test_rule_log_failure_blocks_allow_and_keeps_deny(custom: bool) -> None:
+    class FailingGateway:
+        async def record_rule(self, **_kwargs: Any) -> None:
+            raise OSError("broker unavailable")
+
+    name = "apply_patch" if custom else "exec_command"
+    wrapped = (
+        factory._with_custom_tool_interception(_custom_tool(name))
+        if custom
+        else factory._with_function_tool_interception(_tool(name))
+    )
+    for action in ("allow", "deny"):
+        rule = InterceptionRule(id="r1", field="tool_name", pattern=name, action=action)
+        ctx = _ctx([rule])
+        ctx.context[interception.APPROVAL_GATEWAY_KEY] = FailingGateway()
+        result = await wrapped.on_invoke_tool(ctx, "{}")
+        assert cast("str", result).startswith("Denied")
 
 
 @pytest.mark.asyncio
