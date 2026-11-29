@@ -616,3 +616,57 @@ async def test_demotion_reconciles_merged_promotion_queue(state: ReportState) ->
         assert exploitation._queue["q-1"]["status"] == "lead"
     finally:
         exploitation._queue.pop("q-1", None)
+
+
+async def test_unavailable_secondary_capture_keeps_verified_direct_proof(
+    state: ReportState,
+) -> None:
+    class PartlyUnavailable(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            if request_id == _OTHER:
+                return None
+            return await super().view_request(request_id, part=part)
+
+    ctx = ToolContext(
+        context={"caido_client": PartlyUnavailable({_GOOD, _OTHER})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {
+        "report_id": "vuln-0001", "update_reason": "Added capture",
+        "http_exchange_ids": [_GOOD, _OTHER], "endpoint": "/new",
+    }
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
+    report = state.vulnerability_reports[0]
+    assert result["success"] is True
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD]
+
+
+async def test_integrity_failure_unlinks_capture_on_demotion(state: ReportState) -> None:
+    class Tampered(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            result = await super().view_request(request_id, part=part)
+            result.integrity_verified = False
+            return result
+
+    ctx = ToolContext(
+        context={"caido_client": Tampered({_GOOD})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {"report_id": "vuln-0001", "update_reason": "Correction", "endpoint": "/new"}
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
+    report = state.vulnerability_reports[0]
+    assert result["success"] is True
+    assert report["proof_status"] == "lead"
+    assert report["http_exchange_ids"] == []
+
+
+async def test_history_records_capture_verification_with_unchanged_digest(
+    state: ReportState,
+) -> None:
+    report = state.vulnerability_reports[0]
+    report["capture_integrity_sha256"] = "a" * 64
+    report["captured_at"] = "2026-11-26T00:00:07Z"
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
+    assert result["success"] is True
+    assert "capture_integrity_sha256" in report["update_history"][-1]["fields"]

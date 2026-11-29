@@ -480,10 +480,13 @@ async def _revalidate_proof(  # noqa: PLR0911
         # No answer, or no source at all, is not a failed check. Refuse the update so a
         # retry can still prove it.
         raise _ProofUnavailableError(reason)
-    return {
+    demotion: dict[str, Any] = {
         "proof_status": "lead",
         "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),
     }
+    if reason and "capture integrity could not be verified" in reason:
+        demotion["http_exchange_ids"] = list(verified or [])
+    return demotion
 
 
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:

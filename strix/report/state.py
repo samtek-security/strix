@@ -649,9 +649,12 @@ class ReportState:
             logger.info("update for %s carried no new content; keeping it as is", report_id)
             return None
 
+        history_fields = set(changed)
+        if proof_checked_revision is not None and fields.get("capture_integrity_sha256"):
+            history_fields.add("capture_integrity_sha256")
         entry: dict[str, Any] = {
             "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            "fields": sorted(changed),
+            "fields": sorted(history_fields),
         }
         if superseded:
             entry["dropped_fields"] = sorted(superseded)
