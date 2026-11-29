@@ -753,3 +753,24 @@ async def test_repeated_signal_cannot_follow_a_discarded_capture(state: ReportSt
         )
     assert report["http_exchange_ids"] == [_GOOD]
     assert report["proof_signal"] == signal
+
+
+@pytest.mark.parametrize("missing_first", [True, False])
+async def test_missing_required_exchange_beats_another_lookup_outage(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch, missing_first: bool
+) -> None:
+    _promote(state)
+
+    async def mixed(_ctx: Any, ids: list[str]) -> set[str]:
+        missing, unavailable = (_GOOD, _OTHER) if missing_first else (_OTHER, _GOOD)
+        if ids == [unavailable]:
+            raise TimeoutError("unavailable")
+        assert ids == [missing]
+        return set()
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", mixed)
+    result = await _update({_GOOD, _OTHER}, poc_description="Updated steps")
+    report = state.vulnerability_reports[0]
+    assert result["success"] is True
+    assert report["proof_status"] == "lead"
+    assert report["proof_status_reason"].startswith("proof_invalidated:")
