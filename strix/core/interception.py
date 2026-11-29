@@ -190,6 +190,8 @@ def evaluate(
         tool_input_text = canonical_tool_input(tool_input_text)
     first = None
     for rule in rules:
+        if first is not None and rule.action != "deny":
+            continue
         if _rule_matches(rule, tool_name, tool_input_text):
             decision = InterceptionDecision(rule=rule, action=rule.action)
             if rule.action == "deny":

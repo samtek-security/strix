@@ -494,8 +494,8 @@ async def _run_scan(
     upstream path (empty gateway policy, no coverage worker) is byte-for-byte the
     old behaviour.
     ``interception_rules`` are allow/deny/ask rules (see ``strix.core.interception``)
-    evaluated against every tool call's name and JSON-encoded arguments, in list
-    order, first match wins; ``None``/empty matches nothing, so a caller that never
+    evaluated against every tool call's name and JSON-encoded arguments. Any deny
+    wins; otherwise the first match wins. ``None``/empty matches nothing, so a caller that never
     passes them (every upstream use, and the plain CLI) sees no behaviour change.
     An "ask" match needs ``approval_gateway`` to actually pause for a human
     decision; without one, an ask-matched call is rejected outright rather than

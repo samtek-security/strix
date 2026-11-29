@@ -362,7 +362,7 @@ def _approval_request(
     gateway: ApprovalGateway, details: dict[str, Any] | None, **kwargs: Any
 ) -> Any:
     request = getattr(gateway, "request_for_call", None) if details else None
-    if callable(request):
+    if details is not None and callable(request):
         return request(**kwargs, **details)
     return gateway.request(**kwargs)
 

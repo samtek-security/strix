@@ -100,6 +100,23 @@ def test_first_non_deny_match_wins() -> None:
     assert evaluate(rules, "view_request", "{}").rule.id == "ask"
 
 
+def test_later_non_denies_are_not_evaluated(monkeypatch) -> None:
+    seen = []
+
+    def matches(rule, _name, _text):
+        seen.append(rule.id)
+        return rule.id == "ask"
+
+    monkeypatch.setattr(interception, "_rule_matches", matches)
+    rules = [
+        _rule("ask", pattern="", action="ask"),
+        _rule("later", pattern="", action="allow"),
+        _rule("deny", pattern="", action="deny"),
+    ]
+    assert evaluate(rules, "tool", "{}").rule.id == "ask"
+    assert seen == ["ask", "deny"]
+
+
 def test_context_helpers_default_safely() -> None:
     assert interception.rules_from_context(None) is None
     assert interception.rules_from_context({}) is None
