@@ -711,3 +711,45 @@ async def test_direct_missing_and_unavailable_exchanges_leave_report_unchanged(
     assert result["success"] is False
     assert report["proof_status"] == "exploited"
     assert "poc_description" not in report
+
+
+async def test_existence_timeout_survives_another_captures_integrity_failure(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = state.vulnerability_reports[0]
+    report["http_exchange_ids"] = [_GOOD, _OTHER]
+
+    async def mixed(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [_OTHER]:
+            raise TimeoutError("unavailable")
+        return {_GOOD}
+
+    class Tampered(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            result = await super().view_request(request_id, part=part)
+            result.integrity_verified = False
+            return result
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", mixed)
+    ctx = ToolContext(
+        context={"caido_client": Tampered({_GOOD, _OTHER})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {"report_id": "vuln-0001", "update_reason": "Correction", "endpoint": "/new"}
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
+    assert result["success"] is False
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
+
+
+async def test_repeated_signal_cannot_follow_a_discarded_capture(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    signal = {"body_marker": "proof"}
+    report["proof_signal"] = signal
+    with pytest.raises(ValueError, match="proof_signal was not checked"):
+        state.update_vulnerability_report(
+            report["id"], {"http_exchange_ids": [_OTHER], "proof_signal": signal},
+            signal_checked_against=(_GOOD, 0),
+        )
+    assert report["http_exchange_ids"] == [_GOOD]
+    assert report["proof_signal"] == signal

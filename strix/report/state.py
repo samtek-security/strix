@@ -682,7 +682,7 @@ class ReportState:
 
         # The signal was checked before this write, as (proving exchange, revisions so far).
         # Any revision or merge since then may have changed the proof it was checked for.
-        if changed.get("proof_signal") and signal_checked_against != (
+        if fields.get("proof_signal") and revised.get("proof_status") != "lead" and signal_checked_against != (
             (revised.get("http_exchange_ids") or [None])[0],
             len(history) - 1,
         ):
