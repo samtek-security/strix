@@ -420,9 +420,10 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             logger.exception("failed to record SDK usage for agent %s", agent_id)
 
     def check_limits_before_resend(self, context: dict[str, Any]) -> None:
-        """Refuse a second request inside one turn when a new turn would be refused.
+        """Refuse to resend a turn when a new turn would be refused.
 
-        The first reply is already in the ledger, so the limits see what it cost.
+        A completed reply is already in the ledger, so the limits see what it cost.
+        A stream that stalled reported no usage, so its cost is not counted.
         """
         wrapper: Any = SimpleNamespace(context=context)
         self._pause_if_operator_paused(wrapper)

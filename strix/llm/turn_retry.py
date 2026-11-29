@@ -54,11 +54,14 @@ class RetryLedger:
         # Retries a limit stopped before they were sent. Plain data, so a snapshot keeps them.
         self.held: dict[str, dict[str, Any]] = {}
 
-    def take(self, agent_id: str) -> bool:
+    def has_room(self, agent_id: str) -> bool:
         used = self._used.get(agent_id, 0)
-        if used >= MAX_RETRIES_PER_AGENT or sum(self._used.values()) >= MAX_RETRIES_PER_RUN:
+        return used < MAX_RETRIES_PER_AGENT and sum(self._used.values()) < MAX_RETRIES_PER_RUN
+
+    def take(self, agent_id: str) -> bool:
+        if not self.has_room(agent_id):
             return False
-        self._used[agent_id] = used + 1
+        self._used[agent_id] = self._used.get(agent_id, 0) + 1
         return True
 
     def counts(self) -> dict[str, int]:
@@ -176,6 +179,13 @@ def _empty_at_limit(event: object, reasons: list[str]) -> bool:
 
 
 def _is_timeout(exc: BaseException) -> bool:
+    # LiteLLM wraps an error that ends a stream, and can call a read that timed
+    # out a connection error, with the timeout only behind it.
+    wrapped = getattr(exc, "original_exception", None)
+    if wrapped is not None:
+        if isinstance(wrapped.__cause__ or wrapped.__context__, httpx.ReadTimeout):
+            return True
+        exc = wrapped
     # A connect timeout never reached the model, so the usual replay is safe.
     return isinstance(exc, TimeoutError | APITimeoutError) and not isinstance(
         exc.__cause__, httpx.ConnectTimeout
@@ -223,6 +233,11 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     """
     held = scope.ledger.held.pop(scope.agent_id, None)
     exhausted = False
+    if held is not None and held.get("stalled"):
+        # The loop's resend of a half-delivered turn, held by a limit until now.
+        if not scope.ledger.take(scope.agent_id):
+            raise TurnFailedError(f"{held['why']}; not retried, retry limit reached")
+        held = None
     if held is not None:
         # The turn comes back after a pause: the original request is not sent again.
         why, was_empty = held["why"], held["max_tokens"] is not None
@@ -235,6 +250,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
         _finish.set(reasons)
         empty: ResponseCompletedEvent | ResponseIncompleteEvent | None = None
         delivered = False
+        stalled: Exception | None = None
         try:
             async for event in attempt(settings):
                 if _empty_at_limit(event, reasons):
@@ -247,11 +263,11 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
                 raise
             why = f"model_timeout: {exc}"
             if delivered:
-                # Left to the agent loop, which starts the turn over cleanly.
-                if scope.ledger.take(scope.agent_id):
-                    raise
                 changed = None
-                exhausted = True
+                if scope.ledger.has_room(scope.agent_id):
+                    stalled = exc
+                else:
+                    exhausted = True
             else:
                 changed = _lower_effort(settings, takes_effort=takes_effort)
         else:
@@ -269,6 +285,17 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
             if limit:
                 lowered = _lower_effort(settings, takes_effort=takes_effort) or settings
                 changed = replace(lowered, max_tokens=2 * limit)
+
+        if stalled is not None:
+            # Left to the agent loop, which starts the turn over cleanly. It is
+            # checked and counted here, outside the handler, like any other resend.
+            try:
+                scope.before_resend()
+            except Exception:
+                scope.ledger.held[scope.agent_id] = {"why": why, "stalled": True}
+                raise
+            scope.ledger.take(scope.agent_id)
+            raise stalled
 
         was_empty = empty is not None
 

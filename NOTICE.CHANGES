@@ -31,7 +31,8 @@ Material classes of change (not an exhaustive git path list):
   Sandbox CRD adoption hooks.
 - Auth preflight / mailbox / host-side session contracts.
 - Model turns that yield nothing (empty at the output limit, or timed out)
-  get one changed retry and then fail: llm/turn_retry.py.
+  get one changed retry and then fail: llm/turn_retry.py. A turn that timed out
+  partway is sent again by the agent loop, under the same bound and limits.
 - Recon scan entrypoint: core/runner.py adds run_recon_scan, a superset of
   upstream's run_strix_scan that threads the trusted-egress gateway policy into
   the sandbox and runs the engine's deterministic coverage worker before
