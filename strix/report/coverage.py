@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """``coverage.json`` — the negative space of a scan, with provenance.
 
 A findings list answers "what is wrong". It cannot answer "what did you
@@ -251,7 +252,10 @@ def skill_coverage_gaps(
     gaps: list[dict[str, Any]] = []
     for skill, agent_names in sorted(carriers.items()):
         phrasings = _skill_phrasings(skill)
-        if any(_entry_is_about(entry, phrasings) for entry in entries):
+        if any(
+            entry.get("surface") != "class-skip" and _entry_is_about(entry, phrasings)
+            for entry in entries
+        ):
             continue
         gaps.append(
             {
@@ -394,10 +398,11 @@ def build_coverage_document(
         for entry in entries
     ]
 
+    reviewed = [entry for entry in entries if entry.get("surface") != "class-skip"]
     gaps = [
         *_unresolved_gaps(entries),
-        *skill_coverage_gaps(entries, agents),
-        *_silent_agent_gaps(entries, agents),
+        *skill_coverage_gaps(reviewed, agents),
+        *_silent_agent_gaps(reviewed, agents),
     ]
 
     return {
@@ -413,7 +418,7 @@ def build_coverage_document(
             "instruction": run_record.get("instruction") or "",
         },
         "summary": {
-            "surfaces_reviewed": len(ledger),
+            "surfaces_reviewed": len(reviewed),
             "outcomes": _outcome_counts(entries),
             "findings_filed": len(vulnerability_reports),
             "gaps": len(gaps),

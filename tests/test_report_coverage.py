@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 from strix.report.coverage import (
     _SKILL_PHRASINGS,
+    agents_from_graph,
     build_coverage_document,
     read_agent_graph,
+    skill_coverage_gaps,
     write_coverage,
 )
 from strix.skills import get_available_skills
@@ -60,6 +62,40 @@ def test_document_reports_surfaces_and_outcomes() -> None:
     assert doc["summary"]["outcomes"] == {"no_issue_found": 1}
     assert doc["entries"][0]["outcome_label"] == "No issue identified"
     assert doc["entries"][0]["recorded_by"] == "authz-tester"
+
+
+def test_class_skip_remains_a_gap_without_claiming_review() -> None:
+    skip = _entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    doc = _document(
+        entries=[skip],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["sql_injection"], "task": "review"}}),
+    )
+
+    assert doc["summary"]["surfaces_reviewed"] == 0
+    assert doc["entries"][0]["source"] == "agent_reported"
+    assert {gap["kind"] for gap in doc["gaps"]} >= {
+        "needs_follow_up",
+        "unrecorded_risk_class",
+        "agent_recorded_no_coverage",
+    }
+
+
+def test_shared_gap_helper_ignores_skip_rows() -> None:
+    graph = _graph(metadata={"agent-1": {"skills": ["sql_injection"]}})
+    skip = _entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    assert [gap["risk_area"] for gap in skill_coverage_gaps([skip], agents_from_graph(graph))] == [
+        "sql injection"
+    ]
 
 
 def test_ledger_entries_are_labelled_as_agent_reported() -> None:

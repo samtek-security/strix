@@ -63,3 +63,18 @@ def test_an_empty_ledger_still_warns_first() -> None:
 
     assert summary["coverage_recorded"] == 0
     assert "No coverage was recorded" in summary["coverage_warning"]
+
+
+def test_class_skip_does_not_hide_the_risk_gap() -> None:
+    _record_impl(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+        agent_id="agent-1",
+        agent_name="injection-tester",
+    )
+
+    summary = _coverage_summary(_GRAPH)
+
+    assert any("sql_injection" in gap for gap in summary["coverage_gaps"])
