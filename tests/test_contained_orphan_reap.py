@@ -84,6 +84,7 @@ def _run(
     containers: list[MagicMock] | None = None,
     engagement_id: str = ENG,
     create_error: Exception | None = None,
+    heartbeat_path: str = "",
 ) -> tuple[MagicMock, RuntimeError | None]:
     spec = tmp_path / "gateway.json"
     spec.write_text("{}")
@@ -149,6 +150,7 @@ def _run(
                 scan_id=SCAN,
                 engagement_id=engagement_id,
                 gateway_spec_path=str(spec),
+                heartbeat_path=heartbeat_path,
             )
         )
     except RuntimeError as exc:
@@ -1163,13 +1165,13 @@ async def test_another_scans_teardown_does_not_hold_this_scans_heartbeat_open(
     assert "scan-other" not in session_manager._DISCARD_TASKS, "finished discards are forgotten"
 
 
-async def test_a_new_attempt_prunes_only_heartbeats_no_reaper_can_still_need(
+async def test_pruning_follows_each_attempts_own_ttl_not_the_current_setting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     _wire_runner(monkeypatch, tmp_path)
-    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", "3600")
     monkeypatch.setattr(runner, "run_dir_for", lambda scan_id: tmp_path / "recon_runs" / scan_id)
     root = tmp_path / "recon_runs" / ".heartbeats"
+    day = 24 * 3600
 
     def _beat(scan: str, name: str, age: int) -> Path:
         path = root / scan / name
@@ -1179,9 +1181,15 @@ async def test_a_new_attempt_prunes_only_heartbeats_no_reaper_can_still_need(
         os.utime(path, (past, past))
         return path
 
-    expired = _beat("scan-gone", ".heartbeat-old", 8 * 24 * 3600)
-    # Far past the current TTL, but its container may have been created under a longer one.
-    recent = _beat("scan-recent", ".heartbeat-dead", 6 * 3600)
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", str(30 * day))
+    long_lived = runner._attempt_heartbeat_path(root / "scan-long")
+    _beat("scan-long", long_lived.name, 8 * day)
+    # Shortened since: the 30-day attempt above must keep its own deadline.
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", "3600")
+    short = runner._attempt_heartbeat_path(root / "scan-gone").name
+    expired = _beat("scan-gone", short, 2 * day)
+    within_margin = _beat("scan-recent", short, 5400)
+    unlabelled = _beat("scan-odd", ".heartbeat-odd", 90 * day)
 
     async def _refused(*_a: Any, **_k: Any) -> dict[str, Any]:
         raise RuntimeError("no sandbox")
@@ -1195,4 +1203,82 @@ async def test_a_new_attempt_prunes_only_heartbeats_no_reaper_can_still_need(
             coordinator=runner.AgentCoordinator(),
         )
     assert not expired.parent.exists()
-    assert recent.exists()
+    assert long_lived.exists()
+    assert within_margin.exists()
+    assert unlabelled.exists()
+
+
+async def test_a_retry_during_a_long_staging_step_leaves_the_live_boundary_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setattr(backends, "_heartbeat_stale_sec", lambda: 1)
+    beat = runner._SandboxHeartbeat(tmp_path / ".heartbeat", interval=0.05)
+    beat.start("hb-staging")
+    created = datetime.now(UTC).isoformat()
+    # While the helper exists, only its own labels can prove the owner alive.
+    net = _net()
+    net.attrs["Created"] = created
+
+    release = threading.Event()
+    helpers: list[MagicMock] = []
+    first = MagicMock()
+
+    def _run_helper(*_a: Any, **kw: Any) -> MagicMock:
+        helper = _container("recon-gwstage-helper", kw["labels"])
+        helper.wait.side_effect = lambda: {"StatusCode": 0 if release.wait(10) else 1}
+        helpers.append(helper)
+        return helper
+
+    first.containers.run.side_effect = _run_helper
+    staging = asyncio.create_task(
+        asyncio.to_thread(
+            gateway_staging.stage,
+            first,
+            image="gw",
+            boundary_labels=dict(OWNER),
+            spec_path=tmp_path / "spec.json",
+            token_path=tmp_path / "token",
+            uid=1000,
+            heartbeat_path=str(beat.path),
+        )
+    )
+
+    def _retry(containers: list[Any]) -> None:
+        dc = MagicMock()
+        dc.networks.list.return_value = [net]
+        dc.volumes.list.return_value = []
+        dc.containers.list.side_effect = lambda **kw: (
+            containers if "label" in (kw.get("filters") or {}) else []
+        )
+        backends._reap_orphaned_boundary(
+            dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW
+        )
+
+    try:
+        await asyncio.sleep(1.5)  # staging stays open past the stale window
+        with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+            _retry(list(helpers))
+        helpers[0].remove.assert_not_called()
+        net.remove.assert_not_called()
+    finally:
+        release.set()
+        await staging
+    # The helper is gone and the gateway not yet created: the network's heartbeat still holds.
+    net.attrs["Labels"]["recon.heartbeat_path"] = str(beat.path)
+    with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+        _retry([])
+    net.remove.assert_not_called()
+
+    await beat.stop()
+    await asyncio.sleep(1.2)
+    _retry([])
+    net.remove.assert_called_once_with()
+
+
+def test_the_boundary_network_names_the_launching_attempts_heartbeat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    client, error = _run(monkeypatch, tmp_path, heartbeat_path="/runs/.heartbeats/s/hb")
+    assert _reached_egress(error), error
+    labels = client.networks.create.call_args.kwargs["labels"]
+    assert labels["recon.heartbeat_path"] == "/runs/.heartbeats/s/hb"

@@ -108,7 +108,10 @@ def volume_labels(boundary_labels: dict[str, str], run_id: str) -> dict[str, str
         "recon.created_at": str(now),
         "recon.ttl_deadline": str(now + _ttl_seconds()),
         "recon.run_id": run_id,
-        "recon.engagement_id": os.environ.get("RECON_ENGAGEMENT_ID", "").strip() or scan_id,
+        # The reaper finds a boundary's owners by this exact label, so the caller's ID wins.
+        "recon.engagement_id": boundary_labels.get("recon.engagement_id")
+        or os.environ.get("RECON_ENGAGEMENT_ID", "").strip()
+        or scan_id,
     }
 
 
@@ -155,6 +158,7 @@ def stage(
     spec_path: str | Path,
     token_path: str | Path,
     uid: int | None = None,
+    heartbeat_path: str = "",
 ) -> Any:
     """Create a fresh per-launch volume holding both files for the gateway's UID."""
     uid = uid if uid is not None else gateway_uid()
@@ -175,7 +179,11 @@ def stage(
             security_opt=["no-new-privileges"],
             read_only=True,
             detach=True,
-            labels={**volume_labels(boundary_labels, run_id), "recon.role": HELPER_ROLE},
+            labels={
+                **volume_labels(boundary_labels, run_id),
+                "recon.role": HELPER_ROLE,
+                "recon.heartbeat_path": heartbeat_path,
+            },
             volumes={
                 str(spec_path): {"bind": f"/src/{SPEC_NAME}", "mode": "ro"},
                 str(token_path): {"bind": f"/src/{TOKEN_NAME}", "mode": "ro"},

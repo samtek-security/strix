@@ -232,13 +232,18 @@ def _owner_is_dead(container: Any, now: float) -> bool:
             return True
     except ValueError:
         pass
+    return _heartbeat_is_stale(labels, now) is True
+
+
+def _heartbeat_is_stale(labels: dict[str, str], now: float) -> bool | None:
+    """Whether the heartbeat file ``labels`` name is stale, or None when there is none to read."""
     path = labels.get("recon.heartbeat_path") or ""
-    if path:
-        try:
-            return now - Path(path).stat().st_mtime > _heartbeat_stale_sec()
-        except OSError:
-            pass
-    return False
+    if not path:
+        return None
+    try:
+        return now - Path(path).stat().st_mtime > _heartbeat_stale_sec()
+    except OSError:
+        return None
 
 
 def _created_before(attrs: dict[str, Any], key: str, now: float, window: int) -> bool:
@@ -260,16 +265,22 @@ def _created_before(attrs: dict[str, Any], key: str, now: float, window: int) ->
 
 def _owners_gone(containers: list[Any], net: Any, volumes: list[Any]) -> bool:
     now = time.time()
-    # A staging helper is a short-lived chore container of one bring-up. It carries no engine
-    # heartbeat, so it says nothing about whether the engine behind the boundary is alive.
+    # A staging helper that names no engine heartbeat says nothing about whether the engine behind
+    # the boundary is alive. One that does is judged like any other owner.
     containers = [
-        c for c in containers if (c.labels or {}).get("recon.role") != gateway_staging.HELPER_ROLE
+        c
+        for c in containers
+        if (c.labels or {}).get("recon.role") != gateway_staging.HELPER_ROLE
+        or (c.labels or {}).get("recon.heartbeat_path")
     ]
     if containers:
         return all(_owner_is_dead(c, now) for c in containers)
     # No owner container yet: a retry overlapping the first worker between creating the network and
     # starting the gateway would look orphaned. Only a boundary older than the staleness window, by
-    # Docker's own creation time, is.
+    # Docker's own creation time, is. A bring-up blocked for longer than that window is still
+    # alive while the heartbeat its network names stays fresh.
+    if net is not None and _heartbeat_is_stale(net.attrs.get("Labels") or {}, now) is False:
+        return False
     window = _heartbeat_stale_sec()
     return all(
         _created_before(res.attrs, key, now, window)
@@ -479,7 +490,11 @@ async def _contained_docker_backend(
             internal=True,
             options=host_isolation.isolated_options(),
             check_duplicate=True,
-            labels={**boundary_labels, "recon.role": "agent-gateway-network"},
+            labels={
+                **boundary_labels,
+                "recon.role": "agent-gateway-network",
+                "recon.heartbeat_path": heartbeat_path or "",
+            },
         )
         network_created = True
     except docker.errors.APIError as exc:
@@ -607,6 +622,7 @@ async def _contained_docker_backend(
                 spec_path=_gsp,
                 token_path=reporter_token_host,
                 uid=gateway_uid,
+                heartbeat_path=heartbeat_path or "",
             )
         except BaseException:
             _cleanup_boundary()

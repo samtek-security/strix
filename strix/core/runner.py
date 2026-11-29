@@ -276,7 +276,7 @@ def _sanitized_failure(exc: BaseException) -> BaseException:
 # recon.heartbeat_path, so both reapers can tell a live run (fresh) from a crashed worker (stale).
 # The interval is far below the 900s staleness window.
 _HEARTBEAT_INTERVAL_SEC = 30
-_HEARTBEAT_RETENTION_SEC = 7 * 24 * 3600
+_HEARTBEAT_PRUNE_MARGIN_SEC = 24 * 3600
 
 
 def _attempt_heartbeat_path(directory: Path) -> Path:
@@ -285,28 +285,33 @@ def _attempt_heartbeat_path(directory: Path) -> Path:
     Containers left by a crashed attempt keep pointing at their own file, which stops advancing.
     A retry sharing one file would refresh the dead owner's signal, so the orphan never reaps.
     The directory sits outside the run directory a cold retry clears, so that file stays readable.
+    The name records the sandbox TTL the attempt's containers are created under, for pruning.
     """
+    from strix.runtime.docker_client import sandbox_ttl_sec
+
     try:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError:
         logger.warning("could not create heartbeat directory %s", directory, exc_info=True)
-    return directory / f".heartbeat-{uuid.uuid4().hex[:8]}"
+    return directory / f".heartbeat-{uuid.uuid4().hex[:8]}-ttl{sandbox_ttl_sec()}"
 
 
 def _prune_heartbeats(root: Path) -> None:
     """Remove the heartbeat files under ``root`` that no reaper can still need, and emptied dirs.
 
-    A file this old can only be named by containers past their TTL deadline, which the reapers act
-    on without reading it. Each container keeps the deadline of the TTL it was created under, so a
-    since-shortened setting must not shorten the retention: the fixed floor covers that.
+    A file last written longer ago than its own attempt's TTL can only be named by containers past
+    their TTL deadline, which the reapers act on without reading it. The TTL comes from the file's
+    name, so a setting changed since then cannot shorten it. The margin covers a last beat written
+    before the containers were created. A file naming no TTL is kept.
     """
-    from strix.runtime.docker_client import sandbox_ttl_sec
-
-    cutoff = time.time() - max(_HEARTBEAT_RETENTION_SEC, 2 * sandbox_ttl_sec())
+    now = time.time()
     for path in root.glob("*/.heartbeat-*"):
+        ttl = path.name.rpartition("-ttl")[2]
+        if not ttl.isdigit():
+            continue
         # Another scan on this host may be pruning the same files.
         with contextlib.suppress(OSError):
-            if path.stat().st_mtime < cutoff:
+            if now - path.stat().st_mtime > int(ttl) + _HEARTBEAT_PRUNE_MARGIN_SEC:
                 path.unlink()
                 path.parent.rmdir()  # refused while other attempts still have files here
 
