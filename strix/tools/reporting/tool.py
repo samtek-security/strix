@@ -421,7 +421,10 @@ async def _revalidate_proof(  # noqa: PLR0911
     if not _touches_proof(report, fields):
         return {}
 
-    promoted = bool(report.get("queue_item_id"))
+    promoted = bool(report.get("queue_item_id")) or any(
+        isinstance(entry, dict) and entry.get("merged_from_queue_item")
+        for entry in report.get("update_history") or []
+    )
     if promoted and any(_replaces(report, fields, name) for name in _CAPTURE_BOUND_FIELDS):
         # A promoted report's evidence is the captured exchange itself. Agent text in its
         # place is no longer bound to the capture, and nothing can rebind it here.
@@ -909,6 +912,7 @@ def _do_update(
     agent_id: str | None = None,
     agent_name: str | None = None,
     signal_checked_against: tuple[str, int] | None = None,
+    proof_checked_revision: int | None = None,
 ) -> dict[str, Any]:
     """Apply an agent's own revision to a report it can name.
 
@@ -945,6 +949,7 @@ def _do_update(
             updated_by_agent_id=agent_id,
             updated_by_agent_name=agent_name,
             signal_checked_against=signal_checked_against,
+            proof_checked_revision=proof_checked_revision,
         )
     except Exception as e:
         logger.exception("update_vulnerability_report persistence failed")
@@ -2189,6 +2194,15 @@ async def update_vulnerability_report(
         )
 
     async with _proof_update_lock():
+        from strix.report.state import get_global_report_state
+
+        state = get_global_report_state()
+        revision = None
+        if state is not None:
+            with state._revision_lock:
+                report = _stored_report((report_id or "").strip())
+                if report is not None:
+                    revision = len(report.get("update_history") or [])
         checked, rejection = await _check_revised_signal(
             ctx, report_id, proof_signal, http_exchange_ids, authz_bypass
         )
@@ -2214,6 +2228,7 @@ async def update_vulnerability_report(
         result = await asyncio.to_thread(
             _do_update,
             signal_checked_against=checked,
+            proof_checked_revision=revision,
             report_id=report_id,
             update_reason=update_reason,
             fields=fields,

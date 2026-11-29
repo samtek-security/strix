@@ -579,6 +579,7 @@ class ReportState:
         updated_by_agent_id: str | None = None,
         updated_by_agent_name: str | None = None,
         signal_checked_against: tuple[str, int] | None = None,
+        proof_checked_revision: int | None = None,
     ) -> dict[str, Any] | None:
         """Apply a revision to an existing report, keeping its id.
 
@@ -593,6 +594,11 @@ class ReportState:
         if report is None:
             logger.warning("cannot update unknown vulnerability report %s", report_id)
             return None
+
+        if proof_checked_revision is not None and proof_checked_revision != len(
+            report.get("update_history") or []
+        ):
+            raise ValueError("report changed during proof verification; retry the update")
 
         changed: dict[str, Any] = {}
         for key, raw_value in fields.items():

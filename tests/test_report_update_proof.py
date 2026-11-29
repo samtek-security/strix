@@ -500,3 +500,42 @@ async def test_a_capture_that_fails_its_hash_is_unlinked_from_a_report_that_stay
     report = state.vulnerability_reports[0]
     assert report["proof_status"] == "exploited"
     assert report["http_exchange_ids"] == [_GOOD]
+
+
+async def test_merge_during_proof_check_refuses_revision(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    original = reporting_tool._revalidate_proof
+
+    async def merge_during_check(
+        ctx: Any, report_id: str, fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        proof = await original(ctx, report_id, fields)
+        state.merge_proof_into_report(
+            report_id,
+            {"proof_status": "exploited", "http_exchange_ids": [_GOOD]},
+            merged_from_queue_item="q-1",
+        )
+        return proof
+
+    monkeypatch.setattr(reporting_tool, "_revalidate_proof", merge_during_check)
+    result = await _update({_GOOD}, http_exchange_ids=[])
+    assert result["success"] is False
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD]
+
+
+async def test_merged_promotion_requires_all_exchanges(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    state.merge_proof_into_report(
+        report["id"],
+        {"proof_status": "exploited", "http_exchange_ids": [_GOOD, _OTHER]},
+        merged_from_queue_item="q-1",
+    )
+    result = await _update({_GOOD}, endpoint="/new-path")
+    assert result["success"] is True
+    assert report["proof_status"] == "lead"
+    assert report["proof_status_reason"].startswith("proof_invalidated:")
