@@ -203,6 +203,18 @@ def _is_timeout(exc: BaseException) -> bool:
     )
 
 
+async def _until_reply(events: AsyncIterator[Any]) -> AsyncIterator[Any]:
+    """``events``, where a timeout after the terminal one is only a missing end of stream."""
+    ended = False
+    try:
+        async for event in events:
+            ended = ended or isinstance(event, ResponseCompletedEvent | ResponseIncompleteEvent)
+            yield event
+    except Exception as exc:
+        if not (ended and _is_timeout(exc)):
+            raise
+
+
 def _lower_effort(settings: ModelSettings, *, takes_effort: bool) -> ModelSettings | None:
     """``settings`` at low reasoning effort, or None when that changes nothing."""
     body = settings.extra_body
@@ -257,7 +269,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
         delivered = False
         stalled = False
         try:
-            async for event in attempt(settings):
+            async for event in _until_reply(attempt(settings)):
                 if _empty_at_limit(event, reasons):
                     empty = event
                 else:
@@ -318,7 +330,7 @@ async def stream_once_changed(  # noqa: PLR0912, PLR0915
     delivered = stalled = False
     try:
         # A larger limit means longer before a buffering endpoint says anything.
-        async for event in attempt(changed, allow_long_silence=was_empty):
+        async for event in _until_reply(attempt(changed, allow_long_silence=was_empty)):
             if _empty_at_limit(event, reasons):
                 _count_discarded(scope, event.response)
                 failed = "was empty too"

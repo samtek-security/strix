@@ -38,7 +38,7 @@ from strix.llm import turn_retry
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
     from agents.models.interface import Model
@@ -424,6 +424,33 @@ async def test_a_changed_retry_that_stalls_after_output_fails_by_name(
     assert len(stub.bodies) == 2
     assert turn_retry.STALLED in coordinator.errors["root"]
     assert coordinator.turn_retries.stalls == {"root": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_finished_reply_whose_stream_stays_open_is_not_a_stall() -> None:
+    done = ResponseCompletedEvent(
+        type="response.completed",
+        sequence_number=0,
+        response=_response(status="completed", output_tokens=10, cached=0),
+    )
+
+    async def attempt(_settings: ModelSettings) -> AsyncIterator[Any]:
+        yield SimpleNamespace(type="response.output_text.delta")
+        yield done
+        raise TimeoutError("model stream hit stream_idle_timeout (1s)")
+
+    ledger = turn_retry.RetryLedger()
+    scope = turn_retry.Scope(ledger, "root", lambda _exc: False)
+
+    events = [
+        event
+        async for event in turn_retry.stream_once_changed(
+            scope, ModelSettings(), attempt, takes_effort=True
+        )
+    ]
+
+    assert events[-1] is done
+    assert ledger.stalls == {}
 
 
 def _response(*, status: str, output_tokens: int, cached: int) -> Response:
