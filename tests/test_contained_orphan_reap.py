@@ -1179,9 +1179,9 @@ async def test_a_new_attempt_prunes_only_heartbeats_no_reaper_can_still_need(
         os.utime(path, (past, past))
         return path
 
-    expired = _beat("scan-gone", ".heartbeat-old", 3 * 3600)
-    # Past the TTL by less than the margin: a reaper may still be about to read it.
-    recent = _beat("scan-recent", ".heartbeat-dead", 5400)
+    expired = _beat("scan-gone", ".heartbeat-old", 8 * 24 * 3600)
+    # Far past the current TTL, but its container may have been created under a longer one.
+    recent = _beat("scan-recent", ".heartbeat-dead", 6 * 3600)
 
     async def _refused(*_a: Any, **_k: Any) -> dict[str, Any]:
         raise RuntimeError("no sandbox")
