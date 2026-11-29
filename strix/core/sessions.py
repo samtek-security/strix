@@ -115,6 +115,8 @@ class _PooledConnectionSession(SQLiteSession):
             sealer = self._bound_sealer
             if marked and sealer is None:
                 raise ValueError("sealed session requires a sealer")
+            if not marked and sealer is None:
+                _refuse_sealed_history(conn)
             if sealer is not None and not marked:
                 marker = seal_bytes(sealer, "session-key-check", b"protected-session-v1")
                 conn.execute(
@@ -422,6 +424,19 @@ class _PooledConnectionSession(SQLiteSession):
         # leaked secret. Only Recon's own exact registered literals are safe
         # to remove here.
         return redaction.redact_literals_in_structure(item)
+
+
+def _refuse_sealed_history(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT message_data FROM agent_messages WHERE message_data LIKE '%sealed-state-v1:%'"
+    )
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("session may contain sealed history without its marker") from exc
+        if _is_sealed_item(item):
+            raise ValueError("sealed session requires its database marker")
 
 
 def _verify_delivery_marker(sealer: StateSealer, purpose: str, marker: bytes) -> None:

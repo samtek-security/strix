@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from strix.core.sealed_state import is_sealed, seal_bytes, sealer_for
+from strix.core.sealed_state import binding_for, is_sealed, read_snapshot, seal_bytes
 from strix.core.sessions import _PooledConnectionSession, session_write_lock
 from strix.llm import redaction, turn_retry
 
@@ -95,6 +95,7 @@ class AgentCoordinator:
         self._snapshot_path: Path | None = None
         self._snapshot_protected = False
         self._snapshot_sealer: StateSealer | None = None
+        self._snapshot_run_id: str | None = None
         self._protected_inflight: set[str] = set()
         self.is_shutting_down = False
         self.root_finish_tool = "finish_scan"
@@ -110,12 +111,17 @@ class AgentCoordinator:
         self._set_budget_limit: Callable[[float | None], None] | None = None
 
     def set_snapshot_path(self, path: Path) -> None:
-        self._snapshot_sealer = sealer_for(path)
-        self._snapshot_protected = self._snapshot_sealer is not None
+        binding = binding_for(path)
+        protected = binding is not None
         if path.exists():
             marked = is_sealed(path.read_bytes())
-            if marked != self._snapshot_protected:
+            if marked != protected:
                 raise ValueError("snapshot protection does not match the configured sealer")
+            if protected:
+                read_snapshot(path)
+        self._snapshot_sealer = binding[0] if binding else None
+        self._snapshot_run_id = binding[1] if binding else None
+        self._snapshot_protected = protected
         self._snapshot_path = path
 
     def mark_shutting_down(self) -> None:
@@ -985,12 +991,14 @@ class AgentCoordinator:
         path = self._snapshot_path
         if path is None:
             return
-        sealer = sealer_for(path)
-        if self._snapshot_sealer is not sealer:
+        binding = binding_for(path)
+        sealer = binding[0] if binding else None
+        run_id = binding[1] if binding else None
+        if self._snapshot_sealer is not sealer or self._snapshot_run_id != run_id:
             raise ValueError("snapshot protection changed while open")
         payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
         if sealer is not None:
-            payload = seal_bytes(sealer, "agent-graph", payload)
+            payload = seal_bytes(sealer, "agent-graph:" + cast("str", run_id), payload)
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="wb",
@@ -1006,7 +1014,10 @@ class AgentCoordinator:
     async def _maybe_snapshot(self) -> None:
         if self._snapshot_path is None:
             return
-        if self._snapshot_sealer is not sealer_for(self._snapshot_path):
+        binding = binding_for(self._snapshot_path)
+        sealer = binding[0] if binding else None
+        run_id = binding[1] if binding else None
+        if self._snapshot_sealer is not sealer or self._snapshot_run_id != run_id:
             raise ValueError("snapshot protection changed while open")
         try:
             self._write_snapshot(await self.snapshot())

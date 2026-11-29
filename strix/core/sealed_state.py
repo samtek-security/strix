@@ -22,7 +22,7 @@ class StateSealer(Protocol):
 
 _PREFIX = b"sealed-state-v1:"
 _lock = threading.Lock()
-_sealers: dict[Path, StateSealer] = {}
+_sealers: dict[Path, tuple[StateSealer, str]] = {}
 
 
 def is_sealed(value: bytes) -> bool:
@@ -30,13 +30,15 @@ def is_sealed(value: bytes) -> bool:
 
 
 @contextmanager
-def protect_state(state_dir: Path, sealer: StateSealer) -> Iterator[None]:
+def protect_state(state_dir: Path, sealer: StateSealer, *, run_id: str) -> Iterator[None]:
     """Bind a sealer to one run directory for the lifetime of its worker."""
+    if not run_id:
+        raise ValueError("protected state requires a run ID")
     path = state_dir.resolve()
     with _lock:
         if path in _sealers:
             raise RuntimeError("state directory already has a sealer")
-        _sealers[path] = sealer
+        _sealers[path] = (sealer, run_id)
     try:
         yield
     finally:
@@ -44,9 +46,14 @@ def protect_state(state_dir: Path, sealer: StateSealer) -> Iterator[None]:
             del _sealers[path]
 
 
-def sealer_for(path: Path) -> StateSealer | None:
+def binding_for(path: Path) -> tuple[StateSealer, str] | None:
     with _lock:
         return _sealers.get(path.parent.resolve())
+
+
+def sealer_for(path: Path) -> StateSealer | None:
+    binding = binding_for(path)
+    return binding[0] if binding else None
 
 
 def seal_bytes(sealer: StateSealer, purpose: str, value: bytes) -> bytes:
@@ -61,9 +68,9 @@ def open_bytes(sealer: StateSealer, purpose: str, value: bytes) -> bytes:
 
 def read_snapshot(path: Path) -> str:
     payload = path.read_bytes()
-    sealer = sealer_for(path)
-    if sealer is not None:
-        payload = open_bytes(sealer, "agent-graph", payload)
+    binding = binding_for(path)
+    if binding is not None:
+        payload = open_bytes(binding[0], "agent-graph:" + binding[1], payload)
     elif is_sealed(payload):
         raise ValueError("sealed state requires a sealer")
     return payload.decode("utf-8")

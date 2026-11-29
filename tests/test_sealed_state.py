@@ -32,7 +32,7 @@ async def test_sealed_graph_and_session_survive_restart(tmp_path):
     key = Sealer()
     graph = tmp_path / "agents.json"
     db = tmp_path / "agents.db"
-    with protect_state(tmp_path, key):
+    with protect_state(tmp_path, key, run_id="run-1"):
         coordinator = AgentCoordinator()
         coordinator.set_snapshot_path(graph)
         await coordinator.register("root", "agent", parent_id=None)
@@ -65,8 +65,23 @@ async def test_sealed_graph_and_session_survive_restart(tmp_path):
         open_agent_session("root", db)
     before = graph.read_bytes()
     with pytest.raises(ValueError):
+        coordinator.set_snapshot_path(graph)
+    with pytest.raises(ValueError):
         await coordinator.send("root", {"from": "user", "content": canary})
     assert graph.read_bytes() == before
+
+
+async def test_graph_cannot_move_between_runs_even_when_key_is_shared(tmp_path):
+    key = Sealer()
+    graph = tmp_path / "agents.json"
+    with protect_state(tmp_path, key, run_id="run-1"):
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "agent", parent_id=None)
+    with protect_state(tmp_path, key, run_id="run-2"), pytest.raises(InvalidTag):
+        read_snapshot(graph)
+    with protect_state(tmp_path, key, run_id="run-2"), pytest.raises(InvalidTag):
+        coordinator.set_snapshot_path(graph)
 
 
 async def test_protected_state_refuses_plaintext_and_wrong_key(tmp_path):
@@ -74,15 +89,15 @@ async def test_protected_state_refuses_plaintext_and_wrong_key(tmp_path):
     plain = open_agent_session("root", db)
     await plain.add_items([{"role": "user", "content": "prior"}])
     plain.close()
-    with protect_state(tmp_path, Sealer()), pytest.raises(ValueError):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"), pytest.raises(ValueError):
         open_agent_session("root", db)
     db.unlink()
     key = Sealer()
-    with protect_state(tmp_path, key):
+    with protect_state(tmp_path, key, run_id="run-1"):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "secret"}])
         session.close()
-    with protect_state(tmp_path, Sealer()), pytest.raises(InvalidTag):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"), pytest.raises(InvalidTag):
         open_agent_session("root", db)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT count(*) FROM agent_messages").fetchone()[0] == 1
@@ -90,7 +105,7 @@ async def test_protected_state_refuses_plaintext_and_wrong_key(tmp_path):
 
 async def test_session_ciphertext_cannot_be_moved_to_another_row(tmp_path):
     db = tmp_path / "agents.db"
-    with protect_state(tmp_path, Sealer()):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
         session = open_agent_session("root", db)
         await session.add_items(
             [{"role": "user", "content": "one"}, {"role": "user", "content": "two"}]
@@ -122,7 +137,7 @@ async def test_sealer_failure_does_not_store_partial_plaintext(tmp_path):
 
     db = tmp_path / "agents.db"
     graph = tmp_path / "agents.json"
-    with protect_state(tmp_path, Failing()):
+    with protect_state(tmp_path, Failing(), run_id="run-1"):
         session = open_agent_session("root", db)
         with pytest.raises(RuntimeError, match="sealer unavailable"):
             await session.add_items([{"role": "user", "content": "private canary"}])
@@ -140,10 +155,13 @@ async def test_sealer_failure_does_not_store_partial_plaintext(tmp_path):
 
 
 async def test_open_session_cannot_switch_providers(tmp_path):
-    with protect_state(tmp_path, Sealer()):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
         session = open_agent_session("root", tmp_path / "agents.db")
         await session.add_items([{"role": "user", "content": "private"}])
-    with protect_state(tmp_path, Sealer()), pytest.raises(ValueError, match="protection changed"):
+    with (
+        protect_state(tmp_path, Sealer(), run_id="run-1"),
+        pytest.raises(ValueError, match="protection changed"),
+    ):
         await session.add_items([{"role": "user", "content": "private again"}])
     session.close()
 
@@ -156,7 +174,7 @@ async def test_failed_session_write_keeps_sealed_mailbox(tmp_path):
             return super().seal(purpose, payload)
 
     graph = tmp_path / "agents.json"
-    with protect_state(tmp_path, BrokenSessionSealer()):
+    with protect_state(tmp_path, BrokenSessionSealer(), run_id="run-1"):
         coordinator = AgentCoordinator()
         coordinator.set_snapshot_path(graph)
         await coordinator.register("root", "agent", parent_id=None)
@@ -180,7 +198,7 @@ async def test_failed_memory_session_write_rolls_back():
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 
-    with protect_state(Path.cwd(), Failing()):
+    with protect_state(Path.cwd(), Failing(), run_id="run-1"):
         session = _PooledConnectionSession(session_id="root", db_path=":memory:")
         with pytest.raises(RuntimeError, match="sealer unavailable"):
             await session.add_items([{"role": "user", "content": "private"}])
@@ -199,8 +217,24 @@ async def test_empty_unsealed_database_with_deleted_history_is_refused(tmp_path)
         conn.execute("PRAGMA secure_delete=OFF")
         conn.execute("DELETE FROM agent_messages")
     assert b"old plaintext canary" in db.read_bytes()
-    with protect_state(tmp_path, Sealer()), pytest.raises(ValueError, match="unsealed database"):
+    with (
+        protect_state(tmp_path, Sealer(), run_id="run-1"),
+        pytest.raises(ValueError, match="unsealed database"),
+    ):
         open_agent_session("root", db)
+
+
+async def test_missing_database_marker_refuses_unprotected_open(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private"}])
+        session.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE sealed_state")
+    with pytest.raises(ValueError, match="database marker"):
+        open_agent_session("root", db)
+    assert b"private" not in db.read_bytes()
 
 
 async def test_failed_replacement_preserves_protected_history(tmp_path):
@@ -213,7 +247,7 @@ async def test_failed_replacement_preserves_protected_history(tmp_path):
             return super().seal(purpose, payload)
 
     key = Switching()
-    with protect_state(tmp_path, key):
+    with protect_state(tmp_path, key, run_id="run-1"):
         session = open_agent_session("root", tmp_path / "agents.db")
         await session.add_items([{"role": "user", "content": "original"}])
         key.fail = True
@@ -225,7 +259,7 @@ async def test_failed_replacement_preserves_protected_history(tmp_path):
 
 async def test_key_change_cannot_append_or_clear_history(tmp_path):
     key = Sealer()
-    with protect_state(tmp_path, key):
+    with protect_state(tmp_path, key, run_id="run-1"):
         session = open_agent_session("root", tmp_path / "agents.db")
         await session.add_items([{"role": "user", "content": "original"}])
         original_key = key.cipher
@@ -244,12 +278,12 @@ async def test_failed_snapshot_does_not_wake_or_queue_message(tmp_path):
         fail = False
 
         def seal(self, purpose, payload):
-            if self.fail and purpose == "agent-graph":
+            if self.fail and purpose.startswith("agent-graph:"):
                 raise RuntimeError("snapshot unavailable")
             return super().seal(purpose, payload)
 
     key = Switching()
-    with protect_state(tmp_path, key):
+    with protect_state(tmp_path, key, run_id="run-1"):
         coordinator = AgentCoordinator()
         coordinator.set_snapshot_path(tmp_path / "agents.json")
         await coordinator.register("root", "agent", parent_id=None)
@@ -266,7 +300,7 @@ async def test_failed_snapshot_does_not_wake_or_queue_message(tmp_path):
 
 
 async def test_inflight_mailbox_survives_concurrent_snapshot(tmp_path, monkeypatch):
-    with protect_state(tmp_path, Sealer()):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
         coordinator = AgentCoordinator()
         graph = tmp_path / "agents.json"
         coordinator.set_snapshot_path(graph)
@@ -299,12 +333,12 @@ async def test_retry_after_session_commit_does_not_duplicate_chat(tmp_path):
         fail = False
 
         def seal(self, purpose, payload):
-            if self.fail and purpose == "agent-graph":
+            if self.fail and purpose.startswith("agent-graph:"):
                 raise RuntimeError("snapshot unavailable")
             return super().seal(purpose, payload)
 
     key = Switching()
-    with protect_state(tmp_path, key):
+    with protect_state(tmp_path, key, run_id="run-1"):
         coordinator = AgentCoordinator()
         coordinator.set_snapshot_path(tmp_path / "agents.json")
         await coordinator.register("root", "agent", parent_id=None)
