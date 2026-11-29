@@ -374,6 +374,45 @@ async def test_a_promotion_keeps_only_its_control_exchange(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("control_id", "queued_as", "kept"),
+    [
+        (_OTHER, None, [_GOOD, _OTHER]),
+        (None, None, [_GOOD]),
+        (_OTHER, "q-0000", [_OTHER]),
+    ],
+    ids=["direct-lead", "direct-lead-no-control", "promoted-lead"],
+)
+async def test_a_promotion_merged_into_a_lead_keeps_what_the_lead_cannot_export(
+    report_state: ReportState,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control_id: str | None,
+    queued_as: str | None,
+    kept: list[str],
+) -> None:
+    await _file(_Marked(set()), http_exchange_ids=[])
+    lead = _filed(report_state)
+    if queued_as:
+        lead["queue_item_id"] = queued_as
+
+    async def duplicate(*_args: Any) -> dict[str, Any]:
+        return {"is_duplicate": True, "duplicate_id": lead["id"]}
+
+    monkeypatch.setattr("strix.report.dedupe.check_duplicate", duplicate)
+    monkeypatch.setattr(f"{__name__}.ReportState", lambda **_: report_state)
+    report = await _promote(
+        _Marked({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, control_id=control_id
+    )
+
+    assert report["id"] == lead["id"]
+    assert report["proof_status"] == "exploited"
+    pairs = report_state.proof_captures[lead["id"]]
+    assert list(pairs) == kept
+    assert all(_MARKER in pair["response"] for pair in pairs.values())
+
+
+@pytest.mark.asyncio
 async def test_captures_follow_updates_and_deletion(report_state: ReportState) -> None:
     client = _Marked({_GOOD, _OTHER})
     await _file(client, http_exchange_ids=[_GOOD])
