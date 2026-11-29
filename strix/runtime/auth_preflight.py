@@ -277,7 +277,7 @@ def _route(url: str) -> tuple[str, str]:
 def _on_login_page(url: str, login_url: str) -> bool:
     try:
         path, fragment = _route(url)
-        same = bool(login_url) and (path, fragment) == _route(login_url)
+        same = bool(login_url) and _origin(url) == _origin(login_url) and (path, fragment) == _route(login_url)
     except ValueError:
         return True
     return same or bool(_LOGIN_PAGE_RE.search(f"{path}#{fragment}"))
@@ -579,9 +579,18 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
     return cat if ok else ""
 
 
-# A visible password input inside a form can still submit credentials. Hidden inputs and
-# password fields outside forms do not by themselves identify a sign-in form.
-LOGIN_FORM_SELECTOR = 'form:has(input[type="password"]:visible)'
+# Query visibility in the browser. Its count command treats unsupported selectors as zero.
+_LOGIN_FORM_JS = (
+    'Array.from(document.querySelectorAll("form input[type=password]"))'
+    '.some(x => x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
+)
+
+
+async def visible_sign_in_form(session: Any, session_name: str) -> bool | None:
+    ok, result = await _run(session, "recon-browser", "--session", session_name, "eval", _LOGIN_FORM_JS)
+    if not ok or result.strip() not in ("true", "false"):
+        return None
+    return result.strip() == "true"
 
 
 async def _verify(
@@ -611,7 +620,7 @@ async def _verify(
 
     # A URL may stay unchanged after an in-place login. Refuse if the form is still
     # visible, or if the browser cannot establish that it is absent.
-    if await _count(session, session_name, LOGIN_FORM_SELECTOR) != 0:
+    if await visible_sign_in_form(session, session_name) is not False:
         return {"authenticated": False, "state_text": "", "checks": {"sign_in_form": True}}
 
     # (2) NON-EMPTY saved session state (real cookies). This is the AUTHENTICATION GATE, so it is
@@ -652,10 +661,13 @@ async def _verify(
         ok, _ = await _run(session, "recon-browser", "--session", session_name, "open", target_url)
         got, url = await _run(session, "recon-browser", "--session", session_name, "get", "url")
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
-        route_allowed = not login_route or (kind in ("element_present", "api_ok") and success_ok is True)
+        route_allowed = not login_route
+        if login_route and kind == "element_present" and success_ok is True and _page_of(url) == _page_of(target_url):
+            fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")
+            route_allowed = fresh and val.lower() in snapshot.lower()
         probe_ok = (ok and got and route_allowed and not _is_known_provider_url(url, flow)
                     and _landing_in_scope(url, flow)
-                    and await _count(session, session_name, LOGIN_FORM_SELECTOR) == 0)
+                    and await visible_sign_in_form(session, session_name) is False)
     checks["protected_probe"] = probe_ok
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none

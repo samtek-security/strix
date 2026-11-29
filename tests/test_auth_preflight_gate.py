@@ -70,6 +70,9 @@ class FakeBrowser:
             out = self.url
         elif args[:2] == ("get", "count"):
             out = str(self.counts.get(args[2], 0))
+        elif args[:1] == ("eval",):
+            visible = self.counts.get("login_form", 0)
+            out = "true" if visible == 1 else "false" if visible == 0 else "invalid"
         elif args[:2] == ("snapshot", "-i"):
             out = "Sign out"
         elif args[:3] == ("network", "requests", "--clear"):
@@ -481,18 +484,19 @@ def test_no_code_is_typed_without_exactly_one_code_page(counts: dict[str, int]) 
 
 def test_in_place_login_accepts_a_success_element_without_a_visible_login_form() -> None:
     browser = FakeBrowser(after_login=LOGIN)
-    result = _run(browser, "element_present:Sign out")
+    result = asyncio.run(ap.preflight_role(browser, {"role": "admin", "login_url": LOGIN,
+        "success_condition": "element_present:Sign out", "username": "a"}, target_url=LOGIN))
     assert result["authenticated"] is True
 
 
 def test_visible_login_form_rejects_in_place_login() -> None:
-    browser = FakeBrowser(after_login=LOGIN, counts={ap.LOGIN_FORM_SELECTOR: 1})
+    browser = FakeBrowser(after_login=LOGIN, counts={"login_form": 1})
     result = _run(browser, "element_present:Sign out")
     assert result["authenticated"] is False
 
 
 def test_failed_login_form_query_refuses_the_login() -> None:
-    browser = FakeBrowser(after_login=LOGIN, counts={ap.LOGIN_FORM_SELECTOR: -1})
+    browser = FakeBrowser(after_login=LOGIN, counts={"login_form": -1})
     result = _run(browser, "element_present:Sign out")
     assert result["authenticated"] is False
 
@@ -501,3 +505,13 @@ def test_login_route_without_declared_success_is_not_confirmed() -> None:
     browser = FakeBrowser(after_login=LOGIN, redirects={TARGET: LOGIN})
     result = _run(browser, "")
     assert result["authenticated"] is False
+
+
+def test_redirect_to_login_route_stays_unconfirmed() -> None:
+    browser = FakeBrowser(after_login=LOGIN, redirects={TARGET: LOGIN})
+    result = _run(browser, "element_present:Sign out")
+    assert result["authenticated"] is False
+
+
+def test_login_route_comparison_includes_origin() -> None:
+    assert not ap._on_login_page(TARGET + "/", "https://idp.example.test/")
