@@ -719,7 +719,7 @@ def _set_global_excludes(global_config: Path, patterns: str) -> None:
     global_config.write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
 
 
-def test_global_excludes_are_honoured_and_counted_as_git_ignored(
+def test_global_excludes_preserve_upload_selection_and_report_archives(
     tmp_path: Path, _isolated_git_config: Path
 ) -> None:
     _set_global_excludes(_isolated_git_config, "*.zip\n")
@@ -729,9 +729,36 @@ def test_global_excludes_are_honoured_and_counted_as_git_ignored(
     manifest = source_upload.select_source(source)
 
     assert [item.archive_name for item in manifest.files] == ["README.md", "app.py"]
-    assert manifest.excluded["git_ignored"] == 2  # ignored.log and the global *.zip
-    assert manifest.excluded["nested_archive"] == 0
+    assert manifest.excluded["git_ignored"] == 1
+    assert manifest.excluded["nested_archive"] == 1
     assert manifest.excluded_total == 3  # plus the hidden .gitignore
+
+    opted_in = source_upload.select_source(source, include_archives=True)
+    assert [item.archive_name for item in opted_in.files] == ["README.md", "app.py"]
+    assert opted_in.excluded["nested_archive"] == 1
+
+
+def test_archives_in_globally_ignored_directory_are_counted_within_cap(
+    tmp_path: Path, _isolated_git_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_global_excludes(_isolated_git_config, "private/\n")
+    source = _git_source(tmp_path / "repo")
+    private = source / "private"
+    private.mkdir()
+    (private / "secret.txt").write_text("secret", encoding="utf-8")
+    (private / "one.zip").write_bytes(b"archive")
+    (private / "disguised").write_bytes(b"PK\x03\x04 archive")
+    (private / "link.zip").symlink_to(private / "one.zip")
+
+    manifest = source_upload.select_source(source, include_archives=True)
+    assert [item.archive_name for item in manifest.files] == ["README.md", "app.py"]
+    assert manifest.excluded["nested_archive"] == 2
+    assert manifest.excluded["git_ignored"] == 2  # ignored.log and private/
+
+    monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 2)
+    capped = source_upload.select_source(source)
+    assert capped.excluded["git_ignored_truncated"] == 1
+    assert capped.excluded_total <= 3  # two ignored entries plus the hidden .gitignore
 
 
 def test_ignored_directory_counts_once_and_classifier_exclusions_are_not_double_counted(

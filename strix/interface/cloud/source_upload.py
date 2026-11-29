@@ -20,7 +20,7 @@ import strix.interface.cloud.http as http  # noqa: PLR0402
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
     from typing import IO, Protocol
 
     class _ScandirIterator(Iterator[os.DirEntry[str]], Protocol):
@@ -384,7 +384,8 @@ def _count_git_ignored(git: str, git_root: Path, source: Path, excluded: Counter
 
     Ignore rules, including the operator's global excludes, stay in force for the
     upload. Counting them keeps the manifest honest about what was never examined.
-    An ignored directory counts once, and counting stops at a fixed cap.
+    An ignored directory counts once; nested archives are counted individually.
+    Counting and directory traversal stop at fixed caps.
     """
     relative_source = source.relative_to(git_root)
     command = [
@@ -410,10 +411,9 @@ def _count_git_ignored(git: str, git_root: Path, source: Path, excluded: Counter
     except OSError as exc:
         raise http.CloudError(f"could not enumerate Git source files: {exc}") from exc
     assert process.stdout is not None
-    count = 0
     truncated = False
     try:
-        count, truncated = _tally_ignored(process.stdout)
+        counts, truncated = _tally_ignored(process.stdout, git_root)
         if truncated:
             process.terminate()
         if process.wait() != 0 and not truncated:
@@ -423,16 +423,65 @@ def _count_git_ignored(git: str, git_root: Path, source: Path, excluded: Counter
         if process.poll() is None:
             process.kill()
             process.wait()
-    if count:
-        excluded["git_ignored"] += count
+    excluded.update(counts)
     if truncated:
         excluded[_TRUNCATED_MARKER] = 1
 
 
-def _tally_ignored(stream: IO[bytes]) -> tuple[int, bool]:
-    """Count ignored entries, stopping at the cap. Returns (count, truncated)."""
+def _ignored_tree(directory: Path) -> Generator[Path, None, None]:
+    """Walk an ignored directory without following symlinks."""
+    stack: list[_ScandirIterator] = []
+    try:
+        stack.append(os.scandir(directory))
+        while stack:
+            try:
+                entry = next(stack[-1])
+            except StopIteration:
+                stack.pop().close()
+                continue
+            path = Path(entry.path)
+            yield path
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(os.scandir(path))
+            except OSError:
+                continue
+    except OSError:
+        return
+    finally:
+        for entries in stack:
+            entries.close()
+
+
+def _ignored_is_archive(path: Path) -> bool:
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+    except OSError:
+        return False
+    return path.name.lower().endswith(_ARCHIVE_SUFFIXES) or _has_archive_magic(path)
+
+
+def _count_ignored_directory(path: Path, counts: Counter[str], raw: int) -> tuple[int, bool]:
+    entries = _ignored_tree(path)
+    try:
+        for entry in entries:
+            raw += 1
+            if raw > MAX_GIT_IGNORED_COUNT * _RAW_RECORD_FACTOR:
+                return raw, True
+            if _ignored_is_archive(entry):
+                if sum(counts.values()) >= MAX_GIT_IGNORED_COUNT:
+                    return raw, True
+                counts["nested_archive"] += 1
+    finally:
+        entries.close()
+    return raw, False
+
+
+def _tally_ignored(stream: IO[bytes], git_root: Path) -> tuple[Counter[str], bool]:
+    """Count ignored entries and archives, stopping at the existing bounds."""
     buffer = b""
-    count = 0
+    counts: Counter[str] = Counter()
     raw = 0
     ignored_dir = b"\0"
     while chunk := stream.read(64 * 1024):
@@ -442,18 +491,28 @@ def _tally_ignored(stream: IO[bytes]) -> tuple[int, bool]:
         for record in records:
             raw += 1
             if raw > MAX_GIT_IGNORED_COUNT * _RAW_RECORD_FACTOR:
-                return count, True
-            # A directory with its own .gitignore also lists its ignored children.
+                return counts, True
             if record.startswith(ignored_dir):
                 continue
-            if count >= MAX_GIT_IGNORED_COUNT:
-                return count, True
-            count += 1
+            if sum(counts.values()) >= MAX_GIT_IGNORED_COUNT:
+                return counts, True
+            relative = _git_relative_path(record, Path())
+            if relative is None:
+                continue
+            path = git_root / relative
             if record.endswith(b"/"):
                 ignored_dir = record
+                counts["git_ignored"] += 1
+                raw, truncated = _count_ignored_directory(path, counts, raw)
+                if truncated:
+                    return counts, True
+            elif _ignored_is_archive(path):
+                counts["nested_archive"] += 1
+            else:
+                counts["git_ignored"] += 1
     if buffer:
         raise http.CloudError("Git returned a malformed ignored-file listing.")
-    return count, False
+    return counts, False
 
 
 def _git_candidate_paths(git: str, git_root: Path, source: Path) -> Iterator[Path]:
