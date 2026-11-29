@@ -13,6 +13,7 @@ implicit allow, matching every tool's behaviour before this module existed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -218,6 +219,23 @@ class ApprovalGateway(Protocol):
     ) -> str: ...
 
     async def poll(self, approval_id: str) -> ApprovalStatus: ...
+
+    async def record_rule(
+        self,
+        *,
+        dedup_key: str,
+        tool_name: str,
+        tool_input_summary: str,
+        rule_id: str,
+        rule_description: str,
+        action: Literal["allow", "deny"],
+    ) -> None: ...
+
+    async def close_timeout(self, approval_id: str) -> None: ...
+
+
+def dedup_key(tool_name: str, input_text: str) -> str:
+    return hashlib.sha256(f"{tool_name}:{input_text}".encode("utf-8", "surrogatepass")).hexdigest()
 
 
 # Context keys a caller populates on the ``context: dict`` passed to

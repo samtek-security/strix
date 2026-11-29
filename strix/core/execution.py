@@ -426,6 +426,8 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
                 approval_id,
                 tool_name,
             )
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(gateway.close_timeout(approval_id), timeout=2)
             return "denied"
         if status == "denied":
             return "denied"
@@ -436,6 +438,8 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
                 tool_name,
                 timeout,
             )
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(gateway.close_timeout(approval_id), timeout=2)
             return "denied"
         await asyncio.sleep(min(_ASK_POLL_INTERVAL_S, remaining))
 

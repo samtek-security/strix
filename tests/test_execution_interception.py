@@ -66,6 +66,7 @@ class _ScriptedGateway:
         self._statuses = list(statuses)
         self.requests: list[dict[str, Any]] = []
         self.polls = 0
+        self.closed: list[str] = []
 
     async def request(
         self,
@@ -94,6 +95,9 @@ class _ScriptedGateway:
         if self._statuses:
             return self._statuses.pop(0)
         return "pending"
+
+    async def close_timeout(self, approval_id: str) -> None:
+        self.closed.append(approval_id)
 
 
 def _ask_rule(pattern: str = "exec_command") -> InterceptionRule:
@@ -201,6 +205,7 @@ async def test_wait_for_human_decision_times_out_and_pings_report() -> None:
 
     assert outcome == "denied"
     assert gateway.polls >= 1
+    assert gateway.closed == ["approval-1"]
     assert any("exec_command" in p for p in pings)
 
 
