@@ -162,6 +162,7 @@ class _PooledConnectionSession(SQLiteSession):
             super()._insert_items(conn, items)
             return
         try:
+            _verify_session_marker(conn, sealer)
             conn.execute(
                 "INSERT OR IGNORE INTO agent_sessions (session_id) VALUES (?)", (self.session_id,)
             )
@@ -194,6 +195,8 @@ class _PooledConnectionSession(SQLiteSession):
 
         def read() -> list[TResponseInputItem]:
             with self._locked_connection() as conn:
+                self._session_sealer()
+                _verify_session_marker(conn, sealer)
                 bound = resolve_session_limit(limit, self.session_settings)
                 if bound is None:
                     rows = conn.execute(
@@ -223,6 +226,8 @@ class _PooledConnectionSession(SQLiteSession):
             with self._locked_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
                     row = conn.execute(
                         "SELECT id, message_data FROM agent_messages "
                         "WHERE session_id=? ORDER BY id DESC LIMIT 1",
@@ -242,11 +247,33 @@ class _PooledConnectionSession(SQLiteSession):
         return await asyncio.to_thread(pop)
 
     async def clear_session(self) -> None:
-        self._session_sealer()
-        await super().clear_session()
+        sealer = self._session_sealer()
+        if sealer is None:
+            await super().clear_session()
+            return
+
+        def clear() -> None:
+            with self._locked_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
+                    conn.execute(
+                        "DELETE FROM agent_messages WHERE session_id=?", (self.session_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM agent_sessions WHERE session_id=?", (self.session_id,)
+                    )
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+
+        await asyncio.to_thread(clear)
 
     async def replace_protected_items(self, items: list[TResponseInputItem]) -> None:
-        if self._session_sealer() is None:
+        sealer = self._session_sealer()
+        if sealer is None:
             raise ValueError("session is not protected")
         items = await self._redact_for_storage(items)
 
@@ -254,6 +281,8 @@ class _PooledConnectionSession(SQLiteSession):
             with self._locked_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
                     conn.execute(
                         "DELETE FROM agent_messages WHERE session_id=?", (self.session_id,)
                     )
@@ -282,6 +311,8 @@ class _PooledConnectionSession(SQLiteSession):
             with self._locked_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
                     for item, message_id in zip(items, message_ids, strict=True):
                         digest = (
                             hashlib.sha256(message_id.encode()).hexdigest() if message_id else None

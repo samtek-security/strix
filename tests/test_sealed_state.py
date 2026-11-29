@@ -223,6 +223,22 @@ async def test_failed_replacement_preserves_protected_history(tmp_path):
         session.close()
 
 
+async def test_key_change_cannot_append_or_clear_history(tmp_path):
+    key = Sealer()
+    with protect_state(tmp_path, key):
+        session = open_agent_session("root", tmp_path / "agents.db")
+        await session.add_items([{"role": "user", "content": "original"}])
+        original_key = key.cipher
+        key.cipher = AESGCM.generate_key(bit_length=256)
+        with pytest.raises(InvalidTag):
+            await session.add_items([{"role": "user", "content": "replacement"}])
+        with pytest.raises(InvalidTag):
+            await session.clear_session()
+        key.cipher = original_key
+        assert (await session.get_items()) == [{"role": "user", "content": "original"}]
+        session.close()
+
+
 async def test_failed_snapshot_does_not_wake_or_queue_message(tmp_path):
     class Switching(Sealer):
         fail = False
