@@ -203,6 +203,22 @@ def test_totp_uses_the_seed_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None
     assert browser.sent("fill") == [("fill", ap._CODE_FIELD, ap._totp_code(SEED, now=59.0))]
 
 
+def test_totp_code_is_derived_after_the_page_settles(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [59.0]
+    monkeypatch.setattr(ap.time, "time", lambda: clock[0])
+
+    class SlowPage(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            if "networkidle" in command:
+                clock[0] += 45
+            return await super().exec(*command, shell=shell, **kwargs)
+
+    browser = SlowPage(counts={ap._CODE_FIELD: 1})
+    asyncio.run(ap._complete_totp(browser, {}, "recon-admin", SEED))
+
+    assert browser.sent("fill") == [("fill", ap._CODE_FIELD, ap._totp_code(SEED, now=104.0))]
+
+
 def test_totp_ignores_the_host_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RECON_TOTP_ADMIN", SEED)
     browser = FakeBrowser(counts={ap._CODE_FIELD: 1})

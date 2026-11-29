@@ -684,7 +684,7 @@ async def _complete_email_mfa(
             return False, "email MFA: the magic link is on an excluded path"
         ok, _ = await _run(session, "recon-browser", "--session", session_name, "open", factor.link)
         return ok, ("email MFA: magic-link opened" if ok else "email MFA: failed to open magic-link")
-    problem = await _enter_code(session, flow, session_name, factor.otp)
+    problem = await _enter_code(session, flow, session_name, lambda: factor.otp)
     if problem:
         return False, f"email MFA: {problem}"
     return True, "email MFA: OTP entered"
@@ -699,8 +699,11 @@ async def _count(session: Any, session_name: str, selector: str) -> int:
         return -1
 
 
-async def _enter_code(session: Any, flow: dict[str, Any], session_name: str, code: str) -> str:
-    """Fill and submit a one-time code. Returns "" or what stopped it."""
+async def _enter_code(
+    session: Any, flow: dict[str, Any], session_name: str, code: Callable[[], str],
+) -> str:
+    """Fill and submit a one-time code. Returns "" or what stopped it. ``code`` is read only once
+    the page is ready, so waiting for it cannot use up a time-based code's window."""
     await _settle(session, session_name)
     selector = _text(flow, "otp_selector")
     if not selector:
@@ -712,7 +715,7 @@ async def _enter_code(session: Any, flow: dict[str, Any], session_name: str, cod
             return "could not find a single code field (set otp_selector on the auth flow)"
         selector = _CODE_FIELD
     filled, _ = await _run(
-        session, "recon-browser", "--session", session_name, "fill", selector, code)
+        session, "recon-browser", "--session", session_name, "fill", selector, code())
     if not filled:
         return "could not fill the code field (set otp_selector on the auth flow)"
     await _run(session, "recon-browser", "--session", session_name, "press", "Enter")
@@ -751,10 +754,9 @@ async def _complete_totp(
     """Complete a TOTP second factor deterministically, HOST-SIDE. The caller passes the role's
     brokered seed; it never crosses to the agent and is never logged. Returns (ok, note); never
     raises. Fail-closed: a missing or malformed seed returns False."""
-    code = _totp_code(seed)
-    if not code:
+    if not _totp_code(seed):
         return False, "TOTP MFA: no valid seed for this role (set it via the data-collection form)"
-    problem = await _enter_code(session, flow, session_name, code)
+    problem = await _enter_code(session, flow, session_name, lambda: _totp_code(seed) or "")
     if problem:
         return False, f"TOTP MFA: {problem}"
     return True, "TOTP MFA: code entered"
