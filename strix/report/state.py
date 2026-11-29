@@ -417,6 +417,7 @@ class ReportState:
         method: str | None = None,
         cve: str | None = None,
         cwe: str | None = None,
+        no_cwe_reason: str | None = None,
         code_locations: list[dict[str, Any]] | None = None,
         http_exchange_ids: list[str] | None = None,
         fix_verification: str | None = None,
@@ -485,6 +486,8 @@ class ReportState:
             report["cve"] = cve.strip()
         if cwe:
             report["cwe"] = cwe.strip()
+        if no_cwe_reason:
+            report["no_cwe_reason"] = no_cwe_reason.strip()
         if code_locations:
             report["code_locations"] = code_locations
         if http_exchange_ids:

@@ -135,7 +135,7 @@ async def _file_dependency(agent_id: str) -> dict[str, Any]:
         package_ecosystem="pypi",
         fixed_version="1.0.1",
         manifest_path="requirements.txt",
-        cwe=None,
+        cwe="CWE-1321",
         advisory_cvss=5.0,
         technical_analysis=text,
         fix_effort="low",
@@ -221,6 +221,7 @@ async def test_a_duplicate_promotion_takes_the_queued_class_before_the_promoters
             "counterevidence": "c",
             "severity_change_conditions": "v",
             "fix_effort": "low",
+            "cwe": "CWE-79",
             "cvss_breakdown": {
                 "attack_vector": "N",
                 "attack_complexity": "L",
@@ -294,7 +295,7 @@ async def test_a_queued_candidate_keeps_its_class_through_promotion_by_the_root(
     promoted = await _invoke(
         exploitation.promote_finding,
         "root",
-        {"item_id": queued["item_id"], "status": "lead", "reason": "blocked"},
+        {"item_id": queued["item_id"], "status": "lead", "reason": "blocked", "cwe": "CWE-79"},
     )
 
     report = next(r for r in report_state.vulnerability_reports if r["id"] == promoted["report_id"])

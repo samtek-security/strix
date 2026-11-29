@@ -149,7 +149,7 @@ def _extract_cwe(cwe: str) -> str:
 
 
 def _validate_cwe(cwe: str) -> str | None:
-    if not re.match(r"^CWE-\d+$", cwe):
+    if not re.match(r"^CWE-0*[1-9]\d*$", cwe):
         return f"invalid CWE format: '{cwe}' (expected 'CWE-NNN')"
     return None
 
@@ -365,6 +365,22 @@ def _validate_identifiers(
         if cwe_err:
             errors.append(cwe_err)
     return cve, cwe, errors
+
+
+def _validate_weakness(cwe: str | None, no_cwe_reason: str | None) -> tuple[str | None, list[str]]:
+    """A new report names its CWE, or says why no CWE describes it.
+
+    Returns ``(reason, errors)``. A named CWE wins, so the reason is then dropped.
+    """
+    if str(cwe or "").strip():
+        return None, []
+    reason = str(no_cwe_reason or "").strip()
+    if reason:
+        return reason, []
+    return None, [
+        "cwe is required: give the most specific CWE-NNN for this weakness. Only if no CWE "
+        "describes it, leave cwe out and say why in no_cwe_reason. Never guess an id."
+    ]
 
 
 def _validate_analysis_fields(
@@ -981,6 +997,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     cve: str | None,
     cwe: str | None,
     code_locations: list[dict[str, Any]] | None,
+    no_cwe_reason: str | None = None,
     http_exchange_ids: list[str] | None = None,
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
@@ -1036,6 +1053,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     errors.extend(_validate_fix_verification(parsed_locations, fix_verification))
     cve, cwe, identifier_errors = _validate_identifiers(cve, cwe)
     errors.extend(identifier_errors)
+    no_cwe_reason, weakness_errors = _validate_weakness(cwe, no_cwe_reason)
+    errors.extend(weakness_errors)
     normalized_http_exchange_ids, http_exchange_errors = _normalize_http_exchange_ids(
         http_exchange_ids
     )
@@ -1115,6 +1134,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             "method": method,
             "cve": cve,
             "cwe": cwe,
+            "no_cwe_reason": no_cwe_reason,
             "code_locations": parsed_locations,
             "fix_verification": fix_verification,
             "fix_pr_body": fix_pr_body,
@@ -1257,6 +1277,7 @@ async def create_vulnerability_report(
     proof_signal: dict[str, Any] | None = None,
     auth_role: str | None = None,
     authz_bypass: bool | None = None,
+    no_cwe_reason: str | None = None,
 ) -> str:
     """File a vulnerability report — one report per fully-verified finding.
 
@@ -1547,7 +1568,11 @@ async def create_vulnerability_report(
         endpoint: API path / Git path (e.g. ``/api/login``).
         method: HTTP method when relevant.
         cve: ``CVE-YYYY-NNNNN`` if certain, else omit.
-        cwe: ``CWE-NNN`` (most specific child) if certain, else omit.
+        cwe: ``CWE-NNN`` (most specific child). Required unless
+            ``no_cwe_reason`` says why no CWE describes the weakness.
+            Never guess an id.
+        no_cwe_reason: Only when ``cwe`` is omitted: one sentence on why
+            no CWE describes this weakness.
         code_locations: White-box findings — list of location objects.
         http_exchange_ids: Proxy request IDs that prove this finding.
             Copy these IDs from ``list_requests`` or ``view_request``.
@@ -1741,6 +1766,7 @@ async def create_vulnerability_report(
         method=method,
         cve=cve,
         cwe=cwe,
+        no_cwe_reason=no_cwe_reason,
         code_locations=code_locations,
         http_exchange_ids=http_exchange_ids,
         fix_verification=fix_verification,
@@ -2264,6 +2290,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
     fix_verification: str | None = None,
     contextual_cvss_breakdown: dict[str, str] | None = None,
     contextual_cvss_reasoning: str | None = None,
+    no_cwe_reason: str | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
@@ -2293,6 +2320,8 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
         cwe_err = _validate_cwe(cwe)
         if cwe_err:
             errors.append(cwe_err)
+    no_cwe_reason, weakness_errors = _validate_weakness(cwe, no_cwe_reason)
+    errors.extend(weakness_errors)
 
     fix_effort = (fix_effort or "").strip().lower()
     if fix_effort not in _VALID_FIX_EFFORT:
@@ -2421,6 +2450,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
             cvss=cvss_score if advisory_cvss is not None else None,
             cve=parsed_cve,
             cwe=cwe,
+            no_cwe_reason=no_cwe_reason,
             code_locations=parsed_locations,
             fix_verification=fix_verification,
             finding_class="dependency_cve",
@@ -2481,6 +2511,7 @@ async def create_dependency_report(
     fix_verification: str | None = None,
     contextual_cvss_breakdown: dict[str, str] | None = None,
     contextual_cvss_reasoning: str | None = None,
+    no_cwe_reason: str | None = None,
 ) -> str:
     """File a known-CVE dependency (SCA) finding — one report per CVE x package.
 
@@ -2544,7 +2575,11 @@ async def create_dependency_report(
         assumptions: Exploitability/reachability assumptions & confidence.
         package_ecosystem: e.g. ``npm`` / ``pypi`` / ``maven`` / ``go``.
         fixed_version: First non-vulnerable version, if known.
-        cwe: ``CWE-NNN`` (most specific) if certain, else omit.
+        cwe: ``CWE-NNN`` (most specific). Required unless
+            ``no_cwe_reason`` says why the advisory has no CWE.
+            Never guess an id.
+        no_cwe_reason: Only when ``cwe`` is omitted: one sentence on why
+            no CWE is known for this advisory.
         advisory_cvss: **Required.** Published advisory base score
             (0.0-10.0) — read it off the advisory (trivy CVSS / NVD / GHSA).
             It is the published reference the finding is rated against and
@@ -2658,6 +2693,7 @@ async def create_dependency_report(
         package_ecosystem=package_ecosystem,
         fixed_version=fixed_version,
         cwe=cwe,
+        no_cwe_reason=no_cwe_reason,
         advisory_cvss=advisory_cvss,
         technical_analysis=technical_analysis,
         fix_effort=fix_effort,

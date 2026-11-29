@@ -85,6 +85,7 @@ async def _promote(
         "assumptions": "A",
         "counterevidence": "C",
         "severity_change_conditions": "S",
+        "cwe": "CWE-89",
         "fix_effort": "low",
         "cvss_breakdown": _CVSS,
     }
