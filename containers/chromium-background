@@ -1,0 +1,5 @@
+# Modified by Samtek for Recon. Sourced by /usr/bin/chromium before every launch.
+# The sandbox browser calls nothing on its own, only the pages an agent opens (recon#864). The
+# browser tool passes its own feature flags, which win over any set here, so the settings that must
+# hold are also managed policy (chromium-policy.json). Neither alone is enough.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-background-networking --disable-component-update --component-updater=url-source=http://127.0.0.1:1 --disable-sync --disable-default-apps --disable-client-side-phishing-detection --safebrowsing-disable-auto-update --disable-domain-reliability --metrics-recording-only --disable-breakpad --no-pings"
