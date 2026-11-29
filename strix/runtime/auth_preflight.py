@@ -579,6 +579,11 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
     return cat if ok else ""
 
 
+# A visible password input inside a form can still submit credentials. Hidden inputs and
+# password fields outside forms do not by themselves identify a sign-in form.
+LOGIN_FORM_SELECTOR = 'form:has(input[type="password"]:visible)'
+
+
 async def _verify(
     session: Any, flow: dict[str, Any], session_name: str, state_path: str, target_url: str,
     url_allowed: UrlAllowed | None = None,
@@ -603,6 +608,11 @@ async def _verify(
                 "protected_probe": False,
             },
         }
+
+    # A URL may stay unchanged after an in-place login. Refuse if the form is still
+    # visible, or if the browser cannot establish that it is absent.
+    if await _count(session, session_name, LOGIN_FORM_SELECTOR) != 0:
+        return {"authenticated": False, "state_text": "", "checks": {"sign_in_form": True}}
 
     # (2) NON-EMPTY saved session state (real cookies). This is the AUTHENTICATION GATE, so it is
     # read BEFORE any probe navigates: opening a public target page can itself set an anonymous
@@ -641,9 +651,11 @@ async def _verify(
     if target_url and _may_open(target_url, url_allowed):
         ok, _ = await _run(session, "recon-browser", "--session", session_name, "open", target_url)
         got, url = await _run(session, "recon-browser", "--session", session_name, "get", "url")
-        probe_ok = (ok and got and not _LOGIN_PAGE_RE.search(url or "")
-                    and not _is_known_provider_url(url, flow)
-                    and _landing_in_scope(url, flow))
+        login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
+        route_allowed = not login_route or (kind in ("element_present", "api_ok") and success_ok is True)
+        probe_ok = (ok and got and route_allowed and not _is_known_provider_url(url, flow)
+                    and _landing_in_scope(url, flow)
+                    and await _count(session, session_name, LOGIN_FORM_SELECTOR) == 0)
     checks["protected_probe"] = probe_ok
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none
