@@ -918,6 +918,32 @@ def test_git_listing_error_is_not_masked_by_incomplete_archive_audit(
         source_upload._count_git_ignored(str(wrapper), tmp_path, tmp_path, source_upload.Counter())
 
 
+@pytest.mark.parametrize("failure", ["source_open", "missing_flags"])
+def test_git_listing_error_survives_unavailable_archive_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    wrapper = tmp_path / "git-wrapper"
+    wrapper.write_text("#!/bin/sh\nprintf 'private/\\000'\nexit 128\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    if failure == "source_open":
+
+        def reject_source(_parent_fd: int, _relative: Path) -> int:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_source)
+    else:
+        monkeypatch.delattr(source_upload.os, "O_NOFOLLOW")
+
+    counts, truncated, listing_stopped = source_upload._tally_ignored(
+        io.BytesIO(b"private/\0other.txt\0"), tmp_path, tmp_path
+    )
+    assert counts["git_ignored"] == 2
+    assert truncated
+    assert not listing_stopped
+    with pytest.raises(http.CloudError, match="ignored source paths"):
+        source_upload._count_git_ignored(str(wrapper), tmp_path, tmp_path, source_upload.Counter())
+
+
 def test_ignored_directory_counts_once_and_classifier_exclusions_are_not_double_counted(
     tmp_path: Path,
 ) -> None:

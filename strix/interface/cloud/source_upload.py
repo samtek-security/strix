@@ -518,7 +518,7 @@ def _record_ignored_path(
     record: bytes,
     git_root: Path,
     source: Path,
-    source_fd: int,
+    source_fd: int | None,
     counts: Counter[str],
     directories: list[Path],
 ) -> bool:
@@ -534,6 +534,9 @@ def _record_ignored_path(
         counts["git_ignored"] += 1
         directories.append(path.relative_to(source))
     elif path.is_relative_to(source):
+        if source_fd is None:
+            counts["git_ignored"] += 1
+            return True
         relative = path.relative_to(source)
         try:
             parent_fd = _open_ignored_directory(source_fd, relative.parent)
@@ -549,14 +552,14 @@ def _record_ignored_path(
 
 
 def _tally_ignored_records(
-    stream: IO[bytes], git_root: Path, source: Path, source_fd: int
+    stream: IO[bytes], git_root: Path, source: Path, source_fd: int | None
 ) -> tuple[Counter[str], bool, bool]:
     buffer = b""
     counts: Counter[str] = Counter()
     directories: list[Path] = []
     raw = 0
     ignored_dir = b"\0"
-    incomplete = False
+    incomplete = source_fd is None
     while chunk := stream.read(64 * 1024):
         buffer += chunk
         records = buffer.split(b"\0")
@@ -576,12 +579,13 @@ def _tally_ignored_records(
             )
     if buffer:
         raise http.CloudError("Git returned a malformed ignored-file listing.")
-    raw = 0
-    for directory in directories:
-        raw, truncated = _count_ignored_directory(source_fd, directory, counts, raw)
-        incomplete |= truncated
-        if raw > MAX_GIT_IGNORED_COUNT * _RAW_RECORD_FACTOR:
-            break
+    if source_fd is not None:
+        raw = 0
+        for directory in directories:
+            raw, truncated = _count_ignored_directory(source_fd, directory, counts, raw)
+            incomplete |= truncated
+            if raw > MAX_GIT_IGNORED_COUNT * _RAW_RECORD_FACTOR:
+                break
     return counts, incomplete, False
 
 
@@ -590,16 +594,16 @@ def _tally_ignored(
 ) -> tuple[Counter[str], bool, bool]:
     """Count ignored records and audit archives under the selected source."""
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
-        return Counter(), True, True
+        return _tally_ignored_records(stream, git_root, source, None)
     try:
         root_fd = os.open(git_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
-        return Counter(), True, True
+        return _tally_ignored_records(stream, git_root, source, None)
     try:
         try:
             source_fd = _open_ignored_directory(root_fd, source.relative_to(git_root))
         except OSError:
-            return Counter(), True, True
+            return _tally_ignored_records(stream, git_root, source, None)
         try:
             return _tally_ignored_records(stream, git_root, source, source_fd)
         finally:
