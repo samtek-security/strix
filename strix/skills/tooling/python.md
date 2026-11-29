@@ -99,24 +99,21 @@ The sandbox's Python lives in `/app/.venv`, and it is the active virtualenv
 `requests`, `httpx`, `beautifulsoup4` (`bs4`), `lxml`, `pyjwt` (`jwt`),
 `cryptography`.
 
-To add a one-off dependency for an exploit script, use `uv` (already in the
-image and much faster than pip):
+Agents share the sandbox and its virtualenv. Do not install into `/app/.venv`:
+another agent may need a different version, and some sandboxes mount it
+read-only. Create a separate target for your script instead:
 
 ```bash
-uv pip install --python /app/.venv/bin/python <package>
+PYLIB=$(mktemp -d /tmp/pylib.XXXXXXXX) &&
+printf '%s\n' "$PYLIB" &&
+uv pip install --python /app/.venv/bin/python --target "$PYLIB" <package> &&
+PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}" python3 <name>.py
 ```
 
-Plain `pip install <package>` also works because the venv is active. Install
-before you import, so scripts don't fail with `ModuleNotFoundError`.
-
-Some sandboxes have a read-only root filesystem, and both commands then fail
-with `Read-only file system`. Install into `/tmp` instead, and add it to
-`PYTHONPATH` when you run the script:
-
-```bash
-uv pip install --python /app/.venv/bin/python --target /tmp/pylib <package>
-PYTHONPATH="/tmp/pylib:$PYTHONPATH" python3 <name>.py
-```
+Keep the printed directory path with the script and use it as `PYLIB` in later
+commands. Shell variables do not necessarily persist between commands. Create
+a new directory for each agent or script; never reuse another agent's target.
+Install before importing, so the script does not fail with `ModuleNotFoundError`.
 
 If the package index is unreachable, don't retry. Write the script with the
 pre-installed libraries.
