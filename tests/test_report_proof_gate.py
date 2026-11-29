@@ -15,6 +15,8 @@ from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, PROOF_FAILED_PREFIX
 from strix.tools.reporting.tool import (
     _HTTP_EXCHANGE_UNVERIFIED_WARNING,
+    _do_delete,
+    _do_update,
     create_vulnerability_report,
 )
 
@@ -283,3 +285,25 @@ async def test_a_no_source_report_without_ids_stores_none(report_state: ReportSt
     assert report["proof_status"] == "lead"
     assert report["proof_status_reason"] == NO_EXCHANGE_SOURCE_REASON
     assert not report.get("http_exchange_ids")
+
+
+@pytest.mark.asyncio
+async def test_the_create_result_carries_the_proof_status(report_state: ReportState) -> None:
+    exploited = await _file(_Capture({_GOOD}), http_exchange_ids=[_GOOD])
+    assert exploited["proof_status"] == "exploited"
+    report_state.vulnerability_reports.clear()
+    lead = await _file(_Capture(set()), http_exchange_ids=[])
+    assert lead["proof_status"] == "lead"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_update_and_delete_results_carry_a_leads_proof_status() -> None:
+    lead = await _file(_Capture(set()), http_exchange_ids=[])
+    report_id = lead["report_id"]
+    updated = _do_update(
+        report_id=report_id, update_reason="Narrower impact.", fields={"impact": "Read only."}
+    )
+    assert updated["proof_status"] == "lead"
+    deleted = _do_delete(report_id=report_id, delete_reason="The error is a decoy page.")
+    assert deleted["proof_status"] == "lead"

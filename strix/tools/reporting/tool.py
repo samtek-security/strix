@@ -788,6 +788,7 @@ def _do_update(
         "updated_fields": sorted(changes),
         "severity": updated.get("severity"),
         "cvss_score": updated.get("cvss"),
+        "proof_status": updated.get("proof_status"),
     }
 
 
@@ -869,6 +870,7 @@ def _do_delete(
         "report_id": report_id,
         "title": deleted.get("title"),
         "severity": deleted.get("severity"),
+        "proof_status": deleted.get("proof_status"),
     }
 
 
@@ -946,6 +948,7 @@ def _merge_stronger_proof(
         "report_id": duplicate_id,
         "merged_into": duplicate_id,
         "severity": merged.get("severity"),
+        "proof_status": merged.get("proof_status"),
     }, None
 
 
@@ -1204,6 +1207,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             "report_id": report_id,
             "severity": severity,
             "cvss_score": cvss_score,
+            # A downgraded report is a lead: the card must not show its severity as validated.
+            "proof_status": proof_status,
         }
 
 
