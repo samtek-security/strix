@@ -343,6 +343,9 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
 
 USER root
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# The browser calls nothing on its own: flags the wrapper sources, and policy launch arguments cannot override.
+COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background
+COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 USER pentester

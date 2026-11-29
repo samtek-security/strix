@@ -17,6 +17,9 @@ and do not drop LICENSE.
 
 Material classes of change (not an exhaustive git path list):
 
+- Sandbox image: Chromium background services are turned off through
+  containers/chromium-background and containers/chromium-policy.json (a JSON
+  file, so it carries no inline banner; this entry marks it).
 - Product rebrand: operator-visible strings say "Recon"; CLI entry is `recon`;
   sandbox image is `recon-sandbox`. The internal Python package stays `strix`
   (matches upstream, easier merges).
