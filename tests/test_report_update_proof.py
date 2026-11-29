@@ -774,3 +774,28 @@ async def test_missing_required_exchange_beats_another_lookup_outage(
     assert result["success"] is True
     assert report["proof_status"] == "lead"
     assert report["proof_status_reason"].startswith("proof_invalidated:")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+async def test_required_lookup_deadline_keeps_completed_results(
+    monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [_GOOD]:
+            return set() if missing else {_GOOD}
+        await asyncio.Event().wait()
+        return set()
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.05)
+    ctx = ToolContext(
+        context={"caido_client": _Capture({_GOOD})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    ids, reason = await asyncio.wait_for(exploitation._verify_all(ctx, [_GOOD, _OTHER]), 1)
+    if missing:
+        assert ids is None
+        assert "not found" in reason
+    else:
+        assert ids == [_GOOD, _OTHER]
+        assert "could not be queried" in reason
