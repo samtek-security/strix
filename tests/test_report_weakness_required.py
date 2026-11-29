@@ -13,7 +13,11 @@ from strix.report import state as report_state_module
 from strix.report.state import ReportState, set_global_report_state
 from strix.report.writer import render_vulnerability_md
 from strix.tools.exploitation import tool as exploitation
-from strix.tools.reporting.tool import _do_create, _do_create_dependency
+from strix.tools.reporting.tool import (
+    _do_create,
+    _do_create_dependency,
+    create_vulnerability_report,
+)
 
 
 if TYPE_CHECKING:
@@ -177,3 +181,13 @@ async def test_the_boundary_drain_says_why_it_names_no_cwe(report_state: ReportS
     assert exploitation.drain_pending_to_leads("out of rounds") == 1
 
     assert report_state.vulnerability_reports[0]["no_cwe_reason"]
+
+
+def test_the_filing_instructions_never_offer_to_leave_an_unsure_cwe_out() -> None:
+    description = " ".join(create_vulnerability_report.description.split())
+    rules = description.split("**CVE / CWE rules**")[1].split("Common CWE references")[0]
+
+    assert "omit the field entirely" not in rules
+    assert "closest CWE" in rules
+    assert "no_cwe_reason" in rules
+    assert "Never invent" in rules

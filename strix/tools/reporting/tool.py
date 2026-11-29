@@ -1460,9 +1460,13 @@ async def create_vulnerability_report(
       ideal condition always holds.
 
     **CVE / CWE rules**: pass the bare ID only (``CVE-2024-1234``,
-    ``CWE-89``) — no name, no parenthetical. Be 100% certain; if
-    unsure, use ``web_search`` to verify the ID before passing, or omit
-    the field entirely. Always prefer the most specific child CWE over
+    ``CWE-89``) — no name, no parenthetical. Never invent an ID.
+    Pass ``cve`` only when certain of it: verify with ``web_search``,
+    else omit it. ``cwe`` is required. If unsure which fits, use
+    ``web_search`` and pass the closest CWE you have verified describes
+    the weakness; do not leave it out for lack of an exact match. Only
+    when no CWE describes the weakness, omit ``cwe`` and say why in
+    ``no_cwe_reason``. Always prefer the most specific child CWE over
     a broad parent (CWE-89 not CWE-74; CWE-78 not CWE-77). Do NOT use
     broad/parent CWEs like CWE-74, CWE-20, CWE-200, CWE-284, or
     CWE-693.

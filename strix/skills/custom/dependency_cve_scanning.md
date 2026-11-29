@@ -2,6 +2,7 @@
 name: dependency-cve-scanning
 description: Supply-chain / SCA playbook — scan repository lockfiles for known dependency CVEs and report them with create_dependency_report (no dynamic PoC required)
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Dependency / Supply-Chain CVE Scanning (SCA)
 
@@ -256,7 +257,9 @@ findings and rejects empty PoC fields):
   contextual breakdown: read it off the advisory (`CVSS` in trivy output, or the
   NVD/GHSA page) and pass the real value. The tool rejects a call that omits it,
   because guessing a score both inflates low CVEs and deflates critical ones.
-- Set `cwe` to the most specific `CWE-NNN` when the advisory names one.
+- Set `cwe` to the most specific `CWE-NNN` the advisory names. If it names none,
+  pass the closest CWE you have verified describes the weakness; if none does,
+  say why in `no_cwe_reason`. Never invent an id.
 - Do NOT cap severity at LOW just because there is no dynamic reproduction — use
   the advisory score.
 - Set `reachability` + `reachability_evidence` from the usage analysis above —
