@@ -62,6 +62,20 @@ def test_document_reports_surfaces_and_outcomes() -> None:
     assert doc["entries"][0]["recorded_by"] == "authz-tester"
 
 
+def test_class_skip_remains_a_gap_without_claiming_review() -> None:
+    skip = _entry(surface="class-skip", risk_area="sqli", outcome="needs_follow_up",
+                  evidence="self_reported_budget_exhausted")
+    doc = _document(entries=[skip], agent_graph=_graph(
+        metadata={"agent-1": {"skills": ["sql_injection"], "task": "review"}}
+    ))
+
+    assert doc["summary"]["surfaces_reviewed"] == 0
+    assert doc["entries"][0]["source"] == "agent_reported"
+    assert {gap["kind"] for gap in doc["gaps"]} >= {
+        "needs_follow_up", "unrecorded_risk_class", "agent_recorded_no_coverage"
+    }
+
+
 def test_ledger_entries_are_labelled_as_agent_reported() -> None:
     """A reader has to be able to tell a self-report from an observation."""
     doc = _document()
