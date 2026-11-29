@@ -53,6 +53,7 @@ from strix.core.sessions import (
     replace_session_items,
     scrub_images_from_items,
     seed_initial_input,
+    session_write_lock,
     strip_all_images_from_session,
 )
 from strix.llm import request_log, turn_retry
@@ -799,6 +800,7 @@ async def respawn_subagents(
     interactive: bool,
     parent_ctx: dict[str, Any],
     root_id: str,
+    resume_instruction: str = "",
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> None:
@@ -854,6 +856,7 @@ async def respawn_subagents(
                 skills=child_skills,
                 initial_input=[],
                 start_parked=start_parked,
+                resume_instruction=resume_instruction,
                 event_sink=event_sink,
                 hooks=hooks,
             )
@@ -1567,6 +1570,7 @@ async def _start_child_runner(
     skills: list[str],
     initial_input: Any,
     start_parked: bool = False,
+    resume_instruction: str = "",
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> None:
@@ -1587,6 +1591,13 @@ async def _start_child_runner(
         resumable=interactive,
         unsettled=not (start_parked and interactive),
     )
+    if resume_instruction:
+        try:
+            async with session_write_lock(session):
+                await session.add_items([{"role": "user", "content": resume_instruction}])
+        except BaseException:
+            await coordinator.mark_turn_settled(child_id)
+            raise
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
     child_ctx["agent_id"] = child_id
