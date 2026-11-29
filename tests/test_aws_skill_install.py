@@ -7,8 +7,11 @@ from pathlib import Path
 
 def test_aws_tool_install_ignores_parent_project_config(tmp_path: Path) -> None:
     skill = (Path(__file__).parents[1] / "strix/skills/cloud/aws.md").read_text()
-    install = next(line.strip().removesuffix(" &&") for line in skill.splitlines()
-                   if line.strip().startswith("uv pip install "))
+    install = next(
+        line.strip().removesuffix(" &&")
+        for line in skill.splitlines()
+        if line.strip().startswith("uv pip install ")
+    )
     args = shlex.split(install)
     assert args[:3] == ["uv", "pip", "install"]
 
@@ -20,7 +23,11 @@ def test_aws_tool_install_ignores_parent_project_config(tmp_path: Path) -> None:
     args[args.index("--python") + 1] = sys.executable
     args[args.index("--target") + 1] = str(target)
     args.extend(["--offline", "--no-cache", "--verbose"])
-    env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("UV_") and key != "RUST_LOG"
+    }
 
     def run(command: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603
