@@ -242,7 +242,7 @@ export default function Sidebar({
               icon={<AlertTriangle className="h-4 w-4" />}
               label="Issues"
               count={issuesCount > 0 || leadsCount > 0 ? issuesCount : undefined}
-              suffix={leadsCount > 0 ? `+ ${leadsCount} ${leadsCount === 1 ? "lead" : "leads"}` : undefined}
+              suffix={leadsCount > 0 ? `+ ${leadsCount} not validated` : undefined}
               active={view === "issues"}
               onClick={() => onSelectView("issues")}
             />

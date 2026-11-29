@@ -394,7 +394,7 @@ export default function App() {
                   {run.vulnerabilities.length > 0
                     ? ` (${run.vulnerabilities.filter(isValidated).length}${
                         run.vulnerabilities.some((v) => !isValidated(v))
-                          ? ` + ${run.vulnerabilities.filter((v) => !isValidated(v)).length} leads`
+                          ? ` + ${run.vulnerabilities.filter((v) => !isValidated(v)).length} not validated`
                           : ""
                       })`
                     : ""}

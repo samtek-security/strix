@@ -258,7 +258,7 @@ def _build_vulnerability_stats(stats_text: Text, report_state: Any) -> None:
 
         if leads:
             lead_text = Text()
-            lead_text.append("LEADS: ", style="dim white")
+            lead_text.append("NOT VALIDATED: ", style="dim white")
             lead_text.append(str(leads), style="bold dim white")
             severity_parts.append(lead_text)
 
@@ -430,7 +430,7 @@ def build_live_stats_text(report_state: Any) -> Text:
 
         if leads:
             lead_text = Text()
-            lead_text.append("LEADS: ", style="dim white")
+            lead_text.append("NOT VALIDATED: ", style="dim white")
             lead_text.append(str(leads), style="bold dim white")
             severity_parts.append(lead_text)
 

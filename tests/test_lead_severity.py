@@ -77,7 +77,7 @@ def test_pdf_prints_a_report_with_no_proof_status_as_unverified(
     text = " ".join(" ".join(page.extract_text() for page in pdf.pages).split())
     assert "Old injection (unverified)" in text
     assert "CLAIMED CRITICAL" in text
-    assert "0 validated findings across this assessment, plus 1 leads or unverified" in text
+    assert "0 validated findings across this assessment, plus 1 not validated" in text
 
 
 def test_a_downgraded_lead_does_not_trip_fail_on() -> None:
@@ -203,7 +203,7 @@ def _mixed_run(base: Path) -> Path:
 def test_pdf_summary_counts_leads_apart_and_marks_the_lead_heading(tmp_path: Path) -> None:
     pdf = PdfReader(BytesIO(generate_report_pdf(_mixed_run(tmp_path))))
     text = " ".join(" ".join(page.extract_text() for page in pdf.pages).split())
-    assert "1 validated findings across this assessment, plus 1 leads or unverified" in text
+    assert "1 validated findings across this assessment, plus 1 not validated" in text
     assert "Unproven injection (lead, not validated)" in text
     assert text.count("(lead, not validated)") == 1
 
@@ -223,4 +223,4 @@ def test_cli_summaries_count_leads_apart(build: Any) -> None:
     )
     text = build(state).plain
     assert "CRITICAL: 1" in text
-    assert "LEADS: 1" in text
+    assert "NOT VALIDATED: 1" in text

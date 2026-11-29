@@ -120,7 +120,7 @@ export default function ReportListRenderer({ toolName, result }: ToolRendererPro
         )}
         {leadCount > 0 && (
           <span className="text-[13px] text-[#bbb] border border-dashed border-[#777] rounded px-1.5">
-            {leadCount} {leadCount === 1 ? "lead" : "leads"}, not validated
+            {leadCount} not validated
           </span>
         )}
       </div>

@@ -630,7 +630,7 @@ def _overview_flowables(
         Spacer(1, 10),
         Paragraph(
             f"<b>{total - leads}</b> validated findings across this assessment"
-            + (f", plus <b>{leads}</b> leads or unverified findings." if leads else "."),
+            + (f", plus <b>{leads}</b> not validated." if leads else "."),
             styles["body"],
         ),
     ]
