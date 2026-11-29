@@ -135,6 +135,20 @@ def test_roles_get_isolated_sessions_with_the_engines_names() -> None:
     assert "`--session recon-user`" in ap.preflight_instruction(results)
 
 
+@pytest.mark.parametrize("roles", [("a b", "a-b"), ("ß", "ss")])
+def test_roles_that_would_share_a_credential_are_both_refused(roles: tuple[str, str]) -> None:
+    browser = FakeBrowser()
+    flows = [
+        {"role": role, "login_url": LOGIN, "success_condition": "url_contains:/dashboard"}
+        for role in roles
+    ]
+
+    results = asyncio.run(ap.run_auth_preflight(browser, flows, target_url=TARGET))
+
+    assert [r["session_collision"] for r in results] == [True, True]
+    assert browser.shell == []
+
+
 @pytest.mark.parametrize("excluded", [LOGIN, TARGET, TARGET + "/api/me"])
 def test_a_role_that_needs_an_excluded_url_sends_nothing(excluded: str) -> None:
     browser = FakeBrowser()

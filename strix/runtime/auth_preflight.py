@@ -1083,8 +1083,8 @@ def _plan_flows(auth_flows: list[Any]) -> tuple[dict[str, dict[str, Any]], dict[
     ``chosen``: ONE flow per exact role name - the first that CAN log in (has a login_url), else
     the first. A header/api-key flow listed ahead of the browser flow for the same role must not
     cause the usable browser flow to be skipped.
-    ``members``: the distinct role names per session slug. Roles whose names slug alike also
-    share a brokered credential env var and a browser session, so logging the first in would
+    ``members``: the distinct role names per credential env var. Roles whose names slug alike, or
+    differ only by what upper-casing folds together, share that brokered credential, so logging the first in would
     already leave it racing the others' credential; every colliding role is refused up front."""
     chosen: dict[str, dict[str, Any]] = {}
     members: dict[str, list[str]] = {}
@@ -1095,7 +1095,7 @@ def _plan_flows(auth_flows: list[Any]) -> tuple[dict[str, dict[str, Any]], dict[
         current = chosen.get(name)
         if current is None or (not _text(current, "login_url") and _text(flow, "login_url")):
             chosen[name] = flow
-        names = members.setdefault(_slug(name), [])
+        names = members.setdefault(_cred_env(name), [])
         if name not in names:  # the same role name twice is one identity, not a collision
             names.append(name)
     return chosen, members
@@ -1120,15 +1120,14 @@ def _pre_login_verdict(
         logger.warning("auth preflight: ignoring a duplicate flow for role %r", role)
         return True, None
     slug = _slug(role)
-    if len(members[slug]) > 1:
-        others = ", ".join(f"'{r}'" for r in members[slug] if r != role) or "another role"
-        logger.error("auth preflight: role %r collides with %s on session name recon-%s",
-                     role, others, slug)
+    if len(members[_cred_env(role)]) > 1:
+        others = ", ".join(f"'{r}'" for r in members[_cred_env(role)] if r != role) or "another role"
+        logger.error("auth preflight: role %r collides with %s on %s", role, others,
+                     _cred_env(role))
         return False, {
             "role": role, "session_name": f"recon-{slug}", "state_path": "",
             "authenticated": False, "checks": {}, "session_collision": True,
-            "reason": f"role name collides with {others} on session recon-{slug}; "
-                      f"rename one of them",
+            "reason": f"role name collides with {others} on {_cred_env(role)}; rename one of them",
         }
     return False, None
 
