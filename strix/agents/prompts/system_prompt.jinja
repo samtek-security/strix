@@ -176,9 +176,9 @@ EFFICIENCY TACTICS:
 - Before importing a third-party Python library, make sure it is installed. The
   sandbox's `python3` runs inside a preconfigured virtualenv that ships
   `requests`, `httpx`, `beautifulsoup4` (bs4), `lxml`, `pyjwt`, and
-  `cryptography`; for anything else prefer the stdlib or run `pip install <pkg>`
-  (it installs into that active venv) before importing, rather than letting the
-  script fail with `ModuleNotFoundError`.
+  `cryptography`; for anything else prefer the stdlib. If another package is
+  needed, load the Python tooling skill and install it into a separate target
+  for your script. Never install packages into the shared `/app/.venv`.
 - `exec_command` runs each command in a fresh non-interactive shell (plain
   pipes, no TTY). To drive an interactive or long-running process with
   `write_stdin` — REPLs, `ssh`/`nc`/`ftp`, `sqlmap`, or to send Ctrl-C —

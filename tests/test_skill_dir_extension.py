@@ -181,6 +181,15 @@ def test_system_prompt_renders_skill_descriptions() -> None:
     assert "- technologies/firebase: Firebase security testing covering" in prompt
 
 
+def test_system_prompt_keeps_package_installs_out_of_shared_venv() -> None:
+    prompt = render_system_prompt(scan_mode="quick", is_root=True)
+
+    assert "load the Python tooling skill" in prompt
+    assert "install it into a separate target" in prompt
+    assert "Never install packages into the shared `/app/.venv`" in prompt
+    assert "pip install <pkg>" not in prompt
+
+
 def test_system_prompt_omits_empty_skill_description(tmp_path: Path) -> None:
     _write_skill(tmp_path, "extra", "widget", "---\nname: widget\ndescription:\n---\nwidget body")
     register_skill_dir(tmp_path)
