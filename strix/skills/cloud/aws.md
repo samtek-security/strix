@@ -219,7 +219,7 @@ Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`p
   git clone https://github.com/andresriancho/enumerate-iam && cd enumerate-iam
   PYLIB=$(mktemp -d /tmp/pylib.XXXXXXXX) &&
   printf '%s\n' "$PYLIB" &&
-  uv pip install --python /app/.venv/bin/python --target "$PYLIB" -r requirements.txt &&
+  uv pip install --no-config --python /app/.venv/bin/python --target "$PYLIB" -r requirements.txt &&
   PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}" python3 enumerate-iam.py --access-key AKIA... --secret-key ...
   ```
   Keep the printed path as `PYLIB` for later runs; shell variables may not persist.
