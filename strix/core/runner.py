@@ -67,6 +67,7 @@ from strix.core.interception import (
     INTERCEPTION_RULES_KEY,
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
+from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
@@ -573,8 +574,8 @@ async def _run_scan(
     root_id: str | None = None
     if is_resume:
         try:
-            snap = json.loads(agents_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            snap = json.loads(read_snapshot(agents_path))
+        except (OSError, ValueError) as exc:
             raise RuntimeError(
                 f"Cannot resume scan {scan_id}: agents.json is unreadable: {exc}",
             ) from exc

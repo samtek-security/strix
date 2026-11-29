@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from strix.core.sealed_state import is_sealed, seal_bytes, sealer_for
 from strix.core.sessions import session_write_lock
 from strix.llm import redaction, turn_retry
 
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
 
     from agents.items import TResponseInputItem
     from agents.memory import Session
+
+    from strix.core.sealed_state import StateSealer
 
 
 logger = logging.getLogger(__name__)
@@ -90,6 +93,8 @@ class AgentCoordinator:
         self._parent_notified: set[str] = set()
         self._lock = asyncio.Lock()
         self._snapshot_path: Path | None = None
+        self._snapshot_protected = False
+        self._snapshot_sealer: StateSealer | None = None
         self.is_shutting_down = False
         self.root_finish_tool = "finish_scan"
         self._budget_stopped = False
@@ -104,6 +109,12 @@ class AgentCoordinator:
         self._set_budget_limit: Callable[[float | None], None] | None = None
 
     def set_snapshot_path(self, path: Path) -> None:
+        self._snapshot_sealer = sealer_for(path)
+        self._snapshot_protected = self._snapshot_sealer is not None
+        if path.exists():
+            marked = is_sealed(path.read_bytes())
+            if marked != self._snapshot_protected:
+                raise ValueError("snapshot protection does not match the configured sealer")
         self._snapshot_path = path
 
     def mark_shutting_down(self) -> None:
@@ -550,6 +561,12 @@ class AgentCoordinator:
         items = [self._message_to_session_item(m) for m in queued]
         if items:
             if session is None:
+                if self._snapshot_protected:
+                    async with self._lock:
+                        runtime.mailbox = queued + runtime.mailbox
+                        self.pending_counts[agent_id] = self.pending_counts.get(agent_id, 0) + count
+                    await self._maybe_snapshot()
+                    raise RuntimeError("protected agent has no session")
                 logger.warning(
                     "agent %s has no SDK session attached; %d queued messages were not persisted",
                     agent_id,
@@ -560,6 +577,14 @@ class AgentCoordinator:
                     async with session_write_lock(session):
                         await session.add_items(items)
                 except Exception:
+                    if self._snapshot_protected:
+                        async with self._lock:
+                            runtime.mailbox = queued + runtime.mailbox
+                            self.pending_counts[agent_id] = (
+                                self.pending_counts.get(agent_id, 0) + count
+                            )
+                        await self._maybe_snapshot()
+                        raise
                     logger.exception(
                         "failed to append %d queued messages to the session of %s",
                         len(items),
@@ -811,7 +836,8 @@ class AgentCoordinator:
         state this is copied from is left untouched, so a live agent keeps
         acting on the real value; only a process that resumes from disk after
         this point sees the scrubbed copy, same as the already-redacted
-        ``errors`` field.
+        ``errors`` field. A protected operator chat retains its content for
+        resume, except for registered internal secrets.
         """
         async with self._lock:
             return {
@@ -833,7 +859,14 @@ class AgentCoordinator:
                 "wait_kinds": dict(self.wait_kinds),
                 "mailboxes": {
                     aid: [
-                        cast("dict[str, Any]", redaction.redact_structure(dict(m)))
+                        cast(
+                            "dict[str, Any]",
+                            redaction.redact_literals_in_structure(dict(m))
+                            if self._snapshot_protected
+                            and m.get("from") == "user"
+                            and m.get("type") == "chat"
+                            else redaction.redact_structure(dict(m)),
+                        )
                         for m in runtime.mailbox
                     ]
                     for aid, runtime in self.runtimes.items()
@@ -882,13 +915,17 @@ class AgentCoordinator:
         path = self._snapshot_path
         if path is None:
             return
+        sealer = sealer_for(path)
+        if self._snapshot_sealer is not sealer:
+            raise ValueError("snapshot protection changed while open")
         try:
             data = await self.snapshot()
-            payload = json.dumps(data, ensure_ascii=False, default=str)
+            payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+            if sealer is not None:
+                payload = seal_bytes(sealer, "agent-graph", payload)
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
+                mode="wb",
                 dir=str(path.parent),
                 prefix=f".{path.name}.",
                 suffix=".tmp",
@@ -898,6 +935,8 @@ class AgentCoordinator:
                 tmp_path = Path(tmp.name)
             tmp_path.replace(path)
         except Exception:
+            if self._snapshot_protected:
+                raise
             logger.exception("coordinator snapshot to %s failed", path)
 
 
