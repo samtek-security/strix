@@ -506,6 +506,9 @@ async def _run_scan(
     budget), since this function has no notion of one.
     """
 
+    if not isinstance(interception_deny_first, bool):
+        raise ValueError("interception_deny_first must be a boolean")  # noqa: TRY004
+
     def report(phase: str) -> None:
         if status_sink is not None:
             status_sink(phase)
