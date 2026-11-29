@@ -32,7 +32,8 @@ Material classes of change (not an exhaustive git path list):
 - Auth preflight / mailbox / host-side session contracts.
 - Model turns that yield nothing (empty at the output limit, or timed out)
   get one changed retry and then fail: llm/turn_retry.py. A stream that stalls
-  after partial output fails the turn, counted, and is not sent again.
+  after partial output fails the turn, counted, and is not sent again. A reply
+  whose stream stays open after its terminal event is logged as the reply.
 - Recon scan entrypoint: core/runner.py adds run_recon_scan, a superset of
   upstream's run_strix_scan that threads the trusted-egress gateway policy into
   the sandbox and runs the engine's deterministic coverage worker before
