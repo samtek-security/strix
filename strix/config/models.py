@@ -288,7 +288,8 @@ class _TurnGuardModel(Model):
     Stalled streams: a turn that emits a few tokens and then goes silent is
     not covered by the request timeout, which resets on any byte (keepalives
     included). ``LLM_STREAM_IDLE_TIMEOUT`` bounds the gap between events so the
-    turn fails instead of hanging, and the existing retry path replays it.
+    turn fails instead of hanging; :mod:`strix.llm.turn_retry` decides what
+    follows.
     ``LLM_STREAM_FIRST_EVENT_TIMEOUT`` and ``LLM_STREAM_TOTAL_TIMEOUT`` bound
     the first event and the whole stream.
     """

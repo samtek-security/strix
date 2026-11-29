@@ -38,7 +38,7 @@ from strix.llm import turn_retry
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
     from agents.models.interface import Model
@@ -365,22 +365,92 @@ async def test_every_paid_reply_reaches_the_usage_ledger(
 
 
 @pytest.mark.asyncio
-async def test_a_stall_after_output_is_not_retried_inside_the_turn(
-    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("model", ["gw-model", "litellm/openai/gw-model"])
+async def test_a_stall_after_output_is_sent_once_and_fails_by_name(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str
 ) -> None:
-    # Mixing a second reply into a half-delivered one would corrupt the turn, so
-    # the loop replays it as before, within the same bound.
     monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
     monkeypatch.setattr(loader, "_cached", None)
-    monkeypatch.setattr(turn_retry, "MAX_RETRIES_PER_AGENT", 2)
     stub.script = ["half"]
+    coordinator = AgentCoordinator()
+    coordinator.set_snapshot_path(tmp_path / "agents.json")
+
+    exc = await _run(stub, coordinator, model=model)
+
+    assert isinstance(exc, turn_retry.TurnFailedError)
+    assert len(stub.bodies) == 1
+    assert coordinator.statuses["root"] == "failed"
+    assert turn_retry.STALLED in coordinator.errors["root"]
+    assert coordinator.turn_retries.stalls == {"root": 1}
+    assert coordinator.turn_retries.counts() == {}
+    restored = AgentCoordinator()
+    await restored.restore(json.loads((tmp_path / "agents.json").read_text()))
+    assert restored.turn_retries.stalls == {"root": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_stream_timeout_after_output_is_a_stall(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # LiteLLM reports a request timeout that ends a stream as a 503 around it.
+    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "0")
+    monkeypatch.setattr(loader, "_cached", None)
+    stub.script = ["half"]
+    coordinator = AgentCoordinator()
+
+    await _run(
+        stub,
+        coordinator,
+        model="litellm/openai/gw-model",
+        settings=ModelSettings(extra_args={"timeout": 1}),
+    )
+
+    assert len(stub.bodies) == 1
+    assert turn_retry.STALLED in coordinator.errors["root"]
+    assert coordinator.turn_retries.stalls == {"root": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_changed_retry_that_stalls_after_output_fails_by_name(
+    stub: _Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_STREAM_IDLE_TIMEOUT", "1")
+    monkeypatch.setattr(loader, "_cached", None)
+    stub.script = ["silent", "half"]
     coordinator = AgentCoordinator()
 
     await _run(stub, coordinator)
 
-    assert len(stub.bodies) == 3
-    assert all("reasoning_effort" not in body for body in stub.bodies)
-    assert "retry limit reached" in coordinator.errors["root"]
+    assert len(stub.bodies) == 2
+    assert turn_retry.STALLED in coordinator.errors["root"]
+    assert coordinator.turn_retries.stalls == {"root": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_finished_reply_whose_stream_stays_open_is_not_a_stall() -> None:
+    done = ResponseCompletedEvent(
+        type="response.completed",
+        sequence_number=0,
+        response=_response(status="completed", output_tokens=10, cached=0),
+    )
+
+    async def attempt(_settings: ModelSettings) -> AsyncIterator[Any]:
+        yield SimpleNamespace(type="response.output_text.delta")
+        yield done
+        raise TimeoutError("model stream hit stream_idle_timeout (1s)")
+
+    ledger = turn_retry.RetryLedger()
+    scope = turn_retry.Scope(ledger, "root", lambda _exc: False)
+
+    events = [
+        event
+        async for event in turn_retry.stream_once_changed(
+            scope, ModelSettings(), attempt, takes_effort=True
+        )
+    ]
+
+    assert events[-1] is done
+    assert ledger.stalls == {}
 
 
 def _response(*, status: str, output_tokens: int, cached: int) -> Response:
