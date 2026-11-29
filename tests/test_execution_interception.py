@@ -100,6 +100,51 @@ class _ScriptedGateway:
         self.closed.append(approval_id)
 
 
+class _StructuredGateway(_ScriptedGateway):
+    def __init__(self, statuses: list[str]) -> None:
+        super().__init__(statuses)
+        self.calls: list[dict[str, Any]] = []
+
+    async def request_for_call(
+        self, *, agent_id: str, call_id: str, arguments: dict[str, Any], **kwargs: Any
+    ) -> str:
+        self.calls.append({"agent_id": agent_id, "call_id": call_id, "arguments": arguments})
+        return await self.request(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_structured_gateway_receives_each_call_with_its_agent_and_arguments() -> None:
+    gateway = _StructuredGateway(["approved", "approved"])
+    context = {
+        "agent_id": "agent-a",
+        INTERCEPTION_RULES_KEY: [_ask_rule()],
+        APPROVAL_GATEWAY_KEY: gateway,
+    }
+    items = [
+        _FakeApprovalItem(
+            tool_name="exec_command", raw_item={"call_id": call_id, "arguments": '{"cmd":"same"}'}
+        )
+        for call_id in ("call-1", "call-2")
+    ]
+    state = await _resolve_interruptions(
+        _FakeInterruptedStream(items), context=context, report=None
+    )
+    assert len(state.approved) == 2
+    assert gateway.calls == [
+        {"agent_id": "agent-a", "call_id": "call-1", "arguments": {"cmd": "same"}},
+        {"agent_id": "agent-a", "call_id": "call-2", "arguments": {"cmd": "same"}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_missing_call_identity_falls_back_to_an_ordinary_ask() -> None:
+    gateway = _StructuredGateway(["denied"])
+    context = {INTERCEPTION_RULES_KEY: [_ask_rule()], APPROVAL_GATEWAY_KEY: gateway}
+    await _resolve_interruptions(_FakeInterruptedStream([_item()]), context=context, report=None)
+    assert not gateway.calls
+    assert len(gateway.requests) == 1
+
+
 def _ask_rule(pattern: str = "exec_command") -> InterceptionRule:
     return InterceptionRule(
         id="ask-1", field="tool_name", pattern=pattern, action="ask", description="risky"

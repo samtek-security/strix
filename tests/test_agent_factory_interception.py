@@ -73,6 +73,16 @@ async def test_function_tool_deny_needs_approval_is_false() -> None:
 
 
 @pytest.mark.asyncio
+async def test_later_deny_blocks_call_before_earlier_ask() -> None:
+    wrapped = factory._with_function_tool_interception(_tool())
+    ctx = _ctx([_ask_rule(), _deny_rule()])
+    needs = wrapped.needs_approval
+    assert callable(needs)
+    assert await needs(ctx, {"cmd": "ls"}, "call-1") is False
+    assert "deny-1" in await wrapped.on_invoke_tool(ctx, '{"cmd":"ls"}')
+
+
+@pytest.mark.asyncio
 async def test_function_tool_ask_sets_needs_approval_true() -> None:
     wrapped = factory._with_function_tool_interception(_tool())
     needs = wrapped.needs_approval

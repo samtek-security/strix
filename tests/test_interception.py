@@ -74,19 +74,30 @@ def test_invalid_regex_is_skipped_not_raised() -> None:
     assert decision.rule.id == "fallback"
 
 
-def test_first_match_wins_in_list_order() -> None:
+def test_deny_beats_an_earlier_allow_or_ask() -> None:
     rules = [
         _rule("allow-read", pattern="view_", action="allow"),
         _rule("deny-everything-else", pattern="", action="deny"),
     ]
     allowed = evaluate(rules, "view_request", "{}")
     assert allowed is not None
-    assert allowed.rule.id == "allow-read"
-    assert allowed.action == "allow"
+    assert allowed.rule.id == "deny-everything-else"
+    assert allowed.action == "deny"
 
     decision = evaluate(rules, "exec_command", "{}")
     assert decision is not None
     assert decision.rule.id == "deny-everything-else"
+
+    ask = _rule("ask", pattern="view_", action="ask")
+    assert evaluate([ask, rules[1]], "view_request", "{}").action == "deny"
+
+
+def test_first_non_deny_match_wins() -> None:
+    rules = [
+        _rule("ask", pattern="view_", action="ask"),
+        _rule("allow", pattern="view_", action="allow"),
+    ]
+    assert evaluate(rules, "view_request", "{}").rule.id == "ask"
 
 
 def test_context_helpers_default_safely() -> None:

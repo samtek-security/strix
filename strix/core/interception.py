@@ -7,8 +7,8 @@ Recon supplies rules compiled from an engagement's signed RoE and an
 :class:`ApprovalGateway` that talks to its control plane; this module knows
 nothing about either.
 
-Rules are evaluated in list order; the first match wins. No match is an
-implicit allow, matching every tool's behaviour before this module existed.
+Any matching deny wins. Otherwise rules are evaluated in list order. No match
+is an implicit allow, matching every tool's behaviour before this module existed.
 """
 
 from __future__ import annotations
@@ -177,7 +177,7 @@ def evaluate(
     *,
     verbatim: bool = False,
 ) -> InterceptionDecision | None:
-    """Return the first matching rule's decision, or ``None`` for an implicit allow.
+    """Return a matching deny, then the first other match, or ``None``.
 
     Function-tool arguments are JSON and are matched in their canonical form.
     ``verbatim=True`` is for a native custom tool's payload, which is opaque text
@@ -188,10 +188,15 @@ def evaluate(
         return None
     if not verbatim:
         tool_input_text = canonical_tool_input(tool_input_text)
+    first = None
     for rule in rules:
         if _rule_matches(rule, tool_name, tool_input_text):
-            return InterceptionDecision(rule=rule, action=rule.action)
-    return None
+            decision = InterceptionDecision(rule=rule, action=rule.action)
+            if rule.action == "deny":
+                return decision
+            if first is None:
+                first = decision
+    return first
 
 
 ApprovalStatus = Literal["pending", "approved", "denied"]
@@ -232,6 +237,22 @@ class ApprovalGateway(Protocol):
     ) -> None: ...
 
     async def close_timeout(self, approval_id: str) -> None: ...
+
+
+class StructuredApprovalGateway(ApprovalGateway, Protocol):
+    async def request_for_call(
+        self,
+        *,
+        agent_id: str,
+        call_id: str,
+        arguments: dict[str, Any],
+        dedup_key: str,
+        tool_name: str,
+        tool_input_summary: str,
+        rule_id: str,
+        rule_description: str,
+        ttl_seconds: float,
+    ) -> str: ...
 
 
 def dedup_key(tool_name: str, input_text: str) -> str:
