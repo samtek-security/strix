@@ -98,6 +98,23 @@ def test_shared_gap_helper_ignores_skip_rows() -> None:
     ]
 
 
+def test_skip_case_variants_and_later_evidence() -> None:
+    skip = _entry(
+        surface="Class-Skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    review = _entry(surface="/login", risk_area="sqli: login", outcome="no_issue_found")
+    doc = _document(entries=[skip])
+    assert doc["summary"]["surfaces_reviewed"] == 0
+    assert any(gap["surface"] == "Class-Skip" for gap in doc["gaps"] if "surface" in gap)
+    for entries, reports in (([skip, review], []), ([skip], [{"class_key": "sqli"}])):
+        doc = _document(entries=entries, vulnerability_reports=reports)
+        assert len(doc["entries"]) == len(entries)
+        assert not any(gap.get("surface") == "Class-Skip" for gap in doc["gaps"])
+
+
 def test_ledger_entries_are_labelled_as_agent_reported() -> None:
     """A reader has to be able to tell a self-report from an observation."""
     doc = _document()

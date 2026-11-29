@@ -228,6 +228,10 @@ def _entry_is_about(entry: dict[str, Any], phrasings: list[list[str]]) -> bool:
     return any(all(term in haystack for term in terms) for terms in phrasings)
 
 
+def _is_class_skip(entry: dict[str, Any]) -> bool:
+    return str(entry.get("surface") or "").strip().casefold() == "class-skip"
+
+
 def skill_coverage_gaps(
     entries: list[dict[str, Any]], agents: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -253,8 +257,7 @@ def skill_coverage_gaps(
     for skill, agent_names in sorted(carriers.items()):
         phrasings = _skill_phrasings(skill)
         if any(
-            entry.get("surface") != "class-skip" and _entry_is_about(entry, phrasings)
-            for entry in entries
+            not _is_class_skip(entry) and _entry_is_about(entry, phrasings) for entry in entries
         ):
             continue
         gaps.append(
@@ -301,8 +304,25 @@ def _silent_agent_gaps(
     return gaps
 
 
-def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _unresolved_gaps(
+    entries: list[dict[str, Any]], reports: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """Ledger rows the agents themselves left open."""
+    reviewed = [entry for entry in entries if not _is_class_skip(entry)]
+    report_classes = {str(report.get("class_key") or "").strip().casefold() for report in reports}
+
+    def superseded(entry: dict[str, Any]) -> bool:
+        key = str(entry.get("risk_area") or "").strip().casefold()
+        if not key:
+            return False
+        if key in report_classes:
+            return True
+        for review in reviewed:
+            risk = str(review.get("risk_area") or "").strip().casefold()
+            if risk == key or risk.startswith((key + ":", key + " ")):
+                return True
+        return False
+
     return [
         {
             "kind": "needs_follow_up",
@@ -312,6 +332,7 @@ def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         for entry in entries
         if entry.get("outcome") == "needs_follow_up"
+        and not (_is_class_skip(entry) and superseded(entry))
     ]
 
 
@@ -398,9 +419,9 @@ def build_coverage_document(
         for entry in entries
     ]
 
-    reviewed = [entry for entry in entries if entry.get("surface") != "class-skip"]
+    reviewed = [entry for entry in entries if not _is_class_skip(entry)]
     gaps = [
-        *_unresolved_gaps(entries),
+        *_unresolved_gaps(entries, vulnerability_reports),
         *skill_coverage_gaps(reviewed, agents),
         *_silent_agent_gaps(reviewed, agents),
     ]
