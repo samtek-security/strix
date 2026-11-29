@@ -149,7 +149,8 @@ def _extract_cwe(cwe: str) -> str:
 
 
 def _validate_cwe(cwe: str) -> str | None:
-    if not re.match(r"^CWE-0*[1-9]\d*$", cwe):
+    # Recon reads at most ten significant digits.
+    if not re.fullmatch(r"CWE-0*[1-9][0-9]{0,9}", cwe):
         return f"invalid CWE format: '{cwe}' (expected 'CWE-NNN')"
     return None
 

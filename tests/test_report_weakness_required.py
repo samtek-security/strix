@@ -11,6 +11,7 @@ from agents.tool_context import ToolContext
 
 from strix.report import state as report_state_module
 from strix.report.state import ReportState, set_global_report_state
+from strix.report.writer import render_vulnerability_md
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.reporting.tool import _do_create, _do_create_dependency
 
@@ -76,7 +77,7 @@ async def test_a_filing_with_no_cwe_and_no_reason_is_refused(
     assert report_state.vulnerability_reports == []
 
 
-@pytest.mark.parametrize("cwe", ["CWE-0", "CWE-000", "XSS"])
+@pytest.mark.parametrize("cwe", ["CWE-0", "CWE-000", "XSS", "CWE-12345678901"])
 async def test_a_value_that_names_no_weakness_is_refused(
     report_state: ReportState, cwe: str
 ) -> None:
@@ -92,6 +93,18 @@ async def test_a_reason_is_stored_when_no_cwe_is_named(report_state: ReportState
     report = report_state.vulnerability_reports[0]
     assert report["no_cwe_reason"] == "no CWE fits"
     assert "cwe" not in report
+    assert "**No CWE:** no CWE fits" in render_vulnerability_md(report)
+
+
+async def test_a_revision_that_names_a_cwe_drops_the_reason(report_state: ReportState) -> None:
+    report_id = (await _file(no_cwe_reason="no CWE fits"))["report_id"]
+
+    report_state.update_vulnerability_report(report_id, {"cwe": "CWE-79"}, update_reason="found it")
+
+    report = report_state.vulnerability_reports[0]
+    assert report["cwe"] == "CWE-79"
+    assert "no_cwe_reason" not in report
+    assert "No CWE" not in render_vulnerability_md(report)
 
 
 async def test_a_named_cwe_drops_the_reason(report_state: ReportState) -> None:
