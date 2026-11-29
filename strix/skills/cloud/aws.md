@@ -2,6 +2,7 @@
 name: aws
 description: AWS cloud security testing covering IAM misconfigurations, S3 exposure, metadata abuse, and privilege escalation paths
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # AWS Cloud Security
 
@@ -216,9 +217,12 @@ Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`p
 - **enumerate-iam** (andresriancho) — tiny script that brute-forces which API calls a set of keys can make when you can't read your own policy:
   ```
   git clone https://github.com/andresriancho/enumerate-iam && cd enumerate-iam
-  pip install -r requirements.txt
-  python enumerate-iam.py --access-key AKIA... --secret-key ...
+  PYLIB=$(mktemp -d /tmp/pylib.XXXXXXXX) &&
+  printf '%s\n' "$PYLIB" &&
+  uv pip install --python /app/.venv/bin/python --target "$PYLIB" -r requirements.txt &&
+  PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}" python3 enumerate-iam.py --access-key AKIA... --secret-key ...
   ```
+  Keep the printed path as `PYLIB` for later runs; shell variables may not persist.
 - **cloudsplaining** (Salesforce) — offline IAM policy risk analysis; finds privilege-escalation/resource-exposure in the auth-details JSON:
   ```
   pipx install cloudsplaining
