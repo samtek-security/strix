@@ -292,6 +292,23 @@ def _attempt_heartbeat_path(directory: Path) -> Path:
     return directory / f".heartbeat-{uuid.uuid4().hex[:8]}"
 
 
+def _prune_heartbeats(root: Path) -> None:
+    """Remove the heartbeat files under ``root`` that no reaper can still need, and emptied dirs.
+
+    A file untouched for twice the sandbox TTL can only be named by containers past their TTL
+    deadline, which the reapers act on without reading it.
+    """
+    from strix.runtime.docker_client import sandbox_ttl_sec
+
+    cutoff = time.time() - 2 * sandbox_ttl_sec()
+    for path in root.glob("*/.heartbeat-*"):
+        # Another scan on this host may be pruning the same files.
+        with contextlib.suppress(OSError):
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                path.parent.rmdir()  # refused while other attempts still have files here
+
+
 def _touch_heartbeat(path: Path) -> None:
     """Write the current time to ``path``. A failure is logged and never fails the run."""
     try:
@@ -594,6 +611,7 @@ async def _run_scan(
     heartbeat = cached.get("_heartbeat")
     started_heartbeat = heartbeat is None or heartbeat.stopped
     if started_heartbeat:
+        _prune_heartbeats(heartbeat_dir(run_dir).parent)
         heartbeat = _SandboxHeartbeat(
             Path(cached["_heartbeat_path"])
             if cached.get("_heartbeat_path")

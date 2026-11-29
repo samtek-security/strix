@@ -1161,3 +1161,38 @@ async def test_another_scans_teardown_does_not_hold_this_scans_heartbeat_open(
         release.set()
         await other
     assert "scan-other" not in session_manager._DISCARD_TASKS, "finished discards are forgotten"
+
+
+async def test_a_new_attempt_prunes_only_heartbeats_no_reaper_can_still_need(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _wire_runner(monkeypatch, tmp_path)
+    monkeypatch.setenv("RECON_SANDBOX_MAX_TTL_SEC", "3600")
+    monkeypatch.setattr(runner, "run_dir_for", lambda scan_id: tmp_path / "recon_runs" / scan_id)
+    root = tmp_path / "recon_runs" / ".heartbeats"
+
+    def _beat(scan: str, name: str, age: int) -> Path:
+        path = root / scan / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("1")
+        past = time.time() - age
+        os.utime(path, (past, past))
+        return path
+
+    expired = _beat("scan-gone", ".heartbeat-old", 3 * 3600)
+    # Past the TTL by less than the margin: a reaper may still be about to read it.
+    recent = _beat("scan-recent", ".heartbeat-dead", 5400)
+
+    async def _refused(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise RuntimeError("no sandbox")
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _refused)
+    with pytest.raises(RuntimeError, match="no sandbox"):
+        await runner._run_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-new",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+        )
+    assert not expired.parent.exists()
+    assert recent.exists()
