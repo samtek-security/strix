@@ -539,3 +539,80 @@ async def test_merged_promotion_requires_all_exchanges(state: ReportState) -> No
     assert result["success"] is True
     assert report["proof_status"] == "lead"
     assert report["proof_status_reason"].startswith("proof_invalidated:")
+
+
+async def test_reordering_promoted_exchanges_demotes(state: ReportState) -> None:
+    _promote(state)
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_OTHER, _GOOD])
+    assert result["success"] is True
+    assert state.vulnerability_reports[0]["proof_status"] == "lead"
+
+
+async def test_capture_read_failure_refuses_update(state: ReportState) -> None:
+    class Unavailable(_Capture):
+        async def view_request(self, _request_id: str, *, part: str = "request") -> Any:
+            assert part == "request"
+            return None
+
+    ctx = ToolContext(
+        context={"caido_client": Unavailable({_GOOD})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {"report_id": "vuln-0001", "update_reason": "Correction", "endpoint": "/new"}
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
+    assert result["success"] is False
+    assert state.vulnerability_reports[0]["proof_status"] == "exploited"
+    assert state.vulnerability_reports[0]["endpoint"] == "/search"
+
+
+async def test_revalidation_preserves_unchanged_capture_metadata(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    report["capture_integrity_sha256"] = "a" * 64
+    report["captured_at"] = "2026-11-26T00:00:07Z"
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
+    assert result["success"] is True
+    assert report["capture_integrity_sha256"] == "a" * 64
+    assert report["captured_at"] == "2026-11-26T00:00:07Z"
+
+
+async def test_demotion_clears_replay_metadata_on_append(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    _promote(state)
+    report.update(proof_signal={"body_marker": "proof"}, auth_role="user", authz_bypass=True)
+
+    class Tampered(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            result = await super().view_request(request_id, part=part)
+            if request_id == _OTHER:
+                result.integrity_verified = False
+            return result
+
+    third = "gw-0123456789ab-" + "c" * 32
+    ctx = ToolContext(
+        context={"caido_client": Tampered({_GOOD, _OTHER, third})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {
+        "report_id": "vuln-0001", "update_reason": "Add",
+        "http_exchange_ids": [_GOOD, _OTHER, third],
+    }
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
+    assert result["success"] is True
+    assert report["proof_status"] == "lead"
+    assert all(key not in report for key in ("proof_signal", "auth_role", "authz_bypass"))
+
+
+async def test_demotion_reconciles_merged_promotion_queue(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    state.merge_proof_into_report(
+        report["id"], {"proof_status": "exploited", "http_exchange_ids": [_GOOD, _OTHER]},
+        merged_from_queue_item="q-1",
+    )
+    exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited", "report_id": report["id"]}
+    try:
+        result = await _update({_GOOD, _OTHER}, http_exchange_ids=[])
+        assert result["success"] is True
+        assert exploitation._queue["q-1"]["status"] == "lead"
+    finally:
+        exploitation._queue.pop("q-1", None)

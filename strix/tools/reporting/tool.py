@@ -439,7 +439,8 @@ async def _revalidate_proof(  # noqa: PLR0911
     raw = fields.get("http_exchange_ids")
     stored = list(report.get("http_exchange_ids") or [])
     ids = raw if raw is not None else stored
-    if promoted and not set(stored) <= set(_normalize_http_exchange_ids(ids)[0] or []):
+    normalized = _normalize_http_exchange_ids(ids)[0] or []
+    if promoted and (not set(stored) <= set(normalized) or normalized[:1] != stored[:1]):
         # The stored evidence belongs to the original trigger and control exchanges.
         return {
             "proof_status": "lead",
@@ -969,7 +970,7 @@ def _do_update(
             error = f"Report '{report_id}' already says this - nothing in your update changes it"
         return {"success": False, "error": error, "report_id": report_id}
 
-    if proof and proof.get("proof_status") == "lead" and updated.get("queue_item_id"):
+    if proof and proof.get("proof_status") == "lead":
         # The report is already demoted. The queue follows, and reads reconcile it again if a
         # crash lands between the two writes.
         from strix.tools.exploitation.tool import reconcile_queue_with_reports

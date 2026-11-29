@@ -509,3 +509,25 @@ async def test_a_hung_capture_fetch_hits_the_deadline_and_the_report_still_files
     pairs = report_state.proof_captures[report["id"]]
     assert _MARKER in pairs[_GOOD]["response"]
     assert list(pairs[_OTHER]) == ["unavailable"]
+
+
+@pytest.mark.asyncio
+async def test_promotion_finalizes_as_lead_if_report_demoted_during_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from strix.report.state import get_global_report_state  # noqa: PLC0415
+
+    async def demote(*_args: Any, **_kwargs: Any) -> None:
+        state = get_global_report_state()
+        assert state is not None
+        state.update_vulnerability_report(
+            state.vulnerability_reports[0]["id"],
+            {"proof_status": "lead", "proof_status_reason": "proof_invalidated: changed"},
+        )
+
+    monkeypatch.setattr(exploitation, "keep_proof_captures", demote)
+    report = await _promote(
+        _Marked({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, control_id=_OTHER
+    )
+    assert report["proof_status"] == "lead"
+    assert exploitation._queue["q-0001"]["status"] == "lead"

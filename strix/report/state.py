@@ -627,12 +627,18 @@ class ReportState:
             if primary in replaced_primaries
             for dependent in dependents
             if dependent not in changed
+            and not (dependent in _CAPTURE_FIELDS and fields.get(dependent))
             # Restating the signal says it still describes the new proof.
             and not (dependent in _PROOF_BOUND_FIELDS and fields.get("proof_signal"))
             and report.get(dependent) not in (None, "", [], {})
         }
+        if changed.get("proof_status") == "lead":
+            superseded.update(key for key in _PROOF_BOUND_FIELDS if report.get(key))
+            for key in _PROOF_BOUND_FIELDS:
+                changed.pop(key, None)
+
         # A signal write states the whole proof: a role or bypass it leaves out does not apply.
-        if fields.get("proof_signal"):
+        if fields.get("proof_signal") and changed.get("proof_status") != "lead":
             superseded |= {
                 key
                 for key in ("auth_role", "authz_bypass")
@@ -673,7 +679,7 @@ class ReportState:
 
         # The signal was checked before this write, as (proving exchange, revisions so far).
         # Any revision or merge since then may have changed the proof it was checked for.
-        if fields.get("proof_signal") and signal_checked_against != (
+        if changed.get("proof_signal") and signal_checked_against != (
             (revised.get("http_exchange_ids") or [None])[0],
             len(history) - 1,
         ):
