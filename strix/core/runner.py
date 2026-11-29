@@ -67,7 +67,7 @@ from strix.core.interception import (
     INTERCEPTION_RULES_KEY,
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
-from strix.core.sessions import open_agent_session
+from strix.core.sessions import open_agent_session, session_write_lock
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -415,6 +415,26 @@ def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -
     task = asyncio.get_running_loop().create_task(_stop(), name="heartbeat-stop")
     _HEARTBEAT_STOPS.add(task)
     task.add_done_callback(_HEARTBEAT_STOPS.discard)
+
+
+async def _deliver_resume_instruction(
+    coordinator: AgentCoordinator,
+    root_id: str,
+    session: Any,
+    instruction: str,
+    *,
+    interactive: bool,
+) -> None:
+    if interactive:
+        delivered = await coordinator.send(
+            root_id,
+            {"from": "user", "type": "instruction", "priority": "high", "content": instruction},
+        )
+        if not delivered:
+            raise RuntimeError("Cannot deliver resume instruction to root agent")
+    else:
+        async with session_write_lock(session):
+            await session.add_items([{"role": "user", "content": instruction}])
 
 
 async def _run_scan(
@@ -900,6 +920,15 @@ async def _run_scan(
         sessions_to_close.append(root_session)
         await coordinator.attach_runtime(root_id, session=root_session)
 
+        initial_input: Any = [] if is_resume else root_task
+
+        resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
+        if is_resume and resume_instruction:
+            await _deliver_resume_instruction(
+                coordinator, root_id, root_session, resume_instruction, interactive=interactive
+            )
+            logger.info("Resume: accepted root instruction (len=%d)", len(resume_instruction))
+
         if is_resume:
             await respawn_subagents(
                 coordinator=coordinator,
@@ -913,29 +942,6 @@ async def _run_scan(
                 root_id=root_id,
                 event_sink=event_sink,
                 hooks=hooks,
-            )
-
-        initial_input: Any = [] if is_resume else root_task
-
-        # Resume + new ``--instruction``: SDK replay drives root from
-        # agents.db with ``initial_input=[]``, so a brand-new instruction
-        # passed on the resume CLI would otherwise be silently ignored.
-        # Inject it as a fresh user message in root's SDK session; the
-        # next run cycle will replay it with the rest of the session.
-        resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
-        if is_resume and resume_instruction:
-            await coordinator.send(
-                root_id,
-                {
-                    "from": "user",
-                    "type": "instruction",
-                    "priority": "high",
-                    "content": resume_instruction,
-                },
-            )
-            logger.info(
-                "Resume: injected new instruction into root SDK session (len=%d)",
-                len(resume_instruction),
             )
 
         async with coordinator._lock:

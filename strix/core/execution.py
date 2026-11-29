@@ -772,11 +772,11 @@ async def respawn_subagents(
         ]
         candidates: list[tuple[str, str, str | None, dict[str, Any]]] = []
         for aid, status, md in agents_snapshot:
+            if coordinator.parent_of.get(aid) is None or aid == root_id:
+                continue
             if not interactive and aid in coordinator.runtimes:
                 coordinator.runtimes[aid].resumable = False
             if not interactive and status not in {"running", "waiting", "budget_paused"}:
-                continue
-            if coordinator.parent_of.get(aid) is None or aid == root_id:
                 continue
             md["_restored_status"] = status
             candidates.append(

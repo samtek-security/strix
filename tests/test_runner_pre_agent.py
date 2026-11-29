@@ -41,6 +41,15 @@ def _scan(hook: Any, **kwargs: Any) -> Any:
 @pytest.fixture
 def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     _wiring._wire_runner(monkeypatch, tmp_path)
+
+    class Session:
+        async def add_items(self, _items: list[Any]) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(runner, "open_agent_session", lambda *_args: Session())
     bundle = {"client": object(), "session": "box", "caido_client": None}
     record: dict[str, Any] = {"bundle": bundle}
 
