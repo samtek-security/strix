@@ -252,7 +252,10 @@ def skill_coverage_gaps(
     gaps: list[dict[str, Any]] = []
     for skill, agent_names in sorted(carriers.items()):
         phrasings = _skill_phrasings(skill)
-        if any(_entry_is_about(entry, phrasings) for entry in entries):
+        if any(
+            entry.get("surface") != "class-skip" and _entry_is_about(entry, phrasings)
+            for entry in entries
+        ):
             continue
         gaps.append(
             {

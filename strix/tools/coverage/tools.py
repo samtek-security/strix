@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Per-run coverage ledger — mirrored to {state_dir}/coverage.json.
 
 Findings answer "what did we find". Coverage answers "what did we look at,
@@ -276,6 +277,14 @@ def _update_impl(
                 ),
             }
         surface = str(existing.get("surface", ""))
+        if surface == "class-skip":
+            return {
+                "success": False,
+                "error": (
+                    "A class skip is a historical self-report. "
+                    "Record later review on its actual surface."
+                ),
+            }
         risk_area = str(existing.get("risk_area", ""))
         normalized, errors = _validate(
             surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence

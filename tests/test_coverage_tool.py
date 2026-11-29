@@ -54,6 +54,26 @@ def test_record_persists_entry(coverage_store: Path) -> None:
     assert (coverage_store / "coverage.json").exists()
 
 
+def test_class_skip_cannot_be_updated_into_a_review() -> None:
+    recorded = _record(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    result = _update_impl(
+        entry_id=recorded["entry_id"],
+        outcome="no_issue_found",
+        evidence="reviewed",
+        agent_id="agent-1",
+        agent_name="tester",
+    )
+    assert result["success"] is False
+    assert "actual surface" in result["error"]
+    assert get_coverage_entries()[0]["outcome"] == "needs_follow_up"
+    assert _record(surface="/login", risk_area="sqli", outcome="no_issue_found")["success"]
+
+
 def test_record_normalizes_outcome() -> None:
     assert _record(outcome="Needs Follow-Up")["success"] is True
     assert get_coverage_entries()[0]["outcome"] == "needs_follow_up"
