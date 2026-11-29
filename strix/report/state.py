@@ -268,6 +268,10 @@ class ReportState:
 
         self.vulnerability_reports: list[dict[str, Any]] = []
         self._revision_lock = threading.RLock()
+        # Captured exchanges behind a report's proof, by report id then exchange id, for an
+        # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
+        # so a resumed run starts empty.
+        self.proof_captures: dict[str, dict[str, dict[str, str]]] = {}
         self.final_scan_result: str | None = None
         # agent id -> the vulnerability class its parent spawned it to work on
         self.agent_class_keys: dict[str, str] = {}
@@ -666,6 +670,8 @@ class ReportState:
             self.vulnerability_updated_callback(revised)
         report.clear()
         report.update(revised)
+        if "http_exchange_ids" in changed:
+            self._prune_captures(report_id, changed["http_exchange_ids"])
 
         # The markdown on disk still shows the superseded evidence, so let the
         # writer re-render it.
@@ -695,6 +701,18 @@ class ReportState:
                 logger.exception("could not announce the class of report %s", report_id)
         report["class_key"] = class_key
         self.save_run_data()
+
+    @_one_writer
+    def keep_proof_capture(self, report_id: str, exchange_id: str, entry: dict[str, str]) -> None:
+        """Keep a captured exchange only while the report still cites it."""
+        report = next((r for r in self.vulnerability_reports if r.get("id") == report_id), {})
+        if exchange_id in (report.get("http_exchange_ids") or []):
+            self.proof_captures.setdefault(report_id, {})[exchange_id] = entry
+
+    def _prune_captures(self, report_id: str, exchange_ids: list[str]) -> None:
+        pairs = self.proof_captures.get(report_id, {})
+        for exchange_id in set(pairs) - set(exchange_ids):
+            del pairs[exchange_id]
 
     @_one_writer
     def merge_proof_into_report(
@@ -804,6 +822,8 @@ class ReportState:
             self.vulnerability_updated_callback(revised)
         report.clear()
         report.update(revised)
+        if "http_exchange_ids" in changed:
+            self._prune_captures(report_id, changed["http_exchange_ids"])
         self._saved_vuln_ids.discard(report_id)
 
         logger.info("Merged stronger proof into vulnerability report %s", report_id)
@@ -890,6 +910,7 @@ class ReportState:
         except OSError:
             logger.exception("could not remove %s", md_path)
 
+        self.proof_captures.pop(report_id, None)
         logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
         return report
 
