@@ -108,7 +108,10 @@ async def test_interrupted_first_initialization_can_retry(tmp_path, monkeypatch)
     key = Sealer()
     link = os.link
 
-    def interrupted(*_args, **_kwargs):
+    def interrupted(source, _destination):
+        with sqlite3.connect(source) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert conn.execute("SELECT version FROM sealed_state").fetchone() == (1,)
         raise OSError("interrupted before publication")
 
     with protect_state(tmp_path, key, run_id="run-1"):

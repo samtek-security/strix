@@ -96,6 +96,7 @@ def _prepare_protected_db(path: Path, sealer: StateSealer) -> None:
     os.close(fd)
     try:
         with closing(sqlite3.connect(temporary)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             marker = seal_bytes(sealer, "session-key-check", b"protected-session-v1")
             with conn:
                 conn.execute(
