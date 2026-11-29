@@ -142,6 +142,7 @@ _LOWERCASE_REPORT_FIELDS = frozenset({"severity", "confidence", "fix_effort"})
 # the field they describe changes and the update carries no replacement, they
 # are dropped rather than kept.
 _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
+    "cwe": ("no_cwe_reason",),
     "confidence": ("confidence_rationale",),
     "severity": ("severity_change_conditions",),
     "cvss": ("cvss_breakdown",),
@@ -417,6 +418,7 @@ class ReportState:
         method: str | None = None,
         cve: str | None = None,
         cwe: str | None = None,
+        no_cwe_reason: str | None = None,
         code_locations: list[dict[str, Any]] | None = None,
         http_exchange_ids: list[str] | None = None,
         fix_verification: str | None = None,
@@ -485,6 +487,8 @@ class ReportState:
             report["cve"] = cve.strip()
         if cwe:
             report["cwe"] = cwe.strip()
+        if no_cwe_reason:
+            report["no_cwe_reason"] = no_cwe_reason.strip()
         if code_locations:
             report["code_locations"] = code_locations
         if http_exchange_ids:

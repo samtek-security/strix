@@ -25,6 +25,7 @@ _FIELDS = {
     "impact": "I", "technical_analysis": "TA", "poc_script_code": "curl x",
     "remediation_steps": "fix", "assumptions": "A", "counterevidence": "C",
     "severity_change_conditions": "S", "fix_effort": "low", "cvss_breakdown": _CVSS,
+    "cwe": "CWE-89",
 }
 
 
@@ -135,7 +136,7 @@ async def test_structured_locations_apply_to_a_plain_lead_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     loc = [{"file": "a.py", "start_line": 5, "end_line": 6}]
-    args = {"status": "lead", "reason": "blocked", "code_locations": loc}
+    args = {"status": "lead", "reason": "blocked", "cwe": "CWE-89", "code_locations": loc}
     out, rs = await _promote(args, {"vulnerable_code_location": "b.py:1"}, tmp_path, monkeypatch)
     assert out["success"] is True, out
     assert rs.vulnerability_reports[0]["code_locations"] == loc
@@ -167,7 +168,9 @@ async def test_a_plain_lead_verdict_and_the_boundary_drain_keep_the_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     item = {"vulnerable_code_location": "app/views.py:9"}
-    out, rs = await _promote({"status": "lead", "reason": "blocked"}, item, tmp_path, monkeypatch)
+    out, rs = await _promote(
+        {"status": "lead", "reason": "blocked", "cwe": "CWE-89"}, item, tmp_path, monkeypatch
+    )
     assert out["success"] is True, out
     assert rs.vulnerability_reports[0]["code_locations"][0]["start_line"] == 9
     set_global_report_state(rs)

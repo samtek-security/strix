@@ -208,7 +208,7 @@ async def test_create_report_requires_evidence_and_assumptions(
         endpoint=None,
         method=None,
         cve=None,
-        cwe=None,
+        cwe="CWE-79",
         code_locations=None,
     )
     assert result["success"] is False
@@ -238,7 +238,7 @@ async def test_create_report_rejects_invalid_fix_effort(report_state: ReportStat
         endpoint=None,
         method=None,
         cve=None,
-        cwe=None,
+        cwe="CWE-79",
         code_locations=None,
     )
     assert result["success"] is False
@@ -266,7 +266,7 @@ async def _create_with(report_state: ReportState, **overrides: object) -> dict[s
         "endpoint": None,
         "method": None,
         "cve": None,
-        "cwe": None,
+        "cwe": "CWE-79",
         "code_locations": None,
     }
     kwargs.update(overrides)
@@ -583,7 +583,7 @@ async def test_dependency_report_omits_blank_chain_fields(report_state: ReportSt
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version=None,
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=5.0,
         technical_analysis=None,
         fix_effort="trivial",
@@ -616,7 +616,7 @@ async def test_dependency_report_with_no_contextual_impact_is_info(
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=0.0,
         technical_analysis=None,
         fix_effort="low",
@@ -647,7 +647,7 @@ async def test_dependency_report_records_reachability(report_state: ReportState)
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="4.17.21",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=7.2,
         technical_analysis=None,
         fix_effort="low",
@@ -686,7 +686,7 @@ async def test_dependency_report_rejects_reachability_without_evidence(
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=5.0,
         technical_analysis=None,
         fix_effort="low",
@@ -714,7 +714,7 @@ async def test_dependency_report_rejects_unknown_reachability_level(
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=5.0,
         technical_analysis=None,
         fix_effort="low",
@@ -741,7 +741,7 @@ async def test_dependency_report_records_unknown_reachability(report_state: Repo
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=5.0,
         technical_analysis=None,
         fix_effort="low",
@@ -770,7 +770,7 @@ async def test_dependency_report_requires_advisory_cvss(report_state: ReportStat
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=None,
         technical_analysis=None,
         fix_effort="low",
@@ -826,7 +826,7 @@ async def test_dependency_report_dedupe_candidate_includes_dependency_metadata(
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=0.0,
         technical_analysis=None,
         fix_effort="low",
@@ -874,7 +874,7 @@ async def test_dependency_report_rejects_bad_cve(report_state: ReportState) -> N
         package_ecosystem="npm",
         manifest_path="package-lock.json",
         fixed_version=None,
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=None,
         technical_analysis=None,
         fix_effort="low",
@@ -897,7 +897,7 @@ async def test_dependency_report_requires_ecosystem(report_state: ReportState) -
         package_ecosystem="",
         manifest_path="package-lock.json",
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=0.0,
         technical_analysis=None,
         fix_effort="low",
@@ -922,7 +922,7 @@ async def test_dependency_report_requires_manifest_path(report_state: ReportStat
         package_ecosystem="npm",
         manifest_path=None,
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=5.0,
         technical_analysis=None,
         fix_effort="low",
@@ -953,7 +953,7 @@ async def test_dependency_report_rejects_unsafe_manifest_path(
         package_ecosystem="npm",
         manifest_path=bad_path,
         fixed_version="1.0.1",
-        cwe=None,
+        cwe="CWE-79",
         advisory_cvss=5.0,
         technical_analysis=None,
         fix_effort="low",
@@ -2530,7 +2530,7 @@ async def test_model_matched_pair_with_different_endpoint_does_not_merge(
 async def test_missing_identity_field_fails_closed(
     report_state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lead_id = await _file_lead(report_state, cwe=None)
+    lead_id = await _file_lead(report_state, cwe=None, no_cwe_reason="no CWE fits")
     _duplicate_of(lead_id, monkeypatch)
     result = await _create_with(
         report_state, proof_status="exploited", proof_status_reason="v", **_PROOF_TARGET

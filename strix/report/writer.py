@@ -278,6 +278,7 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
         ("Method", report.get("method")),
         ("CVE", report.get("cve")),
         ("CWE", report.get("cwe")),
+        ("No CWE", None if report.get("cwe") else report.get("no_cwe_reason")),
     ]
     cvss = report.get("cvss")
     if cvss is not None:
