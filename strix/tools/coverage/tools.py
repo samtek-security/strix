@@ -277,7 +277,7 @@ def _update_impl(
                 ),
             }
         surface = str(existing.get("surface", ""))
-        if surface == "class-skip":
+        if surface.strip().casefold() == "class-skip":
             return {
                 "success": False,
                 "error": (
