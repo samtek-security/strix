@@ -796,6 +796,82 @@ def test_ignored_directory_walk_budget_does_not_hide_later_git_records(
     assert counts["nested_archive"] == 1
 
 
+def test_ignored_directory_swap_to_symlink_cannot_escape_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    ignored = source / "ignored"
+    ignored.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outside.zip").write_bytes(b"archive")
+    real_open = os.open
+    swapped = False
+
+    def swap_directory(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal swapped
+        if path == "ignored" and kwargs.get("dir_fd") is not None and not swapped:
+            swapped = True
+            ignored.rename(source / "ignored-saved")
+            ignored.symlink_to(outside, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(source_upload.os, "open", swap_directory)
+    counts, truncated = source_upload._tally_ignored(
+        io.BytesIO(b"source/ignored/\0"), tmp_path, source
+    )
+    assert swapped
+    assert truncated
+    assert counts["nested_archive"] == 0
+
+
+def test_ignored_regular_file_replaced_by_fifo_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "payload"
+    candidate.write_bytes(b"ordinary")
+    real_open = os.open
+    swapped = False
+
+    def swap_file(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal swapped
+        if path == "payload" and kwargs.get("dir_fd") is not None:
+            assert flags & os.O_NONBLOCK
+            swapped = True
+            candidate.unlink()
+            os.mkfifo(candidate)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(source_upload.os, "open", swap_file)
+    counts, truncated = source_upload._tally_ignored(io.BytesIO(b"payload\0"), tmp_path, tmp_path)
+    assert swapped
+    assert not truncated
+    assert counts["git_ignored"] == 1
+
+
+def test_unreadable_ignored_directory_marks_incomplete_and_counts_other_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "denied").mkdir()
+    accessible = tmp_path / "accessible"
+    accessible.mkdir()
+    (accessible / "inside.zip").write_bytes(b"archive")
+    real_open_directory = source_upload._open_ignored_directory
+
+    def reject_directory(parent_fd: int, relative: Path) -> int:
+        if relative.as_posix() == "denied":
+            raise PermissionError("denied")
+        return real_open_directory(parent_fd, relative)
+
+    monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_directory)
+    counts, truncated = source_upload._tally_ignored(
+        io.BytesIO(b"denied/\0accessible/\0"), tmp_path, tmp_path
+    )
+    assert truncated
+    assert counts["nested_archive"] == 1
+    assert counts["git_ignored"] == 2
+
+
 def test_ignored_directory_counts_once_and_classifier_exclusions_are_not_double_counted(
     tmp_path: Path,
 ) -> None:
