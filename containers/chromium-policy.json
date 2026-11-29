@@ -20,5 +20,6 @@
   "NewTabPageLocation": "about:blank",
   "HomepageLocation": "about:blank",
   "HomepageIsNewTabPage": false,
-  "RestoreOnStartup": 5
+  "RestoreOnStartup": 5,
+  "DNSInterceptionChecksEnabled": false
 }

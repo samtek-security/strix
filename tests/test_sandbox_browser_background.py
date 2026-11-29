@@ -37,6 +37,7 @@ def test_managed_policy_turns_off_what_launch_arguments_cannot() -> None:
         "BrowserNetworkTimeQueriesEnabled",
         "SearchSuggestEnabled",
         "DefaultSearchProviderEnabled",
+        "DNSInterceptionChecksEnabled",  # startup lookups of random names
         "UrlKeyedAnonymizedDataCollectionEnabled",
     ):
         assert policy[name] is False, name
