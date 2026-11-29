@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from strix.core.sealed_state import is_sealed, seal_bytes, sealer_for
-from strix.core.sessions import session_write_lock
+from strix.core.sessions import _PooledConnectionSession, session_write_lock
 from strix.llm import redaction, turn_retry
 
 
@@ -95,6 +95,7 @@ class AgentCoordinator:
         self._snapshot_path: Path | None = None
         self._snapshot_protected = False
         self._snapshot_sealer: StateSealer | None = None
+        self._protected_inflight: set[str] = set()
         self.is_shutting_down = False
         self.root_finish_tool = "finish_scan"
         self._budget_stopped = False
@@ -501,6 +502,19 @@ class AgentCoordinator:
                 )
                 return False
             runtime = self.runtimes.setdefault(target_agent_id, AgentRuntime())
+            before = None
+            if self._snapshot_protected:
+                before = (
+                    list(runtime.mailbox),
+                    runtime.user_wake_required,
+                    dict(self.pending_counts),
+                    dict(self.statuses),
+                    dict(self.errors),
+                    dict(self.wait_kinds),
+                    dict(self.recovery_counts),
+                    dict(self.idle_resume_counts),
+                    set(self._parent_notified),
+                )
             runtime.mailbox.append(dict(message))
             self.pending_counts[target_agent_id] = self.pending_counts.get(target_agent_id, 0) + 1
             if from_user:
@@ -513,12 +527,29 @@ class AgentCoordinator:
                 held = self._operator_paused and self.statuses[target_agent_id] == "budget_paused"
                 if not held:
                     self.statuses[target_agent_id] = "waiting"
+            if before is not None:
+                try:
+                    self._write_snapshot(self._snapshot_locked())
+                except BaseException:
+                    (
+                        runtime.mailbox,
+                        runtime.user_wake_required,
+                        self.pending_counts,
+                        self.statuses,
+                        self.errors,
+                        self.wait_kinds,
+                        self.recovery_counts,
+                        self.idle_resume_counts,
+                        self._parent_notified,
+                    ) = before
+                    raise
             runtime.wake.set()
             stream = runtime.stream
             interrupt_on_message = runtime.interrupt_on_message
         if stream is not None and interrupt and interrupt_on_message:
             stream.cancel(mode="immediate")
-        await self._maybe_snapshot()
+        if not self._snapshot_protected:
+            await self._maybe_snapshot()
         return True
 
     async def wait_for_message(self, agent_id: str, *, timeout: float | None = None) -> bool:
@@ -549,6 +580,8 @@ class AgentCoordinator:
         include_items: bool = False,
     ) -> tuple[int, list[Any]]:
         """Drain the agent's mailbox into its own SDK session."""
+        if self._snapshot_protected:
+            return await self._consume_protected(agent_id, include_items=include_items)
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             queued = list(runtime.mailbox)
@@ -561,12 +594,6 @@ class AgentCoordinator:
         items = [self._message_to_session_item(m) for m in queued]
         if items:
             if session is None:
-                if self._snapshot_protected:
-                    async with self._lock:
-                        runtime.mailbox = queued + runtime.mailbox
-                        self.pending_counts[agent_id] = self.pending_counts.get(agent_id, 0) + count
-                    await self._maybe_snapshot()
-                    raise RuntimeError("protected agent has no session")
                 logger.warning(
                     "agent %s has no SDK session attached; %d queued messages were not persisted",
                     agent_id,
@@ -577,14 +604,6 @@ class AgentCoordinator:
                     async with session_write_lock(session):
                         await session.add_items(items)
                 except Exception:
-                    if self._snapshot_protected:
-                        async with self._lock:
-                            runtime.mailbox = queued + runtime.mailbox
-                            self.pending_counts[agent_id] = (
-                                self.pending_counts.get(agent_id, 0) + count
-                            )
-                        await self._maybe_snapshot()
-                        raise
                     logger.exception(
                         "failed to append %d queued messages to the session of %s",
                         len(items),
@@ -594,6 +613,54 @@ class AgentCoordinator:
         if not include_items:
             return count, []
         return count, items
+
+    async def _consume_protected(
+        self, agent_id: str, *, include_items: bool
+    ) -> tuple[int, list[Any]]:
+        async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if agent_id in self._protected_inflight:
+                return 0, []
+            queued = list(runtime.mailbox)
+            count = max(self.pending_counts.get(agent_id, 0), len(queued))
+            if count <= 0:
+                return 0, []
+            session = runtime.session
+            if (
+                not isinstance(session, _PooledConnectionSession)
+                or session._session_sealer() is not self._snapshot_sealer
+            ):
+                raise RuntimeError("protected agent requires a protected session")
+            ids: list[str | None] = []
+            for message in queued:
+                if message.get("from") == "user" and message.get("type") == "chat":
+                    mid = message.get("id")
+                    if not isinstance(mid, str) or not mid:
+                        raise ValueError("protected chat message requires an ID")
+                    ids.append(mid)
+                else:
+                    ids.append(None)
+            self._protected_inflight.add(agent_id)
+        items = [self._message_to_session_item(message) for message in queued]
+        try:
+            async with session_write_lock(session):
+                inserted = await session.add_protected_messages(items, ids)
+            async with self._lock:
+                if runtime.mailbox[: len(queued)] != queued:
+                    raise RuntimeError("protected mailbox changed during delivery")
+                before_count = self.pending_counts.get(agent_id, 0)
+                del runtime.mailbox[: len(queued)]
+                self.pending_counts[agent_id] = max(0, before_count - count)
+                try:
+                    self._write_snapshot(self._snapshot_locked())
+                except BaseException:
+                    runtime.mailbox = queued + runtime.mailbox
+                    self.pending_counts[agent_id] = before_count
+                    raise
+        finally:
+            async with self._lock:
+                self._protected_inflight.discard(agent_id)
+        return count, inserted if include_items else []
 
     async def request_stop(self, agent_id: str) -> None:
         async with self._lock:
@@ -840,45 +907,48 @@ class AgentCoordinator:
         resume, except for registered internal secrets.
         """
         async with self._lock:
-            return {
-                "statuses": dict(self.statuses),
-                "parent_of": dict(self.parent_of),
-                "names": {aid: redaction.redact_text(name) for aid, name in self.names.items()},
-                "metadata": {
-                    aid: cast("dict[str, Any]", redaction.redact_structure(dict(md)))
-                    for aid, md in self.metadata.items()
-                },
-                "pending_counts": dict(self.pending_counts),
-                "recovery_counts": dict(self.recovery_counts),
-                "turn_retries": self.turn_retries.counts(),
-                "turn_stalls": dict(self.turn_retries.stalls),
-                "held_retries": cast(
-                    "dict[str, Any]", redaction.redact_structure(dict(self.turn_retries.held))
-                ),
-                "idle_resume_counts": dict(self.idle_resume_counts),
-                "wait_kinds": dict(self.wait_kinds),
-                "mailboxes": {
-                    aid: [
-                        cast(
-                            "dict[str, Any]",
-                            redaction.redact_literals_in_structure(dict(m))
-                            if self._snapshot_protected
-                            and m.get("from") == "user"
-                            and m.get("type") == "chat"
-                            else redaction.redact_structure(dict(m)),
-                        )
-                        for m in runtime.mailbox
-                    ]
-                    for aid, runtime in self.runtimes.items()
-                    if runtime.mailbox
-                },
-                "errors": dict(self.errors),
-                "budget_stopped": self._budget_stopped,
-                "stop_reason": self._stop_reason,
-                "reserve_stopped": self._reserve_stopped,
-                "budget_paused": self._budget_paused,
-                "operator_paused": self._operator_paused,
-            }
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> dict[str, Any]:
+        return {
+            "statuses": dict(self.statuses),
+            "parent_of": dict(self.parent_of),
+            "names": {aid: redaction.redact_text(name) for aid, name in self.names.items()},
+            "metadata": {
+                aid: cast("dict[str, Any]", redaction.redact_structure(dict(md)))
+                for aid, md in self.metadata.items()
+            },
+            "pending_counts": dict(self.pending_counts),
+            "recovery_counts": dict(self.recovery_counts),
+            "turn_retries": self.turn_retries.counts(),
+            "turn_stalls": dict(self.turn_retries.stalls),
+            "held_retries": cast(
+                "dict[str, Any]", redaction.redact_structure(dict(self.turn_retries.held))
+            ),
+            "idle_resume_counts": dict(self.idle_resume_counts),
+            "wait_kinds": dict(self.wait_kinds),
+            "mailboxes": {
+                aid: [
+                    cast(
+                        "dict[str, Any]",
+                        redaction.redact_literals_in_structure(dict(m))
+                        if self._snapshot_protected
+                        and m.get("from") == "user"
+                        and m.get("type") == "chat"
+                        else redaction.redact_structure(dict(m)),
+                    )
+                    for m in runtime.mailbox
+                ]
+                for aid, runtime in self.runtimes.items()
+                if runtime.mailbox
+            },
+            "errors": dict(self.errors),
+            "budget_stopped": self._budget_stopped,
+            "stop_reason": self._stop_reason,
+            "reserve_stopped": self._reserve_stopped,
+            "budget_paused": self._budget_paused,
+            "operator_paused": self._operator_paused,
+        }
 
     async def restore(self, snap: dict[str, Any]) -> None:
         async with self._lock:
@@ -911,33 +981,39 @@ class AgentCoordinator:
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
 
-    async def _maybe_snapshot(self) -> None:
+    def _write_snapshot(self, data: dict[str, Any]) -> None:
         path = self._snapshot_path
         if path is None:
             return
         sealer = sealer_for(path)
         if self._snapshot_sealer is not sealer:
             raise ValueError("snapshot protection changed while open")
+        payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        if sealer is not None:
+            payload = seal_bytes(sealer, "agent-graph", payload)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(payload)
+            tmp_path = Path(tmp.name)
+        tmp_path.replace(path)
+
+    async def _maybe_snapshot(self) -> None:
+        if self._snapshot_path is None:
+            return
+        if self._snapshot_sealer is not sealer_for(self._snapshot_path):
+            raise ValueError("snapshot protection changed while open")
         try:
-            data = await self.snapshot()
-            payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-            if sealer is not None:
-                payload = seal_bytes(sealer, "agent-graph", payload)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp.write(payload)
-                tmp_path = Path(tmp.name)
-            tmp_path.replace(path)
+            self._write_snapshot(await self.snapshot())
         except Exception:
             if self._snapshot_protected:
                 raise
-            logger.exception("coordinator snapshot to %s failed", path)
+            logger.exception("coordinator snapshot to %s failed", self._snapshot_path)
 
 
 def coordinator_from_context(ctx: dict[str, Any]) -> AgentCoordinator | None:
