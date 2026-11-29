@@ -4,21 +4,26 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
+import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
 from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
+from agents.memory.session_settings import resolve_session_limit
 
+from strix.core.sealed_state import StateSealer, is_sealed, open_bytes, seal_bytes, sealer_for
 from strix.llm import redaction
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
     from agents.items import TResponseInputItem
     from agents.memory import Session
@@ -63,7 +68,78 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
+def _verify_session_marker(conn: sqlite3.Connection, sealer: StateSealer) -> None:
+    row = conn.execute("SELECT version, marker FROM sealed_state").fetchone()
+    if row is None or row[0] != 1:
+        raise ValueError("invalid protected session key marker")
+    if open_bytes(sealer, "session-key-check", row[1]) != b"protected-session-v1":
+        raise ValueError("invalid protected session key marker")
+
+
+def _prepare_protected_db(path: Path, sealer: StateSealer) -> None:
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            marked = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
+            ).fetchone()
+            if marked is None:
+                raise ValueError("protected session cannot reuse an unsealed database") from None
+            _verify_session_marker(conn, sealer)
+    else:
+        os.close(fd)
+
+
 class _PooledConnectionSession(SQLiteSession):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
+        self._bound_sealer = sealer_for(Path(db_path))
+        if self._bound_sealer is not None and str(db_path) != ":memory:":
+            _prepare_protected_db(Path(db_path), self._bound_sealer)
+        super().__init__(*args, **kwargs)
+        try:
+            self._init_protection()
+        except Exception:
+            self.close()
+            raise
+
+    def _init_protection(self) -> None:
+        with self._locked_connection() as conn:
+            marked = (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
+                ).fetchone()
+                is not None
+            )
+            sealer = self._bound_sealer
+            if marked and sealer is None:
+                raise ValueError("sealed session requires a sealer")
+            if not marked and sealer is None:
+                _refuse_sealed_history(conn)
+            if sealer is not None and not marked:
+                marker = seal_bytes(sealer, "session-key-check", b"protected-session-v1")
+                conn.execute(
+                    "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
+                )
+                conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (marker,))
+                conn.commit()
+            elif sealer is not None:
+                _verify_session_marker(conn, sealer)
+            if sealer is not None:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS sealed_chat_delivery "
+                    "(session_id TEXT NOT NULL, message_hash TEXT NOT NULL, marker BLOB NOT NULL, "
+                    "PRIMARY KEY (session_id, message_hash))"
+                )
+                conn.commit()
+
+    def _session_sealer(self) -> StateSealer | None:
+        sealer = sealer_for(Path(self.db_path))
+        if self._bound_sealer is not sealer:
+            raise ValueError("session protection changed while open")
+        return sealer
+
     @contextmanager
     def _locked_connection(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
@@ -79,7 +155,195 @@ class _PooledConnectionSession(SQLiteSession):
                 connection.close()
 
     async def add_items(self, items: list[TResponseInputItem]) -> None:
+        self._session_sealer()
         await super().add_items(await self._redact_for_storage(items))
+
+    def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
+        sealer = self._session_sealer()
+        if sealer is None:
+            super()._insert_items(conn, items)
+            return
+        try:
+            _verify_session_marker(conn, sealer)
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_sessions (session_id) VALUES (?)", (self.session_id,)
+            )
+            for item in items:
+                row = conn.execute(
+                    "INSERT INTO agent_messages (session_id, message_data) VALUES (?, '{}')",
+                    (self.session_id,),
+                )
+                purpose = f"agent-session:{self.session_id}:{row.lastrowid}"
+                sealed = seal_bytes(sealer, purpose, json.dumps(item).encode("utf-8"))
+                conn.execute(
+                    "UPDATE agent_messages SET message_data=? WHERE id=?",
+                    (json.dumps({"sealed": sealed.decode("ascii")}), row.lastrowid),
+                )
+            conn.execute(
+                "UPDATE agent_sessions SET updated_at=CURRENT_TIMESTAMP WHERE session_id=?",
+                (self.session_id,),
+            )
+        except BaseException:
+            conn.rollback()
+            raise
+
+    async def get_items(self, limit: int | None = None) -> list[TResponseInputItem]:
+        sealer = self._session_sealer()
+        if sealer is None:
+            items = await super().get_items(limit)
+            if any(_is_sealed_item(item) for item in items):
+                raise ValueError("sealed session requires a sealer")
+            return items
+
+        def read() -> list[TResponseInputItem]:
+            with self._locked_connection() as conn:
+                self._session_sealer()
+                _verify_session_marker(conn, sealer)
+                bound = resolve_session_limit(limit, self.session_settings)
+                if bound is None:
+                    rows = conn.execute(
+                        "SELECT id, message_data FROM agent_messages "
+                        "WHERE session_id=? ORDER BY id",
+                        (self.session_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT id, message_data FROM agent_messages WHERE session_id=? "
+                        "ORDER BY id DESC LIMIT ?",
+                        (self.session_id, bound),
+                    ).fetchall()[::-1]
+                out = []
+                for row_id, raw in rows:
+                    out.append(_open_session_item(sealer, self.session_id, row_id, raw))
+                return out
+
+        return await asyncio.to_thread(read)
+
+    async def pop_item(self) -> TResponseInputItem | None:
+        sealer = self._session_sealer()
+        if sealer is None:
+            return await super().pop_item()
+
+        def pop() -> TResponseInputItem | None:
+            with self._locked_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
+                    row = conn.execute(
+                        "SELECT id, message_data FROM agent_messages "
+                        "WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                        (self.session_id,),
+                    ).fetchone()
+                    if row is None:
+                        conn.rollback()
+                        return None
+                    result = _open_session_item(sealer, self.session_id, row[0], row[1])
+                    conn.execute("DELETE FROM agent_messages WHERE id=?", (row[0],))
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+                return result
+
+        return await asyncio.to_thread(pop)
+
+    async def clear_session(self) -> None:
+        sealer = self._session_sealer()
+        if sealer is None:
+            await super().clear_session()
+            return
+
+        def clear() -> None:
+            with self._locked_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
+                    conn.execute(
+                        "DELETE FROM agent_messages WHERE session_id=?", (self.session_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM agent_sessions WHERE session_id=?", (self.session_id,)
+                    )
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+
+        await asyncio.to_thread(clear)
+
+    async def replace_protected_items(self, items: list[TResponseInputItem]) -> None:
+        sealer = self._session_sealer()
+        if sealer is None:
+            raise ValueError("session is not protected")
+        items = await self._redact_for_storage(items)
+
+        def replace() -> None:
+            with self._locked_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
+                    conn.execute(
+                        "DELETE FROM agent_messages WHERE session_id=?", (self.session_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM agent_sessions WHERE session_id=?", (self.session_id,)
+                    )
+                    if items:
+                        self._insert_items(conn, items)
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+
+        await asyncio.to_thread(replace)
+
+    async def add_protected_messages(
+        self, items: list[TResponseInputItem], message_ids: list[str | None]
+    ) -> list[TResponseInputItem]:
+        sealer = self._session_sealer()
+        if sealer is None or len(items) != len(message_ids):
+            raise ValueError("protected message batch is invalid")
+        items = await self._redact_for_storage(items)
+
+        def add() -> list[TResponseInputItem]:
+            inserted = []
+            with self._locked_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._session_sealer()
+                    _verify_session_marker(conn, sealer)
+                    for item, message_id in zip(items, message_ids, strict=True):
+                        digest = (
+                            hashlib.sha256(message_id.encode()).hexdigest() if message_id else None
+                        )
+                        purpose = f"chat-delivery:{self.session_id}:{digest}"
+                        if digest:
+                            row = conn.execute(
+                                "SELECT marker FROM sealed_chat_delivery "
+                                "WHERE session_id=? AND message_hash=?",
+                                (self.session_id, digest),
+                            ).fetchone()
+                            if row is not None:
+                                _verify_delivery_marker(sealer, purpose, row[0])
+                                continue
+                        self._insert_items(conn, [item])
+                        if digest:
+                            marker = seal_bytes(sealer, purpose, b"delivered")
+                            conn.execute(
+                                "INSERT INTO sealed_chat_delivery VALUES (?, ?, ?)",
+                                (self.session_id, digest, marker),
+                            )
+                        inserted.append(item)
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            return inserted
+
+        return await asyncio.to_thread(add)
 
     async def _redact_for_storage(
         self, items: list[TResponseInputItem]
@@ -162,6 +426,41 @@ class _PooledConnectionSession(SQLiteSession):
         return redaction.redact_literals_in_structure(item)
 
 
+def _refuse_sealed_history(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT message_data FROM agent_messages WHERE message_data LIKE '%sealed-state-v1:%'"
+    )
+    for (raw,) in rows:
+        try:
+            item = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("session may contain sealed history without its marker") from exc
+        if _is_sealed_item(item):
+            raise ValueError("sealed session requires its database marker")
+
+
+def _verify_delivery_marker(sealer: StateSealer, purpose: str, marker: bytes) -> None:
+    if open_bytes(sealer, purpose, marker) != b"delivered":
+        raise ValueError("invalid protected delivery marker")
+
+
+def _open_session_item(
+    sealer: StateSealer, session_id: str, row_id: int, raw: str
+) -> TResponseInputItem:
+    item = json.loads(raw)
+    if not isinstance(item, dict) or not isinstance(item.get("sealed"), str):
+        raise TypeError("protected session contains an unsealed item")
+    payload = open_bytes(
+        sealer, f"agent-session:{session_id}:{row_id}", item["sealed"].encode("ascii")
+    )
+    return cast("TResponseInputItem", json.loads(payload))
+
+
+def _is_sealed_item(item: Any) -> bool:
+    value = item.get("sealed") if isinstance(item, dict) else None
+    return isinstance(value, str) and is_sealed(value.encode("utf-8"))
+
+
 def _is_unredacted_call(item: Any) -> bool:
     return (
         isinstance(item, dict)
@@ -241,6 +540,9 @@ async def _rewrite_session(
         if not changed:
             return False
         rebuilt_items = cast("list[TResponseInputItem]", rebuilt)
+        if isinstance(session, _PooledConnectionSession) and session._session_sealer() is not None:
+            await session.replace_protected_items(rebuilt_items)
+            return True
         original_items = cast("list[TResponseInputItem]", list(items))
         await session.clear_session()
         try:
@@ -275,6 +577,9 @@ async def replace_session_items(
             )
             return False
         rebuilt = cast("list[TResponseInputItem]", new_items)
+        if isinstance(session, _PooledConnectionSession) and session._session_sealer() is not None:
+            await session.replace_protected_items(rebuilt)
+            return True
         await session.clear_session()
         try:
             await session.add_items(rebuilt)
