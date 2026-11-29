@@ -2,6 +2,7 @@
 name: oauth
 description: OAuth 2.0 and OIDC flow security testing covering redirect manipulation, token leakage, PKCE bypass, and client misconfiguration
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # OAuth 2.0 / OIDC
 
@@ -172,13 +173,13 @@ Authorization servers must support PKCE, public clients must use it, and confide
 
 ## Tooling
 
-The sandbox ships **jwt_tool** (already cloned at `/home/pentester/tools/jwt_tool`) plus `curl` — enough for the token side of OAuth/OIDC.
+The sandbox ships **jwt_tool** (on `PATH`) plus `curl` — enough for the token side of OAuth/OIDC.
 
 - **jwt_tool** (ticarpi) — inspect and tamper ID tokens / JWT access tokens: `alg:none`, `HS256`/`RS256` key confusion, `kid` injection, claim editing (`sub`, `aud`, `iss`, `exp`):
   ```
-  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN>                    # decode/inspect
-  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN> -X a               # alg:none
-  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN> -X k -pk pub.pem   # RS256->HS256 confusion
+  jwt_tool <ID_TOKEN>                    # decode/inspect
+  jwt_tool <ID_TOKEN> -X a               # alg:none
+  jwt_tool <ID_TOKEN> -X k -pk pub.pem   # RS256->HS256 confusion
   ```
 - **curl** — drive the authorize → callback → token chain by hand so you control every parameter (`redirect_uri`, `client_id`, `state`, PKCE `code_challenge`/`code_verifier`) and can test the binding/downgrade cases above.
 
