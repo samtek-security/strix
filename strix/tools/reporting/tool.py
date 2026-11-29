@@ -1460,9 +1460,13 @@ async def create_vulnerability_report(
       ideal condition always holds.
 
     **CVE / CWE rules**: pass the bare ID only (``CVE-2024-1234``,
-    ``CWE-89``) — no name, no parenthetical. Be 100% certain; if
-    unsure, use ``web_search`` to verify the ID before passing, or omit
-    the field entirely. Always prefer the most specific child CWE over
+    ``CWE-89``) — no name, no parenthetical. Never invent an ID.
+    Pass ``cve`` only when certain of it: verify with ``web_search``,
+    else omit it. ``cwe`` is required. If unsure which fits, use
+    ``web_search`` and pass the closest CWE you have verified describes
+    the weakness; do not leave it out for lack of an exact match. Only
+    when no CWE describes the weakness, omit ``cwe`` and say why in
+    ``no_cwe_reason``. Always prefer the most specific child CWE over
     a broad parent (CWE-89 not CWE-74; CWE-78 not CWE-77). Do NOT use
     broad/parent CWEs like CWE-74, CWE-20, CWE-200, CWE-284, or
     CWE-693.
@@ -2605,11 +2609,12 @@ async def create_dependency_report(
         assumptions: Exploitability/reachability assumptions & confidence.
         package_ecosystem: e.g. ``npm`` / ``pypi`` / ``maven`` / ``go``.
         fixed_version: First non-vulnerable version, if known.
-        cwe: ``CWE-NNN`` (most specific). Required unless
-            ``no_cwe_reason`` says why the advisory has no CWE.
-            Never guess an id.
+        cwe: ``CWE-NNN`` (most specific), from the advisory. If it names
+            none, pass the closest CWE you have verified describes the
+            weakness. Required unless ``no_cwe_reason`` says why none does.
+            Never invent an id.
         no_cwe_reason: Only when ``cwe`` is omitted: one sentence on why
-            no CWE is known for this advisory.
+            no CWE describes the weakness.
         advisory_cvss: **Required.** Published advisory base score
             (0.0-10.0) — read it off the advisory (trivy CVSS / NVD / GHSA).
             It is the published reference the finding is rated against and
