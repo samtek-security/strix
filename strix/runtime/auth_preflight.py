@@ -16,7 +16,7 @@ Why host-owned + verified (per the security review):
   probe (the target doesn't bounce us back to a login page). A cookie merely being set is not
   enough. A role that fails ANY part is reported unauthenticated - the agent must not make
   authenticated claims for it.
-- Each role has its own ``--session`` (``recon-<slug>``) so roles never share cookies
+- Each role has its own ``--session`` (``_session_name``) so roles never share cookies
   (``--session-name`` only persists state; it does not isolate), and state is saved to a
   durable run-dir path (not ``/tmp``) for postmortem.
 
@@ -122,6 +122,12 @@ def _slug(role: str) -> str:
     names line up with what the credential broker injected."""
     s = "".join(ch if ch.isalnum() else "-" for ch in (role or "role").lower()).strip("-")
     return s or "role"
+
+
+def _session_name(slug: str) -> str:
+    """MUST match the engine's login instructions. "recon-spec-*" belongs to its parallel
+    specialists, and a slug never holds "_", so such a role cannot take one of theirs."""
+    return f"recon_{slug}" if slug.split("-")[0] == "spec" else f"recon-{slug}"
 
 
 def _cred_env(role: str) -> str:
@@ -301,7 +307,8 @@ async def _api_ok(
     url_allowed: UrlAllowed | None,
 ) -> bool:
     """The session loads ``probe`` itself, with a 2xx status and no redirect. The status comes from
-    the browser's own request log: an opened page alone says nothing, a 401 body opens fine."""
+    the browser's own request log: an opened page alone says nothing, a 401 body opens fine. A 204
+    has no page to open, so the browser reports the navigation aborted and stays where it was."""
     if not _may_open(probe, url_allowed):
         return False
     browser = ("recon-browser", "--session", session_name)
@@ -309,25 +316,29 @@ async def _api_ok(
     opened, _ = await _run(session, *browser, "open", probe)
     got, final = await _run(session, *browser, "get", "url")
     final = final.strip()
-    if not (cleared and opened and got and _page_of(final) == _page_of(probe)
-            and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow)):
-        return False
     listed, out = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-    return listed and _answered_directly(out, probe)
+    status = _direct_status(out, probe) if cleared and listed else None
+    if status is None or not 200 <= status < 300:
+        return False
+    if status == 204:
+        return _landing_in_scope(probe, flow) and not _is_known_provider_url(probe, flow)
+    return bool(opened and got and _page_of(final) == _page_of(probe)
+                and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow))
 
 
-def _answered_directly(log: str, probe: str) -> bool:
-    """True when the request log holds one load of ``probe``, answered 2xx with no redirect. The
-    hops of a redirect share one request id, so a chain that leaves and comes back shows there."""
+def _direct_status(log: str, probe: str) -> int | None:
+    """The status of the one load of ``probe`` in the request log, or None when there is not exactly
+    one or it was redirected. The hops of a redirect share one request id, so a chain that leaves
+    and comes back shows there."""
     try:
         documents = json.loads(log)["data"]["requests"]
         loads = [d for d in documents if _page_of(d.get("url", "")) == _page_of(probe)]
         if len(loads) != 1:
-            return False
+            return None
         hops = [d for d in documents if d["requestId"] == loads[0]["requestId"]]
-        return len(hops) == 1 and 200 <= loads[0]["status"] < 300
+        return int(loads[0]["status"]) if len(hops) == 1 else None
     except (ValueError, KeyError, TypeError, AttributeError):
-        return False
+        return None
 
 
 # The only environment classes the hand-off may run in. Fail closed: a missing, blank or
@@ -1011,7 +1022,7 @@ async def preflight_role(
         }
     slug = _slug(role)
     ctx = _RoleCtx(
-        session=session, flow=flow, role=role, slug=slug, session_name=f"recon-{slug}",
+        session=session, flow=flow, role=role, slug=slug, session_name=_session_name(slug),
         state_path=f"{_STATE_DIR}/{slug}.json", login_url=_text(flow, "login_url"),
         target_url=target_url, url_allowed=url_allowed, totp_seed=totp_seed,
     )
@@ -1066,7 +1077,7 @@ async def reverify_role(
             "checks": {}, "reason": "malformed auth flow: role must be a string",
         }
     slug = _slug(role)
-    session_name = f"recon-{slug}"
+    session_name = _session_name(slug)
     state_path = f"{_STATE_DIR}/{slug}.json"
     if not _text(flow, "success_condition"):
         # Without a declared success_condition, _verify's "semantic" check collapses to the
@@ -1144,7 +1155,7 @@ def _pre_login_verdict(
         logger.error("auth preflight: role %r collides with %s on %s", role, others,
                      _cred_env(role))
         return False, {
-            "role": role, "session_name": f"recon-{slug}", "state_path": "",
+            "role": role, "session_name": _session_name(slug), "state_path": "",
             "authenticated": False, "checks": {}, "session_collision": True,
             "reason": f"role name collides with {others} on {_cred_env(role)}; rename one of them",
         }
@@ -1203,7 +1214,7 @@ async def run_auth_preflight(
             # Never let a crashed role DISAPPEAR - record it explicitly unauthenticated so the
             # agent is told, not left to assume it's authenticated.
             results.append({
-                "role": role, "session_name": f"recon-{_slug(role)}", "state_path": "",
+                "role": role, "session_name": _session_name(_slug(role)), "state_path": "",
                 "authenticated": False, "reason": "preflight error (host exception)", "checks": {},
             })
     return results
