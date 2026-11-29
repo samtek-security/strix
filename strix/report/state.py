@@ -100,6 +100,11 @@ UPDATABLE_REPORT_FIELDS = frozenset(
         "proof_signal",
         "auth_role",
         "authz_bypass",
+        "proof_status",
+        "proof_status_reason",
+        "proof_source",
+        "capture_integrity_sha256",
+        "captured_at",
     }
 )
 
@@ -151,6 +156,10 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
         ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
         _PROOF_BOUND_FIELDS,
     ),
+    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at"),
+    # The hash and capture time belong to the cited capture, so a revision that replaces the
+    # ids and carries no new hash leaves none behind.
+    "http_exchange_ids": ("capture_integrity_sha256", "captured_at"),
 }
 
 
@@ -570,6 +579,7 @@ class ReportState:
         updated_by_agent_id: str | None = None,
         updated_by_agent_name: str | None = None,
         signal_checked_against: tuple[str, int] | None = None,
+        proof_checked_revision: int | None = None,
     ) -> dict[str, Any] | None:
         """Apply a revision to an existing report, keeping its id.
 
@@ -584,6 +594,11 @@ class ReportState:
         if report is None:
             logger.warning("cannot update unknown vulnerability report %s", report_id)
             return None
+
+        if proof_checked_revision is not None and proof_checked_revision != len(
+            report.get("update_history") or []
+        ):
+            raise ValueError("report changed during proof verification; retry the update")
 
         changed: dict[str, Any] = {}
         for key, raw_value in fields.items():
@@ -612,12 +627,18 @@ class ReportState:
             if primary in replaced_primaries
             for dependent in dependents
             if dependent not in changed
+            and not (dependent in _CAPTURE_FIELDS and fields.get(dependent))
             # Restating the signal says it still describes the new proof.
             and not (dependent in _PROOF_BOUND_FIELDS and fields.get("proof_signal"))
             and report.get(dependent) not in (None, "", [], {})
         }
+        if changed.get("proof_status") == "lead":
+            superseded.update(key for key in _PROOF_BOUND_FIELDS if report.get(key))
+            for key in _PROOF_BOUND_FIELDS:
+                changed.pop(key, None)
+
         # A signal write states the whole proof: a role or bypass it leaves out does not apply.
-        if fields.get("proof_signal"):
+        if fields.get("proof_signal") and changed.get("proof_status") != "lead":
             superseded |= {
                 key
                 for key in ("auth_role", "authz_bypass")
@@ -628,9 +649,12 @@ class ReportState:
             logger.info("update for %s carried no new content; keeping it as is", report_id)
             return None
 
+        history_fields = set(changed)
+        if proof_checked_revision is not None and fields.get("capture_integrity_sha256"):
+            history_fields.add("capture_integrity_sha256")
         entry: dict[str, Any] = {
             "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            "fields": sorted(changed),
+            "fields": sorted(history_fields),
         }
         if superseded:
             entry["dropped_fields"] = sorted(superseded)
@@ -640,7 +664,7 @@ class ReportState:
             entry["agent_id"] = updated_by_agent_id
         if updated_by_agent_name:
             entry["agent_name"] = updated_by_agent_name
-        for key in ("severity", "cvss", "confidence"):
+        for key in ("severity", "cvss", "confidence", "proof_status"):
             if key in changed and report.get(key) is not None:
                 entry[f"previous_{key}"] = report[key]
 
@@ -658,7 +682,7 @@ class ReportState:
 
         # The signal was checked before this write, as (proving exchange, revisions so far).
         # Any revision or merge since then may have changed the proof it was checked for.
-        if fields.get("proof_signal") and signal_checked_against != (
+        if fields.get("proof_signal") and revised.get("proof_status") != "lead" and signal_checked_against != (
             (revised.get("http_exchange_ids") or [None])[0],
             len(history) - 1,
         ):
