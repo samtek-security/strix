@@ -99,6 +99,8 @@ logger = logging.getLogger(__name__)
 _MCP_PROMPT_WARMUP_TIMEOUT_SECONDS = 30.0
 
 StreamEventSink = Callable[[str, Any], None]
+# (sandbox session, whether it is new to the hook) -> text for the root's instructions
+PreAgentHook = Callable[[Any, bool], Awaitable[str | None]]
 
 # Receives the run's MCP connection roster as a list of non-secret status dicts
 # ({"name", "provider", "tool_count", "dead", "state"}), once when the connections
@@ -451,6 +453,7 @@ async def _run_scan(
     approval_gateway: ApprovalGateway | None = None,
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
+    pre_agent: PreAgentHook | None = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -677,7 +680,22 @@ async def _run_scan(
     mcp_registry: McpRegistry | None = None
     scan_cancelled = False
     scan_abnormal = False
+    pre_agent_error: Exception | None = None
     try:
+        if pre_agent is not None:
+            # Marked before the call: a sandbox gets one new-sandbox call, even if it is cut off,
+            # so a retry can never repeat what the hook already sent.
+            new_sandbox = not bundle.get("_pre_agent_ran")
+            bundle["_pre_agent_ran"] = True
+            try:
+                note = await pre_agent(sandbox_session, new_sandbox)
+            except Exception as exc:
+                pre_agent_error = exc
+                raise
+            if note:
+                key = "resume_instruction" if is_resume else "user_instructions"
+                joined = "\n\n".join(filter(None, [str(scan_config.get(key) or ""), note]))
+                scan_config = {**scan_config, key: joined}
         # Inside the lifecycle: a status_sink that raises here fails the scan through the handlers
         # below, so the finally block tears the sandbox down and stops the heartbeat.
         report("Waiting for the first model response")
@@ -983,6 +1001,8 @@ async def _run_scan(
     except BaseException as exc:
         logger.exception("Strix scan %s failed", scan_id)
         scan_abnormal = True
+        if exc is pre_agent_error:
+            raise  # the caller's own error: its type and details are what it acts on
         if root_id is not None:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "failed")
@@ -1016,7 +1036,8 @@ async def _run_scan(
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
         try:
-            if run_coverage_worker_on_exit and not scan_cancelled:
+            # A refused start sends nothing further, the coverage probes included.
+            if run_coverage_worker_on_exit and not scan_cancelled and pre_agent_error is None:
                 try:
                     await asyncio.wait_for(
                         _run_coverage_on_exit(
@@ -1292,6 +1313,7 @@ async def run_recon_scan(
     approval_gateway: ApprovalGateway | None = None,
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
+    pre_agent: PreAgentHook | None = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1323,6 +1345,11 @@ async def run_recon_scan(
     documented on :func:`_run_scan`; Recon compiles the rules from the
     engagement's signed RoE and clamps the timeout to its remaining elapsed
     budget before calling in.
+
+    ``pre_agent`` is awaited once the sandbox is ready and before any model turn, with the sandbox
+    session and whether this sandbox is new to the hook. Text it returns joins the root's
+    instructions. An exception ends the run, unchanged, with no model turn and no coverage worker.
+    The hook must redact its own error.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1359,4 +1386,5 @@ async def run_recon_scan(
         approval_gateway=approval_gateway,
         ask_timeout_seconds=ask_timeout_seconds,
         ask_deadline_at=ask_deadline_at,
+        pre_agent=pre_agent,
     )
