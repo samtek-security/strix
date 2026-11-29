@@ -47,7 +47,7 @@ from strix.interface.viewer.transcript import (
     read_vulnerabilities,
     severity_counts,
 )
-from strix.report.proof import is_validated
+from strix.report.proof import proof_label
 
 
 if TYPE_CHECKING:
@@ -586,13 +586,14 @@ def _finding_flowables(
         if vuln.get(key)
     )
 
+    label = proof_label(vuln)
     header: list[Flowable] = [
         Paragraph(
-            f"{index}. {_esc(title)}" + ("" if is_validated(vuln) else " (lead, not validated)"),
+            f"{index}. {_esc(title)}" + (f" ({label})" if label else ""),
             styles["finding"],
         ),
         Spacer(1, 4),
-        _severity_badge(styles, severity, lead=not is_validated(vuln)),
+        _severity_badge(styles, severity, lead=label is not None),
     ]
     if meta_bits:
         header.append(Paragraph("&nbsp;&nbsp;".join(meta_bits), styles["meta_inline"]))
@@ -629,7 +630,7 @@ def _overview_flowables(
         Spacer(1, 10),
         Paragraph(
             f"<b>{total - leads}</b> validated findings across this assessment"
-            + (f", plus <b>{leads}</b> leads that did not verify." if leads else "."),
+            + (f", plus <b>{leads}</b> leads or unverified findings." if leads else "."),
             styles["body"],
         ),
     ]

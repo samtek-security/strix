@@ -27,6 +27,7 @@ import {
   severityCounts,
   type ParsedRunSummary,
 } from "@/lib/local-run-parser";
+import { proofLabel } from "@/lib/proof";
 import {
   fetchAll,
   fetchAuthStatus,
@@ -629,7 +630,7 @@ function FindingsList({
                 claimed {v.severity}
               </span>
               <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border border-[#444] text-[#aaa]">
-                lead, not validated
+                {proofLabel(v.proof_status)}
               </span>
             </span>
           )}

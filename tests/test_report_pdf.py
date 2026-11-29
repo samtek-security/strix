@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Tests for building and encrypting the viewer PDF report."""
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ def _make_run(base: Path, name: str = "sample") -> Path:
     vulns = [
         {
             "title": "SQL Injection",
+            "proof_status": "exploited",
             "severity": "CRITICAL",
             "cvss": 9.8,
             "description": "User input reaches the query.",
@@ -60,7 +62,7 @@ def _make_run(base: Path, name: str = "sample") -> Path:
             "endpoint": "/login",
             "method": "POST",
         },
-        {"title": "Informational note", "severity": "info"},
+        {"title": "Informational note", "severity": "info", "proof_status": "exploited"},
     ]
     (run_dir / "vulnerabilities.json").write_text(json.dumps(vulns), encoding="utf-8")
     return run_dir

@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Tests for the read-only list_reports / get_report tools."""
 
 from __future__ import annotations
@@ -119,6 +120,7 @@ def _seed(state: ReportState) -> None:
         cwe="CWE-79",
         cvss=6.1,
         agent_name="XSS Agent",
+        proof_status="exploited",
     )
     state.add_vulnerability_report(
         title="SQL Injection in login",
@@ -129,6 +131,7 @@ def _seed(state: ReportState) -> None:
         cwe="CWE-89",
         cvss=9.8,
         agent_name="SQLi Agent",
+        proof_status="exploited",
     )
     state.add_vulnerability_report(
         title="CVE-2021-23337 in lodash 4.17.20",
@@ -166,7 +169,9 @@ def test_list_reports_metadata_first_and_sorted(report_state: ReportState) -> No
         "CVE-2021-23337 in lodash 4.17.20",
         "Reflected XSS in search",
     ]
-    assert result["severity_counts"] == {"critical": 1, "high": 1, "medium": 1}
+    # the dependency report records no proof status, so no severity bucket counts it
+    assert result["severity_counts"] == {"critical": 1, "medium": 1}
+    assert result["lead_count"] == 1
     # compact entries carry a preview, never full-body fields
     first = result["reports"][0]
     assert "description_preview" in first
@@ -411,9 +416,15 @@ def test_list_reports_description_preview_truncated(report_state: ReportState) -
 def test_list_reports_severity_counts_ordered_with_none_bucket(
     report_state: ReportState,
 ) -> None:
-    report_state.add_vulnerability_report(title="A", severity="low", target="t")
-    report_state.add_vulnerability_report(title="B", severity="critical", target="t")
-    report_state.add_vulnerability_report(title="C", severity="", target="t")
+    report_state.add_vulnerability_report(
+        title="A", severity="low", target="t", proof_status="exploited"
+    )
+    report_state.add_vulnerability_report(
+        title="B", severity="critical", target="t", proof_status="exploited"
+    )
+    report_state.add_vulnerability_report(
+        title="C", severity="", target="t", proof_status="exploited"
+    )
     result = _do_list_reports(
         severity=None, finding_class=None, target=None, search=None, include_details=False
     )

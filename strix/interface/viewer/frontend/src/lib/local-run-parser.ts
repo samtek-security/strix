@@ -3,6 +3,7 @@ import type {
   VulnerabilitySeverity,
   VulnerabilityStatus,
 } from "@/types/issues";
+import { proofLabel } from "./proof";
 import { coerceSeverity } from "./severity";
 
 /**
@@ -304,8 +305,7 @@ export function parseAgentsJson(text: string): ParsedAgent[] {
 }
 
 export function isValidated(v: Pick<Vulnerability, "proof_status">): boolean {
-  const status = (v.proof_status ?? "").trim().toLowerCase();
-  return status === "" || status === "exploited";
+  return proofLabel(v.proof_status) === null;
 }
 
 export function leadCount(vulns: Vulnerability[]): number {

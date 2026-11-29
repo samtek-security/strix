@@ -1,10 +1,12 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Whether a report counts as a proven finding.
 
-A report that carries a ``proof_status`` other than ``exploited`` (a downgraded promotion is
-filed as a ``lead``) keeps the severity it claimed, so a reader can see it, but it does not
-count at that severity: ``--fail-on``, the severity summaries and the SARIF level all treat it as
-a lead. A report with no ``proof_status`` (a direct report) counts as before.
+Only a report whose ``proof_status`` says it was exploited or validated is shown and counted as
+validated. A lead (a downgraded promotion) and a report with no or an unknown status keep the
+severity they claimed, so a reader can see it, but are counted apart.
+
+The CI gates (``--fail-on`` and the SARIF level) discount only a status that says the report is not
+validated. A report with no status, such as a dependency report, still trips them.
 """
 
 from __future__ import annotations
@@ -12,12 +14,30 @@ from __future__ import annotations
 from typing import Any
 
 
-def is_validated(report: Any) -> bool:
-    """True for a report that counts at its claimed severity."""
+_VALIDATED = ("exploited", "validated")
+
+
+def _status(report: Any) -> str:
     if not isinstance(report, dict):
-        return True
-    status = str(report.get("proof_status") or "").strip().lower()
-    return status in ("", "exploited")
+        return ""
+    return str(report.get("proof_status") or "").strip().lower()
+
+
+def is_validated(report: Any) -> bool:
+    """True for a report that may be shown and counted as validated."""
+    return _status(report) in _VALIDATED
+
+
+def is_lead(report: Any) -> bool:
+    """True for a report whose status says it is not validated, so no CI gate counts it."""
+    return _status(report) not in ("", *_VALIDATED)
+
+
+def proof_label(report: Any) -> str | None:
+    """The words shown beside a report that is not validated, or None when it is."""
+    if is_validated(report):
+        return None
+    return "lead, not validated" if is_lead(report) else "unverified"
 
 
 def lead_count(reports: list[Any]) -> int:

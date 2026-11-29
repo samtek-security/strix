@@ -6,6 +6,7 @@ import { proofLabel } from "./proof.ts";
 
 test("only a verified proof goes unlabelled", () => {
   assert.equal(proofLabel("exploited"), null);
+  assert.equal(proofLabel("validated"), null);
   assert.equal(proofLabel("lead"), "lead, not validated");
   for (const missing of [undefined, null, "", "  "]) {
     assert.equal(proofLabel(missing), "unverified");
