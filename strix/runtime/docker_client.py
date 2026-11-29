@@ -31,6 +31,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import socket
+import struct
 import time
 import uuid
 from typing import Any, cast
@@ -401,6 +403,53 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             cast("StrixDockerSandboxSession", inner).sandbox_network = network
         return session
 
+    def _gateway_exec_with_stdin(
+        self, gateway: Any, command: Any, payload: bytes, timeout: float | None
+    ) -> tuple[int, tuple[bytes, bytes]]:
+        """Send stdin over Docker's exec socket and keep its output streams separate."""
+        api = self.docker_client.api
+        exec_id = api.exec_create(gateway.id, command, stdin=True, stdout=True, stderr=True)["Id"]
+        connection = api.exec_start(exec_id, socket=True)
+        sock = getattr(connection, "_sock", connection)
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        def remaining() -> None:
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("Docker gateway exec timed out")
+                sock.settimeout(left)
+
+        def read_exact(size: int, *, allow_eof: bool = False) -> bytes:
+            result = bytearray()
+            while len(result) < size:
+                remaining()
+                data = sock.recv(size - len(result))
+                if not data:
+                    if allow_eof and not result:
+                        return b""
+                    raise RuntimeError("Docker gateway exec returned a truncated frame")
+                result.extend(data)
+            return bytes(result)
+
+        try:
+            remaining()
+            sock.sendall(payload)
+            sock.shutdown(socket.SHUT_WR)
+            outputs = {1: bytearray(), 2: bytearray()}
+            while header := read_exact(8, allow_eof=True):
+                stream, size = struct.unpack(">BxxxL", header)
+                if stream not in outputs:
+                    raise RuntimeError("Docker gateway exec returned an invalid stream")
+                outputs[stream].extend(read_exact(size))
+            result = api.exec_inspect(exec_id)
+            code = result.get("ExitCode")
+            if not isinstance(code, int):
+                raise TypeError("Docker gateway exec has no exit status")
+            return code, (bytes(outputs[1]), bytes(outputs[2]))
+        finally:
+            connection.close()
+
     def gateway_capture_client(self) -> Any:
         """Reuse the shared :class:`GatewayCaptureClient` for the contained docker gateway.
 
@@ -429,23 +478,23 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         ) -> ExecResult:
             # pod_name / container_name are ignored: we hold the gateway Container handle.
             del pod_name, container_name
-            # The retrieval script is argv+env only. docker-py's non-stream exec_run cannot take
-            # stdin, so fail loudly rather than silently drop it.
-            if stdin_data is not None:
-                raise NotImplementedError(
-                    "docker gateway_capture_client._exec does not support stdin_data; the capture "
-                    "retrieval script is argv+env only"
-                )
             try:
                 # demux keeps stderr out of the JSON body. exec_run blocks and has no native
                 # timeout, so honour the caller's timeout around a worker thread.
-                coro = asyncio.to_thread(gateway.exec_run, command, demux=True, stdin=False)
+                if stdin_data is None:
+                    coro = asyncio.to_thread(gateway.exec_run, command, demux=True, stdin=False)
+                else:
+                    coro = asyncio.to_thread(
+                        self._gateway_exec_with_stdin, gateway, command, stdin_data, timeout
+                    )
                 exit_code, output = await asyncio.wait_for(coro, timeout=timeout)
             except TimeoutError as exc:
                 raise TimeoutError(f"docker exec timed out after {timeout}s") from exc
             except Exception as exc:  # noqa: BLE001 - degrade (no evidence), never crash a finding
+                # A transport exception may contain stdin; do not return it to callers.
+                message = str(exc) if stdin_data is None else "gateway stdin exec failed"
                 return ExecResult(
-                    stdout=b"", stderr=str(exc).encode("utf-8", "replace"), exit_code=1
+                    stdout=b"", stderr=message.encode("utf-8", "replace"), exit_code=1
                 )
             if isinstance(output, tuple):
                 out_bytes, err_bytes = output
