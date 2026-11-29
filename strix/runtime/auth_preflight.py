@@ -59,7 +59,6 @@ import re
 import shlex
 import shutil
 import time
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
@@ -314,13 +313,21 @@ async def _api_ok(
             and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow)):
         return False
     listed, out = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-    status = None
-    if listed:
-        with suppress(ValueError, KeyError, TypeError, AttributeError):
-            for entry in json.loads(out)["data"]["requests"]:
-                if _page_of(entry.get("url", "")) == _page_of(probe):
-                    status = entry.get("status")
-    return isinstance(status, int) and 200 <= status < 300
+    return listed and _answered_directly(out, probe)
+
+
+def _answered_directly(log: str, probe: str) -> bool:
+    """True when the request log holds one load of ``probe``, answered 2xx with no redirect. The
+    hops of a redirect share one request id, so a chain that leaves and comes back shows there."""
+    try:
+        documents = json.loads(log)["data"]["requests"]
+        loads = [d for d in documents if _page_of(d.get("url", "")) == _page_of(probe)]
+        if len(loads) != 1:
+            return False
+        hops = [d for d in documents if d["requestId"] == loads[0]["requestId"]]
+        return len(hops) == 1 and 200 <= loads[0]["status"] < 300
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 # The only environment classes the hand-off may run in. Fail closed: a missing, blank or
@@ -1210,9 +1217,10 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
         return ""
     ok = [r for r in results if r.get("authenticated")]
     clash = [r for r in results if r.get("session_collision")]
+    blocked = [r for r in results if r.get("blocked")]
     oidc = [r for r in results if not r.get("authenticated") and r.get("needs_agent_oidc")]
     bad = [r for r in results if not r.get("authenticated") and not r.get("needs_agent_oidc")
-           and not r.get("session_collision")]
+           and not r.get("session_collision") and not r.get("blocked")]
     lines = ["\n\n== HOST-ESTABLISHED AUTH (authoritative - the host already logged these in) =="]
     if ok:
         lines.append(
@@ -1249,6 +1257,12 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
             "make no authenticated claims for them:"
         )
         lines.extend(f"  - Role '{r['role']}': {r.get('reason')}." for r in clash)
+    if blocked:
+        lines.append(
+            "Logging these roles in would request a URL the rules of engagement exclude. Do NOT "
+            "log in or test as them at all, and make no authenticated claims for them:"
+        )
+        lines.extend(f"  - Role '{r['role']}'." for r in blocked)
     if bad:
         lines.append(
             "These roles could NOT be pre-authenticated by the host - log in yourself following the "

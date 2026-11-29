@@ -58,8 +58,11 @@ class FakeBrowser:
             self.url = self.after_login
         elif args[0] == "open":
             self.url = self.redirects.get(args[1], args[1])
-            self.requests.append({"url": args[1]})
-            self.requests.append({"url": self.url, "status": self.statuses.get(self.url, 200)})
+            request = str(len(self.requests))
+            if self.url != args[1]:
+                self.requests.append({"url": args[1], "requestId": request})
+            status = self.statuses.get(self.url, 200)
+            self.requests.append({"url": self.url, "requestId": request, "status": status})
         elif args[:2] == ("get", "url"):
             out = self.url
         elif args[:2] == ("get", "count"):
@@ -88,6 +91,40 @@ def test_api_ok_needs_a_2xx_status(status: int, ok: bool) -> None:
 
     assert result["checks"]["success_condition"] is ok
     assert result["authenticated"] is ok
+
+
+def _hop(url: str, request: str, status: int | None = None) -> dict[str, Any]:
+    return {"url": TARGET + url, "requestId": request, **({"status": status} if status else {})}
+
+
+@pytest.mark.parametrize(
+    ("documents", "ok"),
+    [
+        ([_hop("/api/me", "1", 200)], True),
+        ([_hop("/api/me", "1", 200), _hop("/frame", "2", 200)], True),
+        ([_hop("/api/me", "1"), _hop("/sso", "1"), _hop("/api/me", "1", 200)], False),
+        ([_hop("/api/me", "1"), _hop("/api/me", "1", 200)], False),
+        ([_hop("/api/me", "1", 401), _hop("/sso", "2", 200), _hop("/api/me", "3", 200)], False),
+        ([_hop("/api/me", "1")], False),
+        ([], False),
+    ],
+)
+def test_api_ok_refuses_any_redirect_even_one_that_comes_back(
+    documents: list[dict[str, Any]], ok: bool
+) -> None:
+    log = json.dumps({"data": {"requests": documents}})
+
+    assert ap._answered_directly(log, TARGET + "/api/me") is ok
+
+
+def test_a_blocked_role_is_never_handed_to_the_agent_to_log_in() -> None:
+    result = _run(FakeBrowser(), "api_ok:/api/me", url_allowed=lambda _url: False)
+
+    text = ap.preflight_instruction([result])
+
+    assert "Do NOT log in or test as them" in text
+    assert "Role 'admin'" in text
+    assert "log in yourself" not in text
 
 
 def test_api_ok_accepts_a_path_that_looks_like_a_login_route() -> None:
