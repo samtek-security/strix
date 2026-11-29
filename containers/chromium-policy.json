@@ -21,5 +21,6 @@
   "HomepageLocation": "about:blank",
   "HomepageIsNewTabPage": false,
   "RestoreOnStartup": 5,
-  "DNSInterceptionChecksEnabled": false
+  "DNSInterceptionChecksEnabled": false,
+  "PasswordManagerEnabled": false
 }

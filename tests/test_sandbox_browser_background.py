@@ -38,6 +38,7 @@ def test_managed_policy_turns_off_what_launch_arguments_cannot() -> None:
         "SearchSuggestEnabled",
         "DefaultSearchProviderEnabled",
         "DNSInterceptionChecksEnabled",  # startup lookups of random names
+        "PasswordManagerEnabled",  # otherwise a login form is sent to the autofill service
         "UrlKeyedAnonymizedDataCollectionEnabled",
     ):
         assert policy[name] is False, name
