@@ -265,14 +265,15 @@ def _created_before(attrs: dict[str, Any], key: str, now: float, window: int) ->
 
 def _owners_gone(containers: list[Any], net: Any, volumes: list[Any]) -> bool:
     now = time.time()
-    # A staging helper that names no engine heartbeat says nothing about whether the engine behind
-    # the boundary is alive. One that does is judged like any other owner.
+    # A staging helper that names no engine heartbeat says nothing beside an owner that does. Alone
+    # it may be a bring-up still running (one started before helpers carried the path), so it then
+    # counts as an owner until its TTL deadline.
     containers = [
         c
         for c in containers
         if (c.labels or {}).get("recon.role") != gateway_staging.HELPER_ROLE
         or (c.labels or {}).get("recon.heartbeat_path")
-    ]
+    ] or containers
     if containers:
         return all(_owner_is_dead(c, now) for c in containers)
     # No owner container yet: a retry overlapping the first worker between creating the network and

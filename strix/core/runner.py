@@ -302,10 +302,14 @@ def _prune_heartbeats(root: Path) -> None:
     A file last written longer ago than its own attempt's TTL can only be named by containers past
     their TTL deadline, which the reapers act on without reading it. The TTL comes from the file's
     name, so a setting changed since then cannot shorten it. The margin covers a last beat written
-    before the containers were created. A file naming no TTL is kept.
+    before the containers were created. A file naming no TTL is kept. Symlinked directories are
+    not followed: a checkout can carry one that points outside the run tree.
     """
+    if root.is_symlink():
+        return
     now = time.time()
-    for path in root.glob("*/.heartbeat-*"):
+    scans = [d for d in root.glob("*") if d.is_dir() and not d.is_symlink()]
+    for path in (p for d in scans for p in d.glob(".heartbeat-*")):
         ttl = path.name.rpartition("-ttl")[2]
         if not ttl.isdigit():
             continue

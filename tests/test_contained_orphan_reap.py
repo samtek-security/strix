@@ -1282,3 +1282,54 @@ def test_the_boundary_network_names_the_launching_attempts_heartbeat(
     assert _reached_egress(error), error
     labels = client.networks.create.call_args.kwargs["labels"]
     assert labels["recon.heartbeat_path"] == "/runs/.heartbeats/s/hb"
+
+
+@pytest.mark.parametrize("linked", ["root", "scan"])
+def test_pruning_never_follows_a_symlinked_directory(tmp_path: Any, linked: str) -> None:
+    outside = tmp_path / "outside" / "scan"
+    outside.mkdir(parents=True)
+    victim = outside / ".heartbeat-x-ttl1"
+    victim.write_text("1")
+    os.utime(victim, (0, 0))
+    root = tmp_path / "recon_runs" / ".heartbeats"
+    root.parent.mkdir()
+    if linked == "root":
+        root.symlink_to(outside.parent, target_is_directory=True)
+    else:
+        root.mkdir()
+        (root / "scan").symlink_to(outside, target_is_directory=True)
+    runner._prune_heartbeats(root)
+    assert victim.exists()
+
+
+def test_a_running_helper_without_a_heartbeat_path_is_not_reaped_on_age_alone() -> None:
+    # A bring-up started before helpers named the heartbeat: nothing else says its owner is alive.
+    helper = _container(
+        "recon-gwstage-helper",
+        {
+            **OWNER,
+            "recon.role": gateway_staging.HELPER_ROLE,
+            "recon.ttl_deadline": str(int(time.time()) + 3600),
+        },
+    )
+    net = _net()
+    dc = MagicMock()
+    dc.networks.list.return_value = [net]
+    dc.volumes.list.return_value = []
+    dc.containers.list.side_effect = lambda **kw: (
+        [helper] if "label" in (kw.get("filters") or {}) else []
+    )
+
+    def _retry() -> None:
+        backends._reap_orphaned_boundary(
+            dc, scan_id=SCAN, engagement_id=ENG, net_name=NET, gw_name=GW
+        )
+
+    with pytest.raises(RuntimeError, match="live or unverifiable owner"):
+        _retry()
+    helper.remove.assert_not_called()
+    net.remove.assert_not_called()
+
+    helper.labels["recon.ttl_deadline"] = str(int(time.time()) - 1)
+    _retry()
+    helper.remove.assert_called_once_with(force=True)
