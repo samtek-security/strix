@@ -788,6 +788,7 @@ def _do_update(
         "updated_fields": sorted(changes),
         "severity": updated.get("severity"),
         "cvss_score": updated.get("cvss"),
+        "proof_status": updated.get("proof_status"),
     }
 
 
@@ -869,6 +870,7 @@ def _do_delete(
         "report_id": report_id,
         "title": deleted.get("title"),
         "severity": deleted.get("severity"),
+        "proof_status": deleted.get("proof_status"),
     }
 
 
