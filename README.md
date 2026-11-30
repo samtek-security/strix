@@ -8,6 +8,9 @@
 
 # Strix
 
+For host-verified login, the protected target probe must return a successful
+status and stay on the configured target path, away from the login page.
+
 ### The open-source AI pentesting tool. Autonomous AI hackers that find and fix your app’s vulnerabilities.
 
 <br/>
