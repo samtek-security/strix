@@ -791,3 +791,52 @@ def test_missing_target_log_requires_fresh_api_proof() -> None:
     result = _run(browser, "api_ok:/api/me")
     assert result["authenticated"] is True
     assert len([c for c in browser.sent("open") if c[1] == TARGET + "/api/me"]) == 2
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_denied_landing_cannot_be_masked_by_later_iframe(status: int) -> None:
+    class WithIframe(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append(
+                    {"url": TARGET + "/frame", "requestId": "iframe", "status": 200}
+                )
+                return _Result(json.dumps(log))
+            return result
+
+    browser = WithIframe(statuses={TARGET: status})
+    assert _run(browser, "element_present:Sign out")["authenticated"] is False
+
+
+def test_denied_iframe_does_not_hide_successful_landing() -> None:
+    class WithIframe(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append(
+                    {"url": TARGET + "/frame", "requestId": "iframe", "status": 403}
+                )
+                return _Result(json.dumps(log))
+            return result
+
+    assert _run(WithIframe(), "element_present:Sign out")["authenticated"] is True
+
+
+def test_matching_denial_wins_over_same_url_iframe() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 403},
+        {"url": TARGET, "requestId": "iframe", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET) == (403, True)
+
+
+def test_invalid_matching_status_cannot_hide_denial() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 403},
+        {"url": TARGET, "requestId": "iframe", "status": "bad"},
+    ]}})
+    status, matches = ap._landing_status(log, TARGET)
+    assert matches and status == 0

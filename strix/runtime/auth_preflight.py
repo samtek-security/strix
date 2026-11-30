@@ -347,13 +347,26 @@ def _direct_status(log: str, probe: str) -> int | None:
 
 
 def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
-    """Return the last document status and whether it belongs to the settled page."""
+    """Find the settled page in the document log, independent of later iframe loads."""
     try:
         documents = json.loads(log)["data"]["requests"]
-        if not isinstance(documents, list) or not documents:
+        page = _page_of(final)
+        if not isinstance(documents, list) or page is None or not page[0] or not page[1]:
             return None, False
-        last = documents[-1]
-        return int(last["status"]), _page_of(last.get("url", "")) == _page_of(final)
+        if any(not isinstance(d, dict) for d in documents):
+            return 0, True
+        matches = [d for d in documents if _page_of(d.get("url", "")) == page]
+        statuses = []
+        for match in matches:
+            if "status" in match:
+                try:
+                    statuses.append(int(match["status"]))
+                except (TypeError, ValueError):
+                    return 0, True
+        if not statuses:
+            return None, False
+        denied = next((status for status in statuses if not 200 <= status < 400), None)
+        return (denied if denied is not None else statuses[-1]), True
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, False
 
