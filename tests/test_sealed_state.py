@@ -612,6 +612,7 @@ async def test_stop_during_failed_protected_delivery_settles_and_preserves_mail(
 
         async def fail_after_stop(*_args):
             await coordinator.request_stop("child")
+            assert not await coordinator.join_stopped("child", timeout=0.01)
             raise OSError("write failed")
 
         monkeypatch.setattr(session, "add_protected_messages", fail_after_stop)
