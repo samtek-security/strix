@@ -1351,7 +1351,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     session=session,
                     hooks=hooks,
                 )
-        except AuditUnavailableError:
+        except AuditUnavailableError as exc:
+            coordinator.fail_scan(exc)
             await coordinator.mark_turn_settled(agent_id)
             raise
         except BudgetPausedError as exc:
@@ -1769,9 +1770,7 @@ async def _start_child_runner(
                 hooks=hooks,
             )
         except AuditUnavailableError as exc:
-            if coordinator.fatal_error is None:
-                coordinator.fatal_error = exc
-                coordinator.fatal_error_event.set()
+            coordinator.fail_scan(exc)
         except BudgetExceededError:
             logger.info("child %s stopped after reaching the scan budget limit", child_id)
         except SubagentBudgetReservedError:

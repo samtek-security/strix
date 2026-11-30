@@ -433,22 +433,32 @@ def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -
 
 
 async def _run_root_until_fatal(
-    coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None]
+    coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None], root_id: str
 ) -> RunResultBase | None:
     root = asyncio.ensure_future(root_loop)
+    coordinator.root_task = root
+    if coordinator.fatal_error is not None:
+        root.cancel()
     fatal = asyncio.create_task(coordinator.fatal_error_event.wait())
+    root_error: BaseException | None = None
+    result = None
     try:
         await asyncio.wait((root, fatal), return_when=asyncio.FIRST_COMPLETED)
-        if coordinator.fatal_error is not None:
-            raise coordinator.fatal_error
-        result = await root
+        if coordinator.fatal_error is None:
+            result = await root
+    except BaseException as exc:  # noqa: BLE001
+        root_error = exc
     finally:
         for task in (root, fatal):
             if not task.done():
                 task.cancel()
+        await coordinator.cancel_descendants(root_id)
         await asyncio.gather(root, fatal, return_exceptions=True)
+        coordinator.root_task = None
     if coordinator.fatal_error is not None:
         raise coordinator.fatal_error
+    if root_error is not None:
+        raise root_error
     return result
 
 
@@ -1062,6 +1072,7 @@ async def _run_scan(
                 event_sink=event_sink,
                 hooks=hooks,
             ),
+            root_id,
         )
         await coordinator.cancel_descendants(root_id)
         if coordinator.fatal_error is not None:

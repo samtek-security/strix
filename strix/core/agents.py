@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -114,6 +115,7 @@ class AgentCoordinator:
         self.is_shutting_down = False
         self.fatal_error: Exception | None = None
         self.fatal_error_event = asyncio.Event()
+        self.root_task: asyncio.Task[Any] | None = None
         self.root_finish_tool = "finish_scan"
         self._budget_stopped = False
         # Why the scan-wide stop was raised; the first reason wins. None until a stop.
@@ -125,6 +127,22 @@ class AgentCoordinator:
         self._budget_policy: BudgetPolicy = "stop"
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
+
+    def fail_scan(self, error: Exception) -> None:
+        if self.fatal_error is not None:
+            return
+        self.fatal_error = error
+        self.fatal_error_event.set()
+        current = asyncio.current_task()
+        tasks = [self.root_task, *(runtime.task for runtime in self.runtimes.values())]
+        for task in tasks:
+            if task is not None and task is not current and not task.done():
+                task.cancel()
+        for runtime in self.runtimes.values():
+            if runtime.stream is not None:
+                with contextlib.suppress(Exception):
+                    runtime.stream.cancel(mode="immediate")
+            runtime.wake.set()
 
     def set_snapshot_path(self, path: Path) -> None:
         binding = binding_for(path)
@@ -472,6 +490,8 @@ class AgentCoordinator:
                 runtime.session = session
             if task is not None:
                 runtime.task = task
+                if self.fatal_error is not None:
+                    task.cancel()
             if interrupt_on_message is not None:
                 runtime.interrupt_on_message = interrupt_on_message
             if resumable is not None:
@@ -496,7 +516,7 @@ class AgentCoordinator:
                 and self.pending_counts.get(agent_id, 0) > runtime.stop_pending_count
                 and not runtime.user_wake_required
             )
-            if status not in {"running", "waiting"} and not followup:
+            if self.fatal_error is not None or (status not in {"running", "waiting"} and not followup):
                 if runtime.guard_stopped_start:
                     runtime.turn_settled.set()
                 return False

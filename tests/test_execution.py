@@ -1914,7 +1914,7 @@ async def test_child_audit_failure_stops_active_root(
     )
     try:
         with pytest.raises(AuditUnavailableError, match="audit unavailable"):
-            await asyncio.wait_for(runner._run_root_until_fatal(coordinator, root()), 5)
+            await asyncio.wait_for(runner._run_root_until_fatal(coordinator, root(), "root"), 5)
         assert root_cancelled.is_set()
         await asyncio.wait_for(coordinator.runtimes["child"].task, 5)
     finally:
@@ -1944,4 +1944,61 @@ async def test_root_rechecks_audit_failure_during_watcher_cleanup() -> None:
         await asyncio.sleep(0)
 
     with pytest.raises(AuditUnavailableError, match="audit unavailable"):
-        await runner._run_root_until_fatal(coordinator, root())
+        await runner._run_root_until_fatal(coordinator, root(), "root")
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_cancels_sibling_before_root_cleanup() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("child", "child", parent_id="root")
+    await coordinator.register("sibling", "sibling", parent_id="root")
+    sibling_stopped = asyncio.Event()
+    root_stopping = asyncio.Event()
+    release_root = asyncio.Event()
+
+    async def sibling() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sibling_stopped.set()
+
+    async def root() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            root_stopping.set()
+            await release_root.wait()
+
+    sibling_task = asyncio.create_task(sibling())
+    await coordinator.attach_runtime("sibling", task=sibling_task)
+    root_task = asyncio.create_task(runner._run_root_until_fatal(coordinator, root(), "root"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    coordinator.fail_scan(AuditUnavailableError("audit unavailable"))
+    await asyncio.wait_for(root_stopping.wait(), 1)
+    await asyncio.wait_for(sibling_stopped.wait(), 1)
+    release_root.set()
+    with pytest.raises(AuditUnavailableError):
+        await root_task
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_overrides_root_error_during_cleanup() -> None:
+    coordinator = AgentCoordinator()
+
+    class FatalEvent:
+        async def wait(self) -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                coordinator.fatal_error = AuditUnavailableError("audit unavailable")
+
+    coordinator.fatal_error_event = FatalEvent()  # type: ignore[assignment]
+
+    async def root() -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError("root failed")
+
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        await runner._run_root_until_fatal(coordinator, root(), "root")
