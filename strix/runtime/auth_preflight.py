@@ -62,7 +62,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -296,7 +296,9 @@ def _url_contains(url: str, value: str, login_url: str) -> bool:
 
 
 def _api_ok_url(target_url: str, value: str) -> str:
-    return target_url.rstrip("/") + ("" if value.startswith("/") else "/") + value
+    parts = urlsplit(target_url)
+    base = urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    return base + ("" if value.startswith("/") else "/") + value
 
 
 async def _settle(session: Any, session_name: str) -> None:
@@ -584,7 +586,8 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
 # Query visibility in the browser. Its count command treats unsupported selectors as zero.
 _LOGIN_FORM_JS = (
     'Array.from(document.querySelectorAll("input[type=password]"))'
-    '.some(x => x.form && x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
+    r'.some(x => x.form && !x.autocomplete.toLowerCase().split(/\s+/).includes("new-password") && '
+    'x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
 )
 
 
@@ -661,6 +664,7 @@ async def _verify(
     probe_ok = False
     if target_url and _may_open(target_url, url_allowed):
         ok, _ = await _run(session, "recon-browser", "--session", session_name, "open", target_url)
+        await _settle(session, session_name)
         got, url = await _run(session, "recon-browser", "--session", session_name, "get", "url")
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
         route_allowed = not login_route
@@ -674,9 +678,15 @@ async def _verify(
             elif kind == "api_ok":
                 route_allowed = await _api_ok(session, flow, session_name, _api_ok_url(target_url, val), url_allowed)
                 if route_allowed:
-                    reopened, _ = await _run(session, "recon-browser", "--session", session_name, "open", target_url)
-                    read, final = await _run(session, "recon-browser", "--session", session_name, "get", "url")
-                    route_allowed = bool(reopened and read and _page_of(final) == _page_of(target_url)
+                    browser = ("recon-browser", "--session", session_name)
+                    cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
+                    reopened, _ = await _run(session, *browser, "open", target_url)
+                    await _settle(session, session_name)
+                    read, final = await _run(session, *browser, "get", "url")
+                    listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
+                    status = _direct_status(log, target_url) if cleared and listed else None
+                    route_allowed = bool(reopened and read and status is not None and 200 <= status < 300
+                                         and _page_of(final) == _page_of(target_url)
                                          and _route(final) == _route(target_url)
                                          and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow)
                                          and await visible_sign_in_form(session, session_name) is False)

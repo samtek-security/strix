@@ -589,3 +589,38 @@ def test_in_place_login_rejects_api_proof_that_turns_stale() -> None:
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
     assert result["authenticated"] is False
+
+
+@pytest.mark.parametrize("suffix", ["?lang=en", "#/dashboard", "?lang=en#/dashboard"])
+def test_api_url_drops_target_query_and_fragment(suffix: str) -> None:
+    assert ap._api_ok_url(LOGIN + suffix, "/api/me") == LOGIN + "/api/me"
+
+
+def test_in_place_api_proof_rejects_denied_target_reload() -> None:
+    browser = FakeBrowser(after_login=LOGIN, statuses={LOGIN: 401})
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "api_ok:/api/me",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
+    assert result["authenticated"] is False
+
+
+def test_in_place_probe_waits_for_render_before_form_and_snapshot() -> None:
+    browser = FakeBrowser(after_login=LOGIN)
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "element_present:Sign out",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
+    assert result["authenticated"] is True
+    commands = [c[3:] for c in browser.calls if c[0] == "recon-browser"]
+    probe = max(i for i, c in enumerate(commands) if c[:2] == ("open", LOGIN))
+    wait = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("wait",))
+    form = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("eval",))
+    snapshot = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("snapshot",))
+    assert probe < wait < form < snapshot
