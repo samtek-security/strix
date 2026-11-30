@@ -397,7 +397,7 @@ async def _record_expired_ask(
                     rule_id=decision.rule.id,
                     rule_description=decision.rule.description,
                 )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             raise AuditUnavailableError("interception ask: timeout audit unavailable") from exc
 
     if coordinator is None:

@@ -1184,7 +1184,11 @@ async def _run_scan(
                 and scan_abnormal
                 and not scan_cancelled
             ):
-                await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
+                try:
+                    await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
+                except asyncio.CancelledError:
+                    if not audit_failed:
+                        raise
             # A refused start sends nothing further, the coverage probes included.
             if (
                 run_coverage_worker_on_exit

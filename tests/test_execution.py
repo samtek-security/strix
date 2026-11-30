@@ -2195,6 +2195,25 @@ async def test_child_mailbox_audit_error_stops_root(
 
 
 @pytest.mark.asyncio
+async def test_cancelled_audit_handoff_stops_scan() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+
+    class Gateway:
+        async def record_expired_ask(self, **_kwargs: Any) -> None:
+            raise asyncio.CancelledError
+
+    decision = InterceptionDecision(
+        rule=InterceptionRule(id="r", field="tool_name", pattern="x", action="ask"),
+        action="ask",
+    )
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable"):
+        await execution._record_expired_ask(Gateway(), decision, "x", "{}", coordinator)
+    assert isinstance(coordinator.fatal_error, AuditUnavailableError)
+    assert not coordinator.audit_handoffs
+
+
+@pytest.mark.asyncio
 async def test_success_waits_for_inflight_audit_handoff() -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)

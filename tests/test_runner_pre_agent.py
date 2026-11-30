@@ -661,3 +661,25 @@ def test_audit_failure_captures_passive_traffic_without_active_coverage(
         _scan(None, run_coverage_worker_on_exit=coverage_enabled)
     assert seen.get("traffic_captured") is True
     assert not seen.get("coverage_ran")
+
+
+def test_cancellation_during_passive_capture_preserves_audit_failure(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    async def cancel_capture(*_args: Any, **_kwargs: Any) -> None:
+        seen["traffic_captured"] = True
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(runner, "_capture_gateway_coverage", cancel_capture)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "start", lambda *_args: None)
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        _scan(None, run_coverage_worker_on_exit=True)
+    assert seen["traffic_captured"]
+    assert not seen.get("coverage_ran")
