@@ -521,7 +521,9 @@ async def _prepare_gateway_replay(
     timeout: float,
 ) -> bool:
     if timeout <= 0:
-        _record_expired_ask(gateway, decision, "repeat_request", input_text)
+        await _record_expired_ask(
+            gateway, decision, "repeat_request", input_text, context.get("coordinator")
+        )
         return False
     if replay_arguments(details["arguments"]) is None:
         return False
@@ -551,7 +553,7 @@ async def _prepare_gateway_replay(
         return False
 
 
-async def _resolve_interruptions(
+async def _resolve_interruptions(  # noqa: PLR0912
     stream: Any,
     *,
     context: dict[str, Any],

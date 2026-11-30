@@ -14,6 +14,7 @@ from agents.tool_context import ToolContext
 
 from strix.core import execution as execution_module
 from strix.core import interception
+from strix.core.agents import AgentCoordinator
 from strix.core.execution import (
     _dedup_key,
     _resolve_interruptions,
@@ -224,6 +225,39 @@ async def test_expired_replay_deferral_records_timeout() -> None:
     )
     assert not state.approved and len(state.rejected) == 1
     assert len(gateway.expired) == 1 and gateway.expired[0]["tool_name"] == "repeat_request"
+
+
+@pytest.mark.asyncio
+async def test_expired_replay_audit_failure_stops_scan() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        async def replay_deferred(self, **_kwargs: Any) -> None:
+            raise AssertionError("must not invoke")
+
+    class Gateway(_ScriptedGateway):
+        async def prepare_deferred_replay(self, **_kwargs: Any) -> str:
+            raise AssertionError("must not prepare")
+
+        async def record_expired_ask(self, **_kwargs: Any) -> None:
+            raise RuntimeError("audit unavailable")
+
+    coordinator = AgentCoordinator()
+    context = {
+        "agent_id": "agent-a",
+        "coordinator": coordinator,
+        "caido_client": Client(),
+        INTERCEPTION_RULES_KEY: [_ask_rule("repeat_request")],
+        APPROVAL_GATEWAY_KEY: Gateway([]),
+        ASK_TIMEOUT_SECONDS_KEY: 0,
+    }
+    item = _FakeApprovalItem(
+        tool_name="repeat_request",
+        raw_item={"call_id": "one", "arguments": '{"request_id":"cap-1"}'},
+    )
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable"):
+        await _resolve_interruptions(_FakeInterruptedStream([item]), context=context, report=None)
+    assert isinstance(coordinator.fatal_error, AuditUnavailableError)
 
 
 @pytest.mark.asyncio
