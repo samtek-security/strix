@@ -4,12 +4,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+logger = logging.getLogger(__name__)
 
 
 class ReservationPendingError(Exception):
@@ -49,7 +53,13 @@ async def wait_for_reservation[T](
                 abandoned = ready[:]
                 ready.clear()
             if abandoned:
-                threading.Thread(target=release, args=(abandoned[0],), daemon=False).start()
+                try:
+                    threading.Thread(target=release, args=(abandoned[0],), daemon=False).start()
+                except RuntimeError:
+                    try:
+                        release(abandoned[0])
+                    except Exception:
+                        logger.exception("could not release an abandoned reservation")
 
             def consume(done: asyncio.Task[T]) -> None:
                 if not done.cancelled():

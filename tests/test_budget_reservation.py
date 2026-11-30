@@ -109,3 +109,29 @@ async def test_cancel_after_admission_releases_the_original_ticket(monkeypatch):
         await wait_for_reservation(lambda _cancelled: ticket, release)
     assert await asyncio.to_thread(released.wait, 1)
     assert tickets == [ticket] and cleanup_threads != [main_thread]
+
+
+@pytest.mark.asyncio
+async def test_cancel_releases_when_cleanup_thread_cannot_start(monkeypatch):
+    original_shield = asyncio.shield
+    caller = asyncio.current_task()
+    released = []
+
+    def cancel_at_handoff(task):
+        protected = original_shield(task)
+
+        def cancel(_done):
+            def fail_start(_thread):
+                raise RuntimeError("thread limit")
+
+            patch.setattr(threading.Thread, "start", fail_start)
+            caller.cancel()
+
+        task.add_done_callback(cancel)
+        return protected
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "shield", cancel_at_handoff)
+        with pytest.raises(asyncio.CancelledError):
+            await wait_for_reservation(lambda _cancelled: ("attempt-2", 7), released.append)
+    assert released == [("attempt-2", 7)]
