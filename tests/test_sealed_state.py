@@ -625,4 +625,6 @@ async def test_stop_during_failed_protected_delivery_settles_and_preserves_mail(
         saved = json.loads(read_snapshot(graph))
         assert saved["statuses"]["child"] == "stopped"
         assert saved["mailbox_stop_cutoffs"]["child"] == 1
+        assert saved["pending_counts"]["child"] == 1
+        assert [m["content"] for m in saved["mailboxes"]["child"]] == ["queued"]
         session.close()
