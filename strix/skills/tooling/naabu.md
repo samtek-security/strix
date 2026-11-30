@@ -42,11 +42,9 @@ Common patterns:
   `naabu -list hosts.txt -p 80,443,8080,8443 -scan-type c -rate 300 -c 25 -timeout 1000 -retries 1 -verify -silent`
 - Single-host quick check:
   `naabu -host target.tld -p 22,80,443 -scan-type c -rate 300 -c 25 -timeout 1000 -retries 1 -verify`
-- Root SYN mode (if available):
-  `sudo naabu -list hosts.txt -top-ports 100 -scan-type syn -rate 500 -c 25 -timeout 1000 -retries 1 -verify -silent`
 
 Critical correctness rules:
-- Use `-scan-type connect` when running without root/privileged raw socket access.
+- Use `-scan-type connect`: the sandbox has no root and no raw sockets, so SYN mode always fails.
 - Always set `-timeout` explicitly; it is in milliseconds.
 - Set `-rate` explicitly to avoid unstable or noisy scans.
 - `-timeout` is in milliseconds, not seconds.

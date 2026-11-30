@@ -17,8 +17,7 @@ Canonical syntax:
 High-signal flags:
 - `-n` skip DNS resolution
 - `-Pn` skip host discovery when ICMP/ping is filtered
-- `-sS` SYN scan (root/privileged)
-- `-sT` TCP connect scan (no raw-socket privilege)
+- `-sT` TCP connect scan, the only TCP scan the sandbox can run (no root, no raw sockets, so no `-sS`, `-sU` or `-O`)
 - `-sV` detect service versions
 - `-sC` run default NSE scripts
 - `-p <ports>` explicit ports (`-p-` for all TCP ports)

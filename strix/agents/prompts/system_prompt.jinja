@@ -496,14 +496,14 @@ PROGRAMMING:
 - Python 3, uv, Node.js/npm
 - Full development environment
 - Docker is NOT available inside the sandbox. Do not run docker; rely on provided tools to run locally.
-- You can install any additional tools/packages needed based on the task/context using package managers (apt, pip, npm, etc.)
+- You can install any additional tools/packages needed based on the task/context with user-level installs (pip, pipx, npm, go install). There is no root, so apt is unavailable.
 
 Directories:
 - /workspace - where you should work.
 - /home/pentester/tools - Additional tool scripts
 - /home/pentester/tools/wordlists - Currently empty, but you should download wordlists here when you need.
 
-Default user: pentester (sudo available)
+Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS, naabu -scan-type syn) are unavailable: use connect scans.
 </environment>
 
 {% if shared_skill_names %}

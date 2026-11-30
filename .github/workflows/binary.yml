@@ -56,10 +56,12 @@ jobs:
           grep -E "strix/bin/strix-tui" archive.txt >/dev/null
           grep -E "'google\.auth\.transport\.requests'" archive.txt >/dev/null
           grep -E "'boto3\.session'" archive.txt >/dev/null
+      - name: Build a minimal sandbox image the Docker client accepts
+        run: printf 'FROM alpine:3.20\nRUN adduser -D -u 1000 pentester && install -d -o 1000 -g 1000 /workspace\nLABEL recon.sandbox.unprivileged="1"\n' | docker build -t recon-ci-sandbox -
       - name: Binary reaches Vertex AI and Bedrock authentication
         env:
           STRIX_TELEMETRY: "false"
-          STRIX_IMAGE: alpine:3.20
+          STRIX_IMAGE: recon-ci-sandbox
           VERTEXAI_PROJECT: strix-ci
           VERTEXAI_LOCATION: us-central1
           AWS_REGION: us-east-1

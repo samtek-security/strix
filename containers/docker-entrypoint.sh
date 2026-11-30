@@ -55,14 +55,26 @@ echo "Caido is up — host bootstraps the guest token + project via the Python S
 # system proxy AND the browser at the gateway instead of the in-container Caido (which would dial the
 # target directly and has no route on a sealed network). Capture happens at the gateway (mitmproxy,
 # A2). Unset => stock behaviour (proxy through the in-container Caido).
+# The system stores stay root-owned. In contained mode the engine adds the gateway CA to the system
+# bundle before the container starts; Java gets a runtime copy of its store, loaded by proxy.sh.
+# Rebuilt from the system store on every start, so a restart does not stack copies.
+RUNTIME_DIR=/var/lib/recon-sandbox
+JAVA_TRUST="$RUNTIME_DIR/cacerts"
+cp /etc/ssl/certs/java/cacerts "$JAVA_TRUST"
+chmod 0644 "$JAVA_TRUST"
+
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   GATEWAY_CA=/recon-ca/recon-egress-ca.pem
   if [ ! -s "$GATEWAY_CA" ]; then
     echo "ERROR: contained egress gateway CA is missing; refusing to start."
     exit 1
   fi
-  sudo cp "$GATEWAY_CA" /usr/local/share/ca-certificates/recon-egress-ca.crt
-  sudo update-ca-certificates >/dev/null
+  if ! openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt "$GATEWAY_CA" >/dev/null 2>&1; then
+    echo "ERROR: the system CA bundle does not trust the egress gateway CA; refusing to start."
+    exit 1
+  fi
+  keytool -importcert -noprompt -keystore "$JAVA_TRUST" -storepass changeit -alias recon-egress-ca \
+    -file "$GATEWAY_CA" >/dev/null
   PROXY_URL="${RECON_EGRESS_UPSTREAM}"
   echo "recon: CONTAINED egress -> routing the sandbox through the gateway ${PROXY_URL} (Caido bypassed)"
 else
@@ -71,7 +83,9 @@ fi
 
 echo "Configuring system-wide proxy settings..."
 
-cat << EOF | sudo tee /etc/profile.d/proxy.sh
+# Root never reads what the agent user writes: /etc/profile.d/proxy.sh is a root-owned stub that
+# loads this file only for a non-root shell, and wget finds its settings through WGETRC.
+cat << EOF | tee "$RUNTIME_DIR/proxy.sh"
 export http_proxy=${PROXY_URL}
 export https_proxy=${PROXY_URL}
 export HTTP_PROXY=${PROXY_URL}
@@ -80,30 +94,24 @@ export ALL_PROXY=${PROXY_URL}
 export NO_PROXY=localhost,127.0.0.1
 export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=${JAVA_TRUST} -Djavax.net.ssl.trustStorePassword=changeit"
+export WGETRC=${RUNTIME_DIR}/wgetrc
 EOF
 
-cat << EOF | sudo tee /etc/environment
-http_proxy=${PROXY_URL}
-https_proxy=${PROXY_URL}
-HTTP_PROXY=${PROXY_URL}
-HTTPS_PROXY=${PROXY_URL}
-ALL_PROXY=${PROXY_URL}
-NO_PROXY=localhost,127.0.0.1
-EOF
-
-cat << EOF | sudo tee /etc/wgetrc
+cat << EOF | tee "$RUNTIME_DIR/wgetrc"
 use_proxy=yes
 http_proxy=${PROXY_URL}
 https_proxy=${PROXY_URL}
 EOF
 
 # agent-browser (Chromium) ignores http_proxy env, so in contained mode pass the gateway explicitly
-# via --proxy-server (comma-appended to the existing browser args). Written to /etc/environment +
-# profile.d so it reaches the browser however it is launched.
+# via --proxy-server (comma-appended to the existing browser args). Written to the proxy settings
+# every login shell and the recon-browser wrapper load, so it reaches the browser however it is
+# launched.
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   BROWSER_ARGS="${AGENT_BROWSER_ARGS:+${AGENT_BROWSER_ARGS},}--proxy-server=${PROXY_URL}"
-  echo "export AGENT_BROWSER_ARGS=\"${BROWSER_ARGS}\"" | sudo tee -a /etc/profile.d/proxy.sh >/dev/null
-  echo "AGENT_BROWSER_ARGS=${BROWSER_ARGS}" | sudo tee -a /etc/environment >/dev/null
+  echo "export AGENT_BROWSER_ARGS=\"${BROWSER_ARGS}\"" | tee -a "$RUNTIME_DIR/proxy.sh" >/dev/null
   export AGENT_BROWSER_ARGS="${BROWSER_ARGS}"
   echo "recon: browser proxy-server -> ${PROXY_URL}"
 fi
@@ -116,11 +124,11 @@ source /etc/profile.d/proxy.sh
 echo "✅ System-wide proxy configuration complete"
 
 echo "Adding CA to browser trust store..."
-sudo -u pentester mkdir -p /home/pentester/.pki/nssdb
-sudo -u pentester certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
-sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
+mkdir -p /home/pentester/.pki/nssdb
+certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
+certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
-  sudo -u pentester certutil -A -n "Recon Egress Gateway CA" -t "C,," \
+  certutil -A -n "Recon Egress Gateway CA" -t "C,," \
     -i /recon-ca/recon-egress-ca.pem -d sql:/home/pentester/.pki/nssdb
 fi
 echo "✅ CA added to browser trust store"

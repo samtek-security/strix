@@ -2,6 +2,7 @@
 name: active_directory
 description: Active Directory / Kerberos domain testing covering roasting, delegation abuse, AD CS (ESC1-ESC17), NTLM coercion+relay, DACL abuse, and credential dumping
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Active Directory
 
@@ -202,14 +203,14 @@ Confirm with a version/patch check before firing — these are destructive.
 1. BloodHound before brute force — the graph turns hours of guessing into a named path; always mark owned nodes.
 2. Prefer AS-REP roasting and `certipy find` early — both are quiet and one needs no creds.
 3. Shadow Credentials > password reset when you have write access: reversible, doesn't lock out the account, no plaintext needed.
-4. Fix clock skew before Kerberos work: `sudo ntpdate <DC>` (or `faketime`) — `KRB_AP_ERR_SKEW` kills ticket ops.
+4. Fix clock skew before Kerberos work with `faketime` (the sandbox has no root to set the clock) — `KRB_AP_ERR_SKEW` kills ticket ops.
 5. Use FQDNs and set `/etc/resolv.conf` to the DC (or `--dns-server`); Kerberos and LDAP referrals break on bare IPs.
 6. `nxc` (NetExec) is the CrackMapExec successor — CME is unmaintained; use `nxc` and its `--gen-relay-list`, `--bloodhound`, `-M` modules.
 7. Pair with `nmap` (service/port discovery) and `authentication_jwt` skills where the domain fronts web SSO (ADFS/SAML).
 
 ## Tooling
 
-**None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling but installs only web-focused tooling). Install what the task needs — the sandbox has `pipx`, `pip`, `go`, `git`, and Kali's apt repos. AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
+**None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling but installs only web-focused tooling). Install what the task needs — the sandbox has `pipx`, `pip`, `go` and `git`, but no root, so apt packages cannot be installed. AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
 
 ```
 # Python identity toolkit (impacket = GetUserSPNs/GetNPUsers/secretsdump/ntlmrelayx/getST/addcomputer/rbcd)
@@ -222,8 +223,6 @@ pipx install bloodyAD           # DACL / LDAP object edits over LDAP
 pipx install ldapdomaindump     # LDAP dumper (bloodhound.py author)
 go install github.com/ropnop/kerbrute@latest   # kerbrute (Go) — user enum / pre-auth brute
 
-# Kali apt packages
-sudo apt-get install -y smbclient ldap-utils krb5-user enum4linux-ng responder hashcat john
 ```
 
 - **NetExec (`nxc`)** — swiss-army enum/exec across smb/ldap/winrm/mssql; use for creds validation, share hunting, `--kerberoasting`, `--bloodhound`, `--ntds`.

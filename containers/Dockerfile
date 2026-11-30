@@ -6,15 +6,15 @@ FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
 
 RUN apt-get update && \
-    apt-get install -y kali-archive-keyring sudo && \
+    apt-get install -y kali-archive-keyring && \
     apt-get update && \
     apt-get upgrade -y && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-RUN useradd -m -s /bin/bash pentester && \
-    usermod -aG sudo pentester && \
-    echo "pentester ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers && \
+# The agent user gets no sudo: the sandbox runs with no capabilities and no-new-privileges, and
+# nothing in it may become root.
+RUN useradd -m -u 1000 -s /bin/bash pentester && \
     touch /home/pentester/.hushlogin
 
 RUN mkdir -p /home/pentester/tools /app/certs && \
@@ -42,8 +42,6 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-
-RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
 
 USER pentester
 RUN openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \
@@ -343,10 +341,29 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
 
 USER root
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=0644 containers/proxy-profile.sh /etc/profile.d/proxy.sh
 # The browser calls nothing on its own: flags the wrapper sources, and policy launch arguments cannot override.
 COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background
 COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
+# makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a
+# non-root user; run nmap directly so it falls back to connect scans.
+# The entrypoint runs as pentester and writes the proxy settings and a Java trust store copy to
+# /var/lib/recon-sandbox, which root shells never load. The system stores stay root-owned.
+# System paths only, and any getcap diagnostic or failure fails the audit rather than reading as clean.
+RUN /usr/sbin/getcap -r / | /usr/bin/awk '{print $1}' | /usr/bin/xargs -r -n1 /usr/sbin/setcap -r && \
+    caps="$(/usr/sbin/getcap -r / 2>&1)" && test -z "$caps" && \
+    rm -f /etc/profile.d/nmap.sh && \
+    printf '#!/bin/sh\nexec /usr/lib/nmap/nmap "$@"\n' > /usr/local/bin/nmap && \
+    chmod 0755 /usr/local/bin/nmap && \
+    install -d -o pentester -g pentester -m 0755 /var/lib/recon-sandbox && \
+    if getent group sudo | grep -qw pentester || command -v sudo >/dev/null; then exit 1; fi && \
+    test "$(id -u pentester):$(id -g pentester)" = 1000:1000
+# The Docker client refuses an image without this label: an older entrypoint needs sudo, which
+# no-new-privileges blocks, so the sandbox would never become ready.
+LABEL recon.sandbox.unprivileged="1"
 
 USER pentester
 WORKDIR /workspace

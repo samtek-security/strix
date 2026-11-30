@@ -1,6 +1,6 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
-"""StrixDockerSandboxClient — preserves the image's ENTRYPOINT and adds
-NET_ADMIN/NET_RAW capabilities + host-gateway.
+"""StrixDockerSandboxClient — preserves the image's ENTRYPOINT, drops every
+capability and adds host-gateway.
 
 The SDK's ``DockerSandboxClient._create_container`` does not expose a hook for
 extending ``create_kwargs`` before ``containers.create`` is called. We subclass
@@ -12,14 +12,13 @@ deltas:
    ``docker-entrypoint.sh`` actually run — without it, ``caido-cli`` never
    starts inside the container and ``bootstrap_caido`` retries against a
    dead port.
-2. Append NET_ADMIN/NET_RAW to ``cap_add`` (required by ``nmap -sS`` and
-   other raw-socket tools).
+2. Drop every capability, add none back, and set no-new-privileges. A
+   manifest that needs an in-container FUSE or SYS_ADMIN mount is refused.
 3. Add ``host.docker.internal`` → host-gateway to ``extra_hosts`` so the
    agent can reach host-served apps.
 
-Recon's contained-egress mode replaces deltas 2 and 3: the agent joins an
-internal-only network, drops the network and escape capabilities, and gets no
-host route.
+Recon's contained-egress mode replaces delta 3: the agent joins an
+internal-only network and gets no host route.
 
 Pinned to ``openai-agents==0.14.6``. Bumping the SDK requires
 re-merging the parent body. Track upstream for an injection hook.
@@ -29,8 +28,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import os
+import posixpath
+import tarfile
 import time
 import uuid
 from typing import Any, cast
@@ -101,9 +103,9 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
     """Pass the host devices listed in ``STRIX_DOCKER_SANDBOX_DEVICES`` through.
 
     Comma-separated device paths, each mapped to the same path in the container
-    with ``rwm`` access. A tunnel brought up inside the sandbox (OpenVPN,
-    Tailscale) needs ``/dev/net/tun``: Docker's default device cgroup denies it
-    even with ``NET_ADMIN``. Unset means no extra devices.
+    with ``rwm`` access. The sandbox has no capabilities, so a device that needs
+    one (``/dev/net/tun`` for a tunnel needs ``NET_ADMIN``) is reachable but
+    unusable. Unset means no extra devices.
     """
     devices = _sandbox_devices()
     if not devices:
@@ -114,6 +116,84 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
         if spec not in existing and path not in existing:
             existing.append(spec)
     create_kwargs["devices"] = existing
+
+
+_UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
+# Numeric, so an image cannot map the name to root. The image creates pentester as 1000:1000.
+_SANDBOX_USER = "1000:1000"
+
+
+def is_local_only_image(image: str) -> bool:
+    """True when ``image`` names no explicit registry host, the way Docker reads a reference.
+
+    Docker would pull such a name from Docker Hub, which is not where Recon images come from.
+    """
+    name = image.split("@", 1)[0]
+    first, _, rest = name.partition("/")
+    return not rest or not ("." in first or ":" in first or first == "localhost")
+
+
+def _require_unprivileged_image(client: Any, image: str) -> str:
+    """Return the ID of ``image`` once it carries the unprivileged label, so the container starts
+    from the image that was checked even if the tag moves."""
+    found = client.images.get(image)
+    labels = found.labels or {}
+    if labels.get(_UNPRIVILEGED_IMAGE_LABEL) != "1":
+        raise RuntimeError(
+            f"sandbox image {image!r} predates the unprivileged sandbox (no "
+            f"{_UNPRIVILEGED_IMAGE_LABEL} label); its entrypoint needs sudo, which the sandbox "
+            "blocks. Rebuild it with Recon's engine/build-sandbox-image.sh, which adds the "
+            "browser hardening layer over containers/Dockerfile."
+        )
+    return str(found.id)
+
+
+_SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+
+
+def _install_gateway_trust(container: Any, gateway: Any) -> None:
+    """Add the gateway CA to the created, not yet started, agent's system CA bundle.
+
+    The agent cannot write the system bundle, so every process trusts the gateway whether or not it
+    runs from a login shell, and nothing the agent writes can add a CA that root then trusts. The
+    archive is written as root before the container starts, as Kubernetes mounts its bundle.
+    """
+    result = gateway.exec_run(["cat", "/ca/recon-egress-ca.pem"])
+    code, gateway_ca = result[0], result[1]
+    if code != 0 or b"-----BEGIN CERTIFICATE-----" not in (gateway_ca or b""):
+        raise RuntimeError("egress gateway did not publish its CA")
+    chunks, _ = container.get_archive(_SYSTEM_CA_BUNDLE)
+    with tarfile.open(fileobj=io.BytesIO(b"".join(chunks))) as tar:
+        member = tar.next()
+        source = tar.extractfile(member) if member is not None else None
+        if source is None:
+            raise RuntimeError(f"sandbox image has no {_SYSTEM_CA_BUNDLE}")
+        system = source.read()
+    bundle = system.rstrip(b"\n") + b"\n" + gateway_ca.rstrip(b"\n") + b"\n"
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo(posixpath.basename(_SYSTEM_CA_BUNDLE))
+        info.size = len(bundle)
+        info.mode = 0o644
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(bundle))
+    if not container.put_archive(posixpath.dirname(_SYSTEM_CA_BUNDLE), out.getvalue()):
+        raise RuntimeError("could not install the gateway CA in the sandbox")
+
+
+def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
+    """Run the agent with no capabilities and no way to gain any.
+
+    The agent user has no sudo and no file capabilities in the image, and
+    no-new-privileges stops any setuid binary or file capability from raising
+    it at exec, so a process in the sandbox stays an unprivileged user. Nothing
+    is added back: SYN scans fall back to connect scans.
+    """
+    create_kwargs.pop("cap_add", None)
+    # Not the image's USER: an image that inherits the label could still switch back to root.
+    create_kwargs["user"] = _SANDBOX_USER
+    create_kwargs["cap_drop"] = ["ALL"]
+    create_kwargs["security_opt"] = ["no-new-privileges"]
 
 
 def _apply_resource_limits(create_kwargs: dict[str, Any]) -> None:
@@ -216,8 +296,8 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     strix_bind_mounts: list[dict[str, Any]] | None = None
     # Contained-egress mode (P0-2): when True, the agent container joins recon_network (internal
-    # only), drops the network and escape caps, and gets no host-gateway route. Set per-instance
-    # by the contained docker backend. Default False keeps the uncontained path unchanged.
+    # only) and gets no host-gateway route. Set per-instance by the contained docker backend.
+    # Both modes drop every capability.
     recon_contained: bool = False
     recon_network: str = ""
     recon_gateway_container: Any | None = None
@@ -236,10 +316,18 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         # ----- BEGIN VERBATIM COPY of DockerSandboxClient._create_container -----
         # SDK ref: src/agents/sandbox/sandboxes/docker.py:1434-1477 (v0.14.6).
         if not self.image_exists(image):
+            # Delta from the SDK body: a name with no registry is a local build, so a pull would
+            # only fetch an unrelated image that could carry the label without being Recon's.
+            if is_local_only_image(image):
+                raise RuntimeError(
+                    f"sandbox image {image!r} is not built on this Docker host; build it with "
+                    "Recon's engine/build-sandbox-image.sh"
+                )
             repo, tag = parse_repository_tag(image)
             self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
 
         assert self.image_exists(image)
+        image_id = _require_unprivileged_image(self.docker_client, image)
         environment: dict[str, str] | None = None
         if manifest:
             environment = await manifest.environment.resolve()
@@ -250,7 +338,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         # Without this, caido-cli + the in-container CA trust never get
         # initialized.
         create_kwargs: dict[str, Any] = {
-            "image": image,
+            "image": image_id,
             "detach": True,
             "command": ["tail", "-f", "/dev/null"],
             "environment": environment,
@@ -262,16 +350,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             )
             if docker_mounts:
                 create_kwargs["mounts"] = docker_mounts
-            if _manifest_requires_fuse(manifest):
-                create_kwargs.update(
-                    devices=["/dev/fuse"],
-                    cap_add=["SYS_ADMIN"],
-                    security_opt=["apparmor:unconfined"],
-                )
-            elif _manifest_requires_sys_admin(manifest):
-                create_kwargs.update(
-                    cap_add=["SYS_ADMIN"],
-                    security_opt=["apparmor:unconfined"],
+            # Delta from the SDK body: an in-container FUSE or NFS/S3 mount needs SYS_ADMIN and
+            # an unconfined AppArmor profile, a container-escape primitive the hardened sandbox
+            # never grants. Refuse the manifest instead of silently starting it without the mount.
+            if _manifest_requires_fuse(manifest) or _manifest_requires_sys_admin(manifest):
+                raise RuntimeError(
+                    "sandbox manifest needs an in-container FUSE or SYS_ADMIN mount, "
+                    "which the hardened sandbox does not grant"
                 )
         if exposed_ports:
             create_kwargs["ports"] = {
@@ -285,13 +370,9 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             # INTERNAL-only Docker network whose only reachable peer is the egress-gateway
             # container; it has no egress NIC of its own. Drop the network and escape capability
             # vectors (NET_ADMIN reconfigures routes, NET_RAW crafts packets that ignore the
-            # proxy, SYS_ADMIN is an escape primitive) and any add-back such as FUSE's SYS_ADMIN.
-            # cap_drop=ALL and no-new-privileges would break the image entrypoint's sudo; the real
-            # boundary is the own-netns, the caps are defense in depth.
+            # proxy, SYS_ADMIN is an escape primitive) along with every other capability below.
             if getattr(self, "recon_network", ""):
                 create_kwargs["network"] = self.recon_network
-            create_kwargs.pop("cap_add", None)
-            create_kwargs["cap_drop"] = ["NET_ADMIN", "NET_RAW", "SYS_ADMIN"]
             # No host.docker.internal: the agent gets no route to the host.
             # The operator network and device overrides would both widen the
             # boundary, so the contained path never honours them.
@@ -299,21 +380,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
                 if os.environ.get(env_name, "").strip():
                     logger.warning("%s is ignored for a contained sandbox", env_name)
         else:
-            # Append, don't overwrite, so FUSE/SYS_ADMIN survives.
-            cap_add = create_kwargs.setdefault("cap_add", [])
-            if not isinstance(cap_add, list):
-                cap_add = list(cap_add)
-                create_kwargs["cap_add"] = cap_add
-            for cap in ("NET_ADMIN", "NET_RAW"):
-                if cap not in cap_add:
-                    cap_add.append(cap)
-
             extra_hosts = create_kwargs.setdefault("extra_hosts", {})
             extra_hosts["host.docker.internal"] = "host-gateway"
 
             _apply_sandbox_network(create_kwargs)
             _apply_sandbox_devices(create_kwargs)
 
+        _apply_privilege_limits(create_kwargs)
         _apply_resource_limits(create_kwargs)
         _apply_log_limits(create_kwargs)
         _apply_run_labels(create_kwargs)
@@ -385,6 +458,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             list(exposed_ports),
         )
         container = self.docker_client.containers.create(**create_kwargs)
+        if contained:
+            try:
+                _install_gateway_trust(container, self.recon_gateway_container)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    container.remove(force=True)
+                raise
         logger.info(
             "Sandbox container created: id=%s image=%s",
             container.short_id if hasattr(container, "short_id") else "?",

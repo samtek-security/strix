@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from agents import ModelSettings, function_tool
 from agents.sandbox.entries import LocalDir
+from agents.sandbox.manifest import Manifest
 from agents.tool_context import ToolContext
 
 import strix.tools.notes.tools as notes_tools
@@ -318,23 +319,57 @@ async def test_a_failing_gateway_capture_client_degrades_to_none(
         session_manager._SESSION_CACHE.pop("cap-fail", None)
 
 
+_SYSTEM_PEM = b"-----BEGIN CERTIFICATE-----\nsystem\n-----END CERTIFICATE-----\n"
+_GATEWAY_PEM = b"-----BEGIN CERTIFICATE-----\ngateway\n-----END CERTIFICATE-----\n"
+
+
+class _FakeAgentContainer:
+    short_id = "abc"
+
+    def __init__(self) -> None:
+        self.archives: dict[str, bytes] = {}
+        self.removed = False
+
+    def get_archive(self, path: str) -> tuple[list[bytes], dict[str, Any]]:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            info = tarfile.TarInfo(Path(path).name)
+            info.size = len(_SYSTEM_PEM)
+            tar.addfile(info, io.BytesIO(_SYSTEM_PEM))
+        return [out.getvalue()], {}
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        self.archives[path] = data
+        return True
+
+    def remove(self, force: bool = False) -> None:
+        self.removed = force
+
+
 class _FakeContainers:
     def __init__(self) -> None:
         self.kwargs: dict[str, Any] = {}
+        self.created = _FakeAgentContainer()
 
     def create(self, **kwargs: Any) -> Any:
         self.kwargs = kwargs
-        return types.SimpleNamespace(short_id="abc")
+        return self.created
 
 
 def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     containers = _FakeContainers()
     client = docker_client.StrixDockerSandboxClient.__new__(docker_client.StrixDockerSandboxClient)
-    client.docker_client = types.SimpleNamespace(containers=containers)
+    images = types.SimpleNamespace(
+        get=lambda _image: types.SimpleNamespace(
+            labels={"recon.sandbox.unprivileged": "1"}, id="sha256:checked"
+        )
+    )
+    client.docker_client = types.SimpleNamespace(containers=containers, images=images)
     client.image_exists = lambda _image: True  # type: ignore[method-assign]
     client.recon_contained = contained
     client.recon_network = "recon-net-s1" if contained else ""
     client.recon_gateway_ca_volume = types.SimpleNamespace(name="recon-ca-s1")
+    client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (0, _GATEWAY_PEM))
     client.recon_scan_id = "s1"
     return client, containers
 
@@ -353,7 +388,10 @@ async def test_contained_container_ignores_network_and_device_overrides(
     assert kwargs["network"] == "recon-net-s1"
     assert "devices" not in kwargs
     assert "cap_add" not in kwargs
-    assert kwargs["cap_drop"] == ["NET_ADMIN", "NET_RAW", "SYS_ADMIN"]
+    assert kwargs["cap_drop"] == ["ALL"]
+    assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["user"] == "1000:1000"
+    assert kwargs["image"] == "sha256:checked"
     assert "extra_hosts" not in kwargs
     assert kwargs["log_config"]["Config"] == {"max-size": "50m", "max-file": "3"}
     assert kwargs["labels"]["recon.role"] == "agent"
@@ -374,7 +412,10 @@ async def test_uncontained_container_takes_the_upstream_overrides(
 
     kwargs = containers.kwargs
     assert kwargs["devices"] == ["/dev/net/tun:/dev/net/tun:rwm"]
-    assert set(kwargs["cap_add"]) >= {"NET_ADMIN", "NET_RAW"}
+    assert "cap_add" not in kwargs
+    assert kwargs["cap_drop"] == ["ALL"]
+    assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["user"] == "1000:1000"
     assert kwargs["extra_hosts"] == {"host.docker.internal": "host-gateway"}
     assert [m["Target"] for m in kwargs["mounts"]] == ["/workspace/repo", "/workspace/repo/sub"]
     assert all(m["ReadOnly"] for m in kwargs["mounts"])
@@ -636,3 +677,99 @@ async def test_an_unreachable_gateway_keeps_evidence_with_a_warning() -> None:
     assert ids == [_GW_ID]
     assert errors == []
     assert warning is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contained", [True, False])
+@pytest.mark.parametrize("needs", ["_manifest_requires_fuse", "_manifest_requires_sys_admin"])
+async def test_sandbox_refuses_a_manifest_that_needs_sys_admin(
+    monkeypatch: pytest.MonkeyPatch, contained: bool, needs: str
+) -> None:
+    monkeypatch.setattr(docker_client, needs, lambda _manifest: True)
+    client, containers = _docker_client(contained=contained)
+
+    with pytest.raises(RuntimeError, match="FUSE or SYS_ADMIN"):
+        await client._create_container("img", manifest=Manifest(), exposed_ports=())
+
+    assert containers.kwargs == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labels", [None, {}, {"recon.sandbox.unprivileged": "0"}])
+async def test_sandbox_refuses_an_image_built_before_the_unprivileged_entrypoint(
+    labels: dict[str, str] | None,
+) -> None:
+    client, containers = _docker_client(contained=False)
+    client.docker_client.images = types.SimpleNamespace(
+        get=lambda _image: types.SimpleNamespace(labels=labels)
+    )
+
+    with pytest.raises(RuntimeError, match="predates the unprivileged sandbox"):
+        await client._create_container("old-img", exposed_ports=())
+
+    assert containers.kwargs == {}
+
+
+@pytest.mark.parametrize(
+    ("image", "local"),
+    [
+        ("recon-sandbox:1.0.0", True),
+        ("org/sandbox:1", True),
+        ("recon-sandbox@sha256:" + "a" * 64, True),
+        ("ghcr.io/samtek/recon-sandbox:1.0.0", False),
+        ("localhost/recon-sandbox:1", False),
+        ("registry:5000/recon-sandbox", False),
+    ],
+)
+def test_a_sandbox_image_without_a_registry_is_local_only(image: str, local: bool) -> None:
+    assert docker_client.is_local_only_image(image) is local
+
+
+@pytest.mark.asyncio
+async def test_a_missing_local_sandbox_image_is_never_pulled() -> None:
+    client, containers = _docker_client(contained=False)
+    client.image_exists = lambda _image: False
+    pulls: list[Any] = []
+    client.docker_client.images.pull = lambda *a, **_k: pulls.append(a)
+
+    with pytest.raises(RuntimeError, match="not built on this Docker host"):
+        await client._create_container("recon-sandbox:1.0.0", exposed_ports=())
+
+    assert pulls == []
+    assert containers.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_trusts_the_gateway_in_a_root_owned_system_bundle() -> None:
+    client, containers = _docker_client(contained=True)
+
+    await client._create_container("img", exposed_ports=())
+
+    data = containers.created.archives["/etc/ssl/certs"]
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        (member,) = tar.getmembers()
+        bundle = tar.extractfile(member).read()  # type: ignore[union-attr]
+    assert member.name == "ca-certificates.crt"
+    assert (member.uid, member.gid, member.mode) == (0, 0, 0o644)
+    assert bundle == _SYSTEM_PEM + _GATEWAY_PEM
+
+
+@pytest.mark.asyncio
+async def test_uncontained_sandbox_keeps_the_image_bundle() -> None:
+    client, containers = _docker_client(contained=False)
+
+    await client._create_container("img", exposed_ports=())
+
+    assert containers.created.archives == {}
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> None:
+    client, containers = _docker_client(contained=True)
+    client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (1, b""))
+
+    with pytest.raises(RuntimeError, match="did not publish its CA"):
+        await client._create_container("img", exposed_ports=())
+
+    assert containers.created.removed is True
+    assert containers.created.archives == {}
