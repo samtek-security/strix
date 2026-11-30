@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.core import execution as execution_module
 from strix.core import interception
 from strix.core.execution import (
     _dedup_key,
@@ -494,6 +495,25 @@ async def test_expired_ask_stops_if_gateway_cannot_record() -> None:
             timeout=0,
             report=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_stops_if_handoff_stalls(monkeypatch: pytest.MonkeyPatch) -> None:
+    class StalledGateway(_ScriptedGateway):
+        async def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(execution_module, "_AUDIT_HANDOFF_TIMEOUT_S", 0.01)
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable") as caught:
+        await _wait_for_human_decision(
+            StalledGateway([]),
+            decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+            tool_name="exec_command",
+            input_text="{}",
+            timeout=0,
+            report=None,
+        )
+    assert isinstance(caught.value.__cause__, TimeoutError)
 
 
 @pytest.mark.asyncio
