@@ -154,6 +154,7 @@ async def test_stopped_root_can_resume_without_new_instruction():
     await coordinator.register("root", "root", None)
     await coordinator.request_stop("root")
 
+    await coordinator.prepare_root_resume("root", "stopped", run=True)
     assert await coordinator.start_cycle("root")
     assert coordinator.statuses["root"] == "running"
 
@@ -163,7 +164,9 @@ async def test_stopped_interactive_child_can_process_peer_followup():
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)
     await coordinator.register("child", "child", "root")
-    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    await coordinator.attach_runtime(
+        "child", task=asyncio.current_task(), resumable=True, guard_stopped_start=True
+    )
     assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
     await coordinator.request_stop("child")
     assert not await coordinator.start_cycle("child")
@@ -224,7 +227,9 @@ async def test_parked_child_waits_for_message_after_startup_stop():
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)
     await coordinator.register("child", "child", "root")
-    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    await coordinator.attach_runtime(
+        "child", task=asyncio.current_task(), resumable=True, guard_stopped_start=True
+    )
     assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
     await coordinator.request_stop("child")
     with pytest.raises(TimeoutError):
@@ -240,7 +245,9 @@ async def test_startup_stop_cutoff_survives_snapshot_restore():
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)
     await coordinator.register("child", "child", "root")
-    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    await coordinator.attach_runtime(
+        "child", task=asyncio.current_task(), resumable=True, guard_stopped_start=True
+    )
     assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
     await coordinator.request_stop("child")
     assert not await coordinator.start_cycle("child")
@@ -249,6 +256,7 @@ async def test_startup_stop_cutoff_survives_snapshot_restore():
     await restored.restore(await coordinator.snapshot())
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(restored.wait_for_message("child", timeout=0.01), 0.03)
+    await restored.attach_runtime("child", task=asyncio.current_task(), resumable=True)
     assert await restored.send("child", {"from": "root", "content": "After stop"})
     assert await restored.wait_for_message("child", timeout=0.1)
     await restored.consume_pending("child")
@@ -259,7 +267,9 @@ async def test_startup_stop_cutoff_survives_snapshot_restore():
 async def test_startup_stop_suppresses_existing_wait_timeout():
     coordinator = AgentCoordinator()
     await coordinator.register("child", "child", None)
-    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    await coordinator.attach_runtime(
+        "child", task=asyncio.current_task(), resumable=True, guard_stopped_start=True
+    )
     waiter = asyncio.create_task(coordinator.wait_for_message("child", timeout=0.02))
     await asyncio.sleep(0)
     await coordinator.request_stop("child")
@@ -317,12 +327,14 @@ async def test_failed_protected_delivery_preserves_startup_stop(tmp_path, monkey
     await coordinator.register("root", "root", None)
     await coordinator.register("child", "child", "root")
     session = execution.open_agent_session("child", tmp_path / "agents.db")
-    await coordinator.attach_runtime("child", session=session, guard_stopped_start=True)
+    await coordinator.attach_runtime(
+        "child", session=session, task=asyncio.current_task(), guard_stopped_start=True
+    )
     await coordinator.request_stop("child")
-    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
-    assert await coordinator.wait_for_message("child", timeout=0.1)
     coordinator._snapshot_protected = True
     coordinator._snapshot_sealer = session._session_sealer()
+    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+    assert await coordinator.wait_for_message("child", timeout=0.1)
 
     async def fail(*_args):
         raise RuntimeError("delivery failed")

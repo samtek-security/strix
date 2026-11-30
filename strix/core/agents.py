@@ -786,8 +786,9 @@ class AgentCoordinator:
                     set(self._parent_notified),
                 )
             queued_message = _queued_message(message, self._snapshot_protected)
-            if (parent is not None and self.statuses[target_agent_id] in TERMINAL_STATUSES) or (
-                parent is None and self.statuses[target_agent_id] == "completed"
+            if runtime.stop_pending_count is None and (
+                (parent is not None and self.statuses[target_agent_id] in TERMINAL_STATUSES)
+                or (parent is None and self.statuses[target_agent_id] == "completed")
             ):
                 self.statuses[target_agent_id] = "waiting"
                 runtime.wait_generation += 1
@@ -847,7 +848,9 @@ class AgentCoordinator:
                 if runtime.stop_pending_count is not None:
                     pending_ready = pending_ready and pending > runtime.stop_pending_count
                 else:
-                    pending_ready = pending_ready and self.statuses.get(agent_id) in {"running", "waiting"}
+                    pending_ready = pending_ready and self.statuses.get(agent_id) in {
+                        "running", "waiting"
+                    }
                 stopped_headless = (
                     not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
                 )
