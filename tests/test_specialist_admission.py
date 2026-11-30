@@ -1,6 +1,7 @@
 """Admission and cycle-entry checks for specialist agents."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -86,6 +87,21 @@ async def test_stale_timer_cannot_reopen_stopped_agent():
     await coordinator.request_stop("child")
     assert await coordinator.expire_wait("child", generation, 3) == "stale"
     assert coordinator.statuses["child"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_final_wait_timeout_persists_stalled_state(tmp_path):
+    coordinator = AgentCoordinator()
+    coordinator.set_snapshot_path(tmp_path / "agents.json")
+    await coordinator.register("root", "root", None)
+    await coordinator.park_waiting("root", wait_kind="agents")
+    generation = await coordinator.waiting_generation("root")
+
+    assert await coordinator.expire_wait("root", generation, 1) == "stalled"
+    restored = AgentCoordinator()
+    await restored.restore(json.loads((tmp_path / "agents.json").read_text()))
+    assert restored.wait_kinds["root"] == "stalled"
+    assert restored.idle_resume_counts["root"] == 1
 
 
 @pytest.mark.asyncio

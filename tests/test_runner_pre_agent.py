@@ -190,6 +190,39 @@ def test_saved_messages_wake_children_and_reset_root_recovery(
     assert "root" not in observed["idle"]
 
 
+@pytest.mark.parametrize("sender, wakes", [("child", False), ("user", True)])
+def test_failed_root_waits_for_user_on_restore(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch, sender: str, wakes: bool
+) -> None:
+    assert seen["bundle"]
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "failed"},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": sender, "content": "new information"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    coordinator = loop["coordinator"]
+    assert loop["start_parked"] is not wakes
+    assert coordinator.statuses["root"] == ("running" if wakes else "failed")
+    assert coordinator.pending_counts["root"] == (0 if wakes else 1)
+
+
 def test_resume_instruction_extends_legacy_budget_pause(
     seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

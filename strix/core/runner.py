@@ -925,13 +925,25 @@ async def _run_scan(
             child_instruction = str(scan_config.get("resume_child_instruction") or "").strip()
             async with coordinator._lock:
                 expected_root_status = coordinator.statuses.get(root_id)
+                root_has_user_message = any(
+                    message.get("from") == "user"
+                    for message in coordinator.runtimes[root_id].mailbox
+                )
                 child_ids = [
                     aid
                     for aid, status in coordinator.statuses.items()
                     if coordinator.parent_of.get(aid) is not None
                     and (interactive or status in {"running", "waiting", "budget_paused"})
                 ]
-            root_pending, _ = await coordinator.consume_pending(root_id, strict=True)
+            gated_root = (
+                interactive
+                and expected_root_status in {"failed", "crashed"}
+                and not resume_instruction
+                and not root_has_user_message
+            )
+            root_pending = 0
+            if not gated_root:
+                root_pending, _ = await coordinator.consume_pending(root_id, strict=True)
             await _stage_resume_instruction(root_session, resume_instruction)
             for child_id in child_ids:
                 child_session = open_agent_session(child_id, agents_db)

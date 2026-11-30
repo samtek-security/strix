@@ -571,19 +571,22 @@ class AgentCoordinator:
             runtime.wait_generation += 1
             if count >= limit:
                 self.wait_kinds[agent_id] = "stalled"
-                return "stalled"
-            runtime.mailbox.append(
-                _queued_message(
-                    {
-                        "from": "system",
-                        "type": "auto_resume",
-                        "content": "Waiting timeout reached. Resuming execution.",
-                    },
-                    self._snapshot_protected,
+                result = "stalled"
+            else:
+                runtime.mailbox.append(
+                    _queued_message(
+                        {
+                            "from": "system",
+                            "type": "auto_resume",
+                            "content": "Waiting timeout reached. Resuming execution.",
+                        },
+                        self._snapshot_protected,
+                    )
                 )
-            )
-            self.pending_counts[agent_id] = self.pending_counts.get(agent_id, 0) + 1
-            return "resume"
+                self.pending_counts[agent_id] = self.pending_counts.get(agent_id, 0) + 1
+                result = "resume"
+        await self._maybe_snapshot()
+        return result
 
     async def wait_kind_of(self, agent_id: str) -> WaitKind | None:
         async with self._lock:
