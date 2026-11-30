@@ -104,3 +104,43 @@ async def test_failed_notice_does_not_start_child(tmp_path, monkeypatch):
     await coordinator.set_status("child", "crashed")
     assert await coordinator.writes_are_final("child")
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_notice_does_not_restart_child(tmp_path, monkeypatch):
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    session = execution.open_agent_session("child", tmp_path / "agents.db")
+    original_add = session.add_items
+
+    async def stop_during_write(items):
+        await coordinator.request_stop("child")
+        assert not await coordinator.join_stopped("child", timeout=0.01)
+        await original_add(items)
+
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_: session)
+    monkeypatch.setattr(session, "add_items", stop_during_write)
+    monkeypatch.setattr(execution.Runner, "run_streamed", AsyncMock())
+    await execution._start_child_runner(
+        parent_ctx={},
+        coordinator=coordinator,
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        child_agent=object(),
+        child_id="child",
+        name="child",
+        parent_id="root",
+        task="task",
+        skills=[],
+        initial_input=[],
+        resume_instruction="Sandbox recreated.",
+    )
+    await coordinator.runtimes["child"].task
+    assert coordinator.statuses["child"] == "stopped"
+    assert await coordinator.writes_are_final("child")
+    execution.Runner.run_streamed.assert_not_called()
+    session.close()

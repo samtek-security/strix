@@ -360,6 +360,16 @@ class AgentCoordinator:
                 self._set_running_locked(agent_id)
         await self._maybe_snapshot()
 
+    async def start_cycle(self, agent_id: str) -> bool:
+        """Start a cycle only if a stop has not already won the race."""
+        async with self._lock:
+            if self.statuses.get(agent_id) in TERMINAL_STATUSES or agent_id not in self.statuses:
+                self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.set()
+                return False
+            self._set_running_locked(agent_id)
+        await self._maybe_snapshot()
+        return True
+
     async def resume_silent_user_wait(self, agent_id: str) -> bool:
         """Undo a park on the user, unless the agent's state has moved on since.
 

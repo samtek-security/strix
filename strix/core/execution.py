@@ -1148,7 +1148,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
         # read back as "settled" from the previous cycle's signal.
         await coordinator.mark_turn_unsettled(agent_id)
         try:
-            await coordinator.mark_running(agent_id)
+            if not await coordinator.start_cycle(agent_id):
+                return None
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):
@@ -1589,7 +1590,7 @@ async def _start_child_runner(
         child_id,
         session=session,
         resumable=interactive,
-        unsettled=not (start_parked and interactive),
+        unsettled=bool(resume_instruction) or not (start_parked and interactive),
     )
     if resume_instruction:
         try:
@@ -1598,6 +1599,8 @@ async def _start_child_runner(
         except BaseException:
             await coordinator.mark_turn_settled(child_id)
             raise
+        if start_parked and interactive:
+            await coordinator.mark_turn_settled(child_id)
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
     child_ctx["agent_id"] = child_id
