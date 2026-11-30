@@ -189,9 +189,11 @@ def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_p
     )
     (tmp_path / "agents.db").touch()
 
-    _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
+    with pytest.raises(RuntimeError, match="operator-paused scan in headless mode"):
+        _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
 
     assert "coverage_ran" not in seen
+    assert json.loads((tmp_path / "agents.json").read_text())["statuses"]["root"] == "budget_paused"
 
 
 def test_saved_messages_wake_children_and_reset_root_recovery(
@@ -233,6 +235,79 @@ def test_saved_messages_wake_children_and_reset_root_recovery(
     assert "check again" in observed["mail"][0]["content"]
     assert "root" not in observed["recovery"]
     assert "root" not in observed["idle"]
+
+
+def test_saved_child_messages_precede_new_scope(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    observed: list[Any] = []
+
+    async def capture_children(**kwargs: Any) -> None:
+        observed.extend(kwargs["coordinator"].runtimes["child"].session.items)
+
+    monkeypatch.setattr(runner, "respawn_subagents", capture_children)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "running", "child": "running"},
+                "parent_of": {"root": None, "child": "root"},
+                "names": {"root": "root", "child": "child"},
+                "metadata": {"root": {}, "child": {}},
+                "pending_counts": {"child": 1},
+                "mailboxes": {"child": [{"from": "root", "content": "include target A"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    asyncio.run(
+        runner.run_recon_scan(
+            scan_config={"targets": [], "resume_child_instruction": "exclude target A"},
+            scan_id="pre-agent",
+            image="img",
+            model="openai/gpt-4o",
+            mcp_connection_requests=[],
+            interactive=True,
+            cleanup_on_exit=False,
+        )
+    )
+    assert "include target A" in observed[0]["content"]
+    assert observed[1]["content"] == "exclude target A"
+
+
+@pytest.mark.parametrize("status", ["failed", "crashed", "stopped"])
+def test_budget_pause_preserves_root_gate(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    assert seen["bundle"]
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": status},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+                "budget_paused": True,
+                "operator_paused": True,
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "child", "content": "finished"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    _scan(None, interactive=True, cleanup_on_exit=False)
+    coordinator = loop["coordinator"]
+    assert loop["start_parked"]
+    assert coordinator.statuses["root"] == status
+    assert coordinator.pending_counts["root"] == 1
+    asyncio.run(coordinator.resume_budget())
+    assert coordinator.statuses["root"] == status
 
 
 @pytest.mark.parametrize("sender, wakes", [("child", False), ("user", True)])

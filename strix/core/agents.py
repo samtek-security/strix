@@ -485,7 +485,7 @@ class AgentCoordinator:
         async with self._lock:
             if self.statuses.get(agent_id) != expected:
                 raise RuntimeError("Root status changed while preparing resume")
-            if self._budget_paused:
+            if self._budget_paused and (run or expected not in TERMINAL_STATUSES):
                 self._set_status_locked(agent_id, "budget_paused")
             elif run:
                 self._set_running_locked(agent_id)

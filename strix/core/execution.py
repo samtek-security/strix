@@ -1678,6 +1678,8 @@ async def _start_child_runner(
         except Exception as exc:
             if await coordinator.fail_active(child_id, error=request_log.failure_text(exc)):
                 logger.exception("child %s loop failed before reaching a terminal state", child_id)
+            else:
+                await coordinator.mark_turn_settled(child_id)
         finally:
             if not coordinator.is_shutting_down:
                 await _notify_parent_on_exit(coordinator, child_id)

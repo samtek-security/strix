@@ -601,6 +601,8 @@ async def _run_scan(
                 f"Cannot resume scan {scan_id}: missing SDK session database at {agents_db}",
             )
         await coordinator.restore(snap)
+        if not interactive and coordinator.operator_paused:
+            raise RuntimeError("Cannot resume an operator-paused scan in headless mode")
         report_state = get_global_report_state()
         if report_state is not None:
             budget_stopped, reserve_stopped = recomputed_budget_flags(
@@ -948,7 +950,7 @@ async def _run_scan(
                 ]
             gated_root = (
                 interactive
-                and expected_root_status in {"failed", "crashed"}
+                and expected_root_status in {"failed", "crashed", "stopped"}
                 and not resume_instruction
                 and not root_has_user_message
             )
@@ -964,13 +966,13 @@ async def _run_scan(
                 child_session = open_agent_session(child_id, agents_db)
                 sessions_to_close.append(child_session)
                 await coordinator.attach_runtime(child_id, session=child_session)
-                if child_instruction:
-                    await _stage_resume_instruction(child_session, child_instruction)
                 if interactive and (
                     child_instruction or coordinator.pending_counts.get(child_id, 0) > 0
                 ):
                     await coordinator.prepare_child_resume(child_id)
                 await coordinator.consume_pending(child_id, strict=True)
+                if child_instruction:
+                    await _stage_resume_instruction(child_session, child_instruction)
             if resume_instruction or root_pending:
                 await coordinator.reset_recovery(root_id)
                 await coordinator.reset_idle_resumes(root_id)

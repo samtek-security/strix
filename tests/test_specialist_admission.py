@@ -448,3 +448,48 @@ async def test_failed_strict_child_delivery_settles_and_notifies_parent(monkeypa
     assert coordinator.runtimes["child"].mailbox[0]["content"] == "restrict scope"
     assert coordinator.pending_counts["root"] == 1
     assert coordinator.runtimes["root"].mailbox[0]["type"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_failed_delivery_settles_child_stopped_during_write(monkeypatch, tmp_path):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Session:
+        async def add_items(self, _items):
+            started.set()
+            await release.wait()
+            raise RuntimeError("session unavailable")
+
+        def close(self):
+            pass
+
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    await coordinator.send("child", {"from": "root", "content": "restrict scope"})
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_args: Session())
+    await execution._start_child_runner(
+        parent_ctx={"agent_id": "root"},
+        coordinator=coordinator,
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=None,
+        max_turns=1,
+        interactive=False,
+        child_agent=None,
+        child_id="child",
+        name="child",
+        parent_id="root",
+        task="test",
+        skills=[],
+        initial_input=[],
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    await coordinator.request_stop("child")
+    assert not coordinator.runtimes["child"].turn_settled.is_set()
+    release.set()
+    assert await coordinator.join_stopped("child", timeout=1)
+    await asyncio.wait_for(coordinator.runtimes["child"].task, timeout=1)
+    assert coordinator.statuses["child"] == "stopped"
+    assert coordinator.pending_counts["child"] == 1
