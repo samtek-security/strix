@@ -149,12 +149,6 @@ class _PooledConnectionSession(SQLiteSession):
                 raise ValueError("sealed session requires a sealer")
             if not marked and sealer is None:
                 _refuse_sealed_history(conn)
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS unsealed_session_format (version INTEGER NOT NULL)"
-                )
-                if conn.execute("SELECT 1 FROM unsealed_session_format").fetchone() is None:
-                    conn.execute("INSERT INTO unsealed_session_format VALUES (1)")
-                conn.commit()
             if sealer is not None and not marked:
                 marker = seal_bytes(
                     sealer, _purpose("session-key-check", self._run_id), b"protected-session-v2"
@@ -476,10 +470,12 @@ def _refuse_sealed_history(conn: sqlite3.Connection) -> None:
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "sealed_chat_delivery" in tables:
         raise ValueError("sealed session requires its database marker")
-    if "unsealed_session_format" in tables:
-        return
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS agent_messages_sealed_prefix "
+        "ON agent_messages (instr(message_data, 'sealed-state-v1:'))"
+    )
     rows = conn.execute(
-        "SELECT message_data FROM agent_messages WHERE message_data LIKE '%sealed-state-v1:%'"
+        "SELECT message_data FROM agent_messages WHERE instr(message_data, 'sealed-state-v1:') > 0"
     )
     for (raw,) in rows:
         try:

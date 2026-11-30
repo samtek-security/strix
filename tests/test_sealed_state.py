@@ -492,27 +492,29 @@ async def test_missing_both_protection_tables_still_refuses_sealed_history(tmp_p
         open_agent_session("root", db)
 
 
-async def test_unprotected_database_marks_clean_history_once(tmp_path, monkeypatch):
+async def test_unprotected_session_uses_index_to_detect_sealed_history(tmp_path):
     db = tmp_path / "agents.db"
     session = open_agent_session("root", db)
     await session.add_items([{"role": "user", "content": "plaintext"}])
     session.close()
     with sqlite3.connect(db) as conn:
-        conn.execute("DROP TABLE unsealed_session_format")
-    session = open_agent_session("root", db)
-    session.close()
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT message_data FROM agent_messages "
+            "WHERE instr(message_data, 'sealed-state-v1:') > 0"
+        ).fetchall()
+        assert any("agent_messages_sealed_prefix" in row[3] for row in plan)
+
+
+async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private"}])
+        session.close()
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT version FROM unsealed_session_format").fetchone() == (1,)
-    statements = []
-    original_connect = sqlite3.connect
-
-    def traced_connect(*args, **kwargs):
-        conn = original_connect(*args, **kwargs)
-        conn.set_trace_callback(statements.append)
-        return conn
-
-    monkeypatch.setattr(sqlite3, "connect", traced_connect)
-    session = open_agent_session("root", db)
-    assert not any("message_data LIKE" in sql for sql in statements)
-    assert (await session.get_items())[0]["content"] == "plaintext"
-    session.close()
+        conn.execute("DROP TABLE sealed_state")
+        conn.execute("DROP TABLE sealed_chat_delivery")
+        conn.execute("CREATE TABLE unsealed_session_format (version INTEGER NOT NULL)")
+        conn.execute("INSERT INTO unsealed_session_format VALUES (1)")
+    with pytest.raises(ValueError, match="database marker"):
+        open_agent_session("root", db)
