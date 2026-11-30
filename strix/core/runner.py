@@ -435,7 +435,14 @@ def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -
 async def _run_root_until_fatal(
     coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None], root_id: str
 ) -> RunResultBase | None:
-    root = asyncio.ensure_future(root_loop)
+    async def run_root() -> tuple[RunResultBase | None, BaseException | None]:
+        # asyncio propagates these exceptions out of a Task before its waiter can clean up.
+        try:
+            return await root_loop, None
+        except (KeyboardInterrupt, SystemExit) as exc:
+            return None, exc
+
+    root = asyncio.create_task(run_root())
     coordinator.root_task = root
     if coordinator.fatal_error is not None:
         root.cancel()
@@ -445,7 +452,7 @@ async def _run_root_until_fatal(
     try:
         await asyncio.wait((root, fatal), return_when=asyncio.FIRST_COMPLETED)
         if coordinator.fatal_error is None:
-            result = await root
+            result, root_error = await root
     except BaseException as exc:  # noqa: BLE001
         root_error = exc
         if isinstance(exc, AuditUnavailableError):
