@@ -77,10 +77,14 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     async def _coverage(*_a: Any, **_k: Any) -> None:
         record["coverage_ran"] = True
 
+    async def _capture(*_a: Any, **_k: Any) -> None:
+        record["traffic_captured"] = True
+
     monkeypatch.setattr(session_manager, "create_or_reuse", _create)
     monkeypatch.setattr(runner, "build_root_task", _task)
     monkeypatch.setattr(runner, "run_agent_loop", _loop)
     monkeypatch.setattr(runner, "_run_coverage_on_exit", _coverage)
+    monkeypatch.setattr(runner, "_capture_gateway_coverage", _capture)
     return record
 
 
@@ -172,6 +176,57 @@ def test_resume_after_exit_at_delivery_snapshot(
     _scan(None, interactive=True, cleanup_on_exit=False)
     assert loop["start_parked"] is False
     assert loop["coordinator"].statuses["root"] == "running"
+
+
+def test_resume_instruction_survives_exit_before_delivery(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    path = tmp_path / "agents.json"
+    path.write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting"},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    original = AgentCoordinator.queue_resume_instruction
+    consume = AgentCoordinator.consume_pending
+    saved: dict[str, Any] = {}
+    delivered: dict[str, Any] = {}
+
+    async def capture_queue(self: Any, agent_id: str, instruction: str) -> None:
+        await original(self, agent_id, instruction)
+        saved.update(json.loads(path.read_text()))
+
+    async def instruction(_session: Any, _new_sandbox: bool) -> str:
+        return "exclude target A"
+
+    async def capture_delivery(self: Any, agent_id: str, **kwargs: Any) -> Any:
+        result = await consume(self, agent_id, **kwargs)
+        delivered.update(json.loads(path.read_text()))
+        return result
+
+    monkeypatch.setattr(AgentCoordinator, "queue_resume_instruction", capture_queue)
+    monkeypatch.setattr(AgentCoordinator, "consume_pending", capture_delivery)
+    _scan(instruction, interactive=True, cleanup_on_exit=False)
+    assert saved["mailboxes"]["root"][0]["content"] == "exclude target A"
+    assert delivered["statuses"]["root"] == "running"
+    assert not delivered["mailboxes"].get("root")
+    path.write_text(json.dumps(saved))
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    _scan(None, interactive=True, cleanup_on_exit=False)
+    assert not loop["start_parked"]
+    assert loop["session"].items[-1]["content"] == "exclude target A"
 
 
 def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_path: Any) -> None:
@@ -500,11 +555,12 @@ def test_failed_resume_instruction_blocks_agent_and_coverage(
     async def fail_delivery(*_args: Any) -> None:
         raise RuntimeError("instruction write failed")
 
-    monkeypatch.setattr(runner, "_stage_resume_instruction", fail_delivery)
+    monkeypatch.setattr(AgentCoordinator, "queue_resume_instruction", fail_delivery)
     with pytest.raises(RuntimeError, match="instruction write failed"):
         _scan(hook, run_coverage_worker_on_exit=True)
     assert "agent_ran" not in seen
     assert "coverage_ran" not in seen
+    assert seen["traffic_captured"]
 
 
 def test_failed_saved_message_delivery_blocks_agent_and_coverage(

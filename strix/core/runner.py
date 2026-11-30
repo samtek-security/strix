@@ -925,6 +925,8 @@ async def _run_scan(
         if is_resume:
             resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
             child_instruction = str(scan_config.get("resume_child_instruction") or "").strip()
+            if resume_instruction:
+                await coordinator.queue_resume_instruction(root_id, resume_instruction)
             async with coordinator._lock:
                 expected_root_status = coordinator.statuses.get(root_id)
                 root_has_pending = coordinator.pending_counts.get(root_id, 0) > 0 or bool(
@@ -956,12 +958,13 @@ async def _run_scan(
             )
             root_pending = 0
             if not gated_root:
-                if root_has_pending and expected_root_status == "waiting":
+                if root_has_pending and (
+                    expected_root_status == "waiting" or resume_instruction or root_has_user_message
+                ):
                     await coordinator.prepare_root_resume(root_id, expected_root_status, run=True)
                     async with coordinator._lock:
                         expected_root_status = coordinator.statuses.get(root_id)
                 root_pending, _ = await coordinator.consume_pending(root_id, strict=True)
-            await _stage_resume_instruction(root_session, resume_instruction)
             for child_id in child_ids:
                 child_session = open_agent_session(child_id, agents_db)
                 sessions_to_close.append(child_session)
@@ -1121,6 +1124,8 @@ async def _run_scan(
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
         try:
+            if run_coverage_worker_on_exit and is_resume and scan_abnormal and not scan_cancelled:
+                await _capture_gateway_coverage(scan_id, run_dir)
             # A refused start sends nothing further, the coverage probes included.
             if (
                 run_coverage_worker_on_exit
@@ -1224,6 +1229,16 @@ _COVERAGE_PROGRESS_INTERVAL_S = 60.0
 _COVERAGE_DEADLINE_S = 1800.0
 
 
+async def _capture_gateway_coverage(scan_id: str, run_dir: Path) -> None:
+    try:
+        _ensure_engine_on_path()
+        from recon_engine.backends.gateway_capture_client import persist_gateway_coverage
+
+        await persist_gateway_coverage(scan_id, run_dir)
+    except Exception:
+        logger.exception("gateway traffic capture failed for scan %s", scan_id)
+
+
 async def _run_coverage_on_exit(
     scan_id: str,
     run_dir: Path,
@@ -1253,7 +1268,6 @@ async def _run_coverage_on_exit(
     """
     try:
         _ensure_engine_on_path()
-        from recon_engine.backends.gateway_capture_client import persist_gateway_coverage
         from recon_engine.coverage_worker import run_authz_worker
     except Exception:  # noqa: BLE001 - any import failure degrades to a plain scan
         logger.warning(
@@ -1273,8 +1287,7 @@ async def _run_coverage_on_exit(
     pump = asyncio.create_task(_progress_pump())
     try:
         # Observed-traffic coverage first: the worker and the engine both read it.
-        with contextlib.suppress(Exception):
-            await persist_gateway_coverage(scan_id, run_dir)
+        await _capture_gateway_coverage(scan_id, run_dir)
         target_url = _primary_web_target_url(scan_config)
         try:
             await run_authz_worker(

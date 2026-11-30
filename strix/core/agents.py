@@ -490,6 +490,27 @@ class AgentCoordinator:
             elif run:
                 self._set_running_locked(agent_id)
 
+    async def queue_resume_instruction(self, agent_id: str, instruction: str) -> None:
+        async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if (
+                runtime.mailbox
+                and runtime.mailbox[-1].get("from") == "user"
+                and (runtime.mailbox[-1].get("content") == instruction)
+            ):
+                return
+            previous_count = self.pending_counts.get(agent_id, 0)
+            runtime.mailbox.append(
+                _queued_message({"from": "user", "content": instruction}, self._snapshot_protected)
+            )
+            self.pending_counts[agent_id] = previous_count + 1
+            try:
+                self._write_snapshot(self._snapshot_locked())
+            except BaseException:
+                runtime.mailbox.pop()
+                self.pending_counts[agent_id] = previous_count
+                raise
+
     async def prepare_child_resume(self, agent_id: str) -> None:
         async with self._lock:
             if self.statuses.get(agent_id) == "waiting" and not self._budget_paused:

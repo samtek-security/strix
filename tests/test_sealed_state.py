@@ -354,6 +354,24 @@ async def test_inflight_mailbox_survives_concurrent_snapshot(tmp_path, monkeypat
         session.close()
 
 
+async def test_resume_instruction_queue_is_sealed_and_delivered(tmp_path):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        graph = tmp_path / "agents.json"
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "agent", parent_id=None)
+        await coordinator.queue_resume_instruction("root", "exclude target A")
+        assert b"exclude target A" not in graph.read_bytes()
+        assert json.loads(read_snapshot(graph))["mailboxes"]["root"][0]["content"] == (
+            "exclude target A"
+        )
+        session = open_agent_session("root", tmp_path / "agents.db")
+        await coordinator.attach_runtime("root", session=session)
+        await coordinator.consume_pending("root", strict=True)
+        assert (await session.get_items())[0]["content"] == "exclude target A"
+        session.close()
+
+
 async def test_retry_after_session_commit_does_not_duplicate_chat(tmp_path):
     class Switching(Sealer):
         fail = False
