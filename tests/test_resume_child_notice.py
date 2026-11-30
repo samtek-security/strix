@@ -69,6 +69,7 @@ async def test_respawn_passes_notice_only_to_restored_children(tmp_path, monkeyp
     )
     assert start.await_count == 1
     assert start.await_args.kwargs["child_id"] == "child"
+    assert start.await_args.kwargs["restored_status"] == "running"
     assert start.await_args.kwargs["resume_instruction"] == "Sandbox recreated."
 
 
@@ -175,7 +176,8 @@ async def test_stopped_interactive_child_can_process_peer_followup():
 
 
 @pytest.mark.asyncio
-async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch):
+@pytest.mark.parametrize("parked", [False, True])
+async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch, parked):
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)
     await coordinator.register("child", "child", "root")
@@ -193,7 +195,7 @@ async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch):
         sessions_to_close=[],
         run_config=RunConfig(),
         max_turns=1,
-        interactive=False,
+        interactive=parked,
         child_agent=object(),
         child_id="child",
         name="child",
@@ -201,9 +203,46 @@ async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch):
         task="task",
         skills=[],
         initial_input=[],
+        start_parked=parked,
+        restored_status="waiting" if parked else "running",
         resume_instruction="Sandbox recreated.",
     )
     assert await session.get_items() == []
     assert coordinator.runtimes["child"].task is None
+    assert not await coordinator.send("child", {"from": "root", "content": "Continue"})
     run_loop.assert_not_awaited()
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_parked_child_waits_for_message_after_startup_stop():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
+    await coordinator.request_stop("child")
+    assert not await coordinator.wait_for_message("child", timeout=0.01)
+    assert await coordinator.send("child", {"from": "root", "content": "After stop"})
+    assert await coordinator.wait_for_message("child", timeout=0.1)
+    await coordinator.consume_pending("child")
+    assert await coordinator.start_cycle("child")
+
+
+@pytest.mark.asyncio
+async def test_startup_stop_cutoff_survives_snapshot_restore():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
+    await coordinator.request_stop("child")
+    assert not await coordinator.start_cycle("child")
+
+    restored = AgentCoordinator()
+    await restored.restore(await coordinator.snapshot())
+    assert not await restored.wait_for_message("child", timeout=0.01)
+    assert await restored.send("child", {"from": "root", "content": "After stop"})
+    assert await restored.wait_for_message("child", timeout=0.1)
+    await restored.consume_pending("child")
+    assert await restored.start_cycle("child")
