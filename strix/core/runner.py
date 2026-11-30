@@ -1074,6 +1074,7 @@ async def _run_scan(
                 and not scan_cancelled
                 and pre_agent_error is None
                 and resume_ready
+                and not coordinator.operator_paused
                 and not (is_resume and scan_abnormal)
             ):
                 try:

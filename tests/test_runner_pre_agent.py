@@ -129,6 +129,26 @@ def test_saved_operator_message_wakes_resumed_interactive_root(
     assert sessions["root"].items == [{"role": "user", "content": "Do not use the network"}]
 
 
+def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_path: Any) -> None:
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "budget_paused": True,
+                "operator_paused": True,
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
+
+    assert "coverage_ran" not in seen
+
+
 def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
     seen: dict[str, Any], tmp_path: Any
 ) -> None:
