@@ -293,3 +293,47 @@ async def test_second_stop_during_mailbox_write_does_not_restart(tmp_path, monke
     assert coordinator.statuses["child"] == "stopped"
     assert await coordinator.join_stopped("child", timeout=0.1)
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_before_attachment_survives_another_restore():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
+    await coordinator.request_stop("child")
+    assert not await coordinator.attach_runtime("child", guard_stopped_start=True)
+
+    restored = AgentCoordinator()
+    await restored.restore(await coordinator.snapshot())
+    assert restored.statuses["child"] == "stopped"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(restored.wait_for_message("child", timeout=0.01), 0.03)
+
+
+@pytest.mark.asyncio
+async def test_failed_protected_delivery_preserves_startup_stop(tmp_path, monkeypatch):
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    session = execution.open_agent_session("child", tmp_path / "agents.db")
+    await coordinator.attach_runtime("child", session=session, guard_stopped_start=True)
+    await coordinator.request_stop("child")
+    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+    assert await coordinator.wait_for_message("child", timeout=0.1)
+    coordinator._snapshot_protected = True
+    coordinator._snapshot_sealer = session._session_sealer()
+
+    async def fail(*_args):
+        raise RuntimeError("delivery failed")
+
+    monkeypatch.setattr(session, "add_protected_messages", fail)
+    with pytest.raises(RuntimeError, match="delivery failed"):
+        await coordinator.consume_pending("child")
+    assert coordinator.statuses["child"] == "stopped"
+    assert await coordinator.join_stopped("child", timeout=0.01)
+    restored = AgentCoordinator()
+    await restored.restore(await coordinator.snapshot())
+    assert restored.statuses["child"] == "stopped"
+    assert restored.runtimes["child"].stop_pending_count == 0
+    session.close()
