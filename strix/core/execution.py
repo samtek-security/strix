@@ -1230,7 +1230,12 @@ async def _run_cycle_parked(
             event_sink=event_sink,
             hooks=hooks,
         )
-    except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
+    except (
+        AuditUnavailableError,
+        BudgetExceededError,
+        BudgetPausedError,
+        SubagentBudgetReservedError,
+    ):
         raise
     except Exception as exc:
         logger.exception("error escaped the run cycle for %s; parking as failed", agent_id)
@@ -1305,7 +1310,12 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             raise stream.run_loop_exception
                         if refusal := _structured_provider_refusal(stream):
                             raise ProviderRefusalError(refusal)
-                    except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
+                    except (
+                        AuditUnavailableError,
+                        BudgetExceededError,
+                        BudgetPausedError,
+                        SubagentBudgetReservedError,
+                    ):
                         raise
                     except RuntimeError as stream_exc:
                         if "after shutdown" not in str(stream_exc):
@@ -1341,6 +1351,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     session=session,
                     hooks=hooks,
                 )
+        except AuditUnavailableError:
+            await coordinator.mark_turn_settled(agent_id)
+            raise
         except BudgetPausedError as exc:
             logger.info("agent %s paused at the scan budget limit: %s", agent_id, exc)
             if coordinator.budget_policy == "pause" or exc.operator_pause:
@@ -1755,6 +1768,10 @@ async def _start_child_runner(
                 event_sink=event_sink,
                 hooks=hooks,
             )
+        except AuditUnavailableError as exc:
+            if coordinator.fatal_error is None:
+                coordinator.fatal_error = exc
+                coordinator.fatal_error_event.set()
         except BudgetExceededError:
             logger.info("child %s stopped after reaching the scan budget limit", child_id)
         except SubagentBudgetReservedError:

@@ -431,6 +431,23 @@ def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -
     task.add_done_callback(_HEARTBEAT_STOPS.discard)
 
 
+async def _run_root_until_fatal(
+    coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None]
+) -> RunResultBase | None:
+    root = asyncio.ensure_future(root_loop)
+    fatal = asyncio.create_task(coordinator.fatal_error_event.wait())
+    try:
+        await asyncio.wait((root, fatal), return_when=asyncio.FIRST_COMPLETED)
+        if coordinator.fatal_error is not None:
+            raise coordinator.fatal_error
+        return await root
+    finally:
+        for task in (root, fatal):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(root, fatal, return_exceptions=True)
+
+
 async def _run_scan(
     *,
     scan_config: dict[str, Any],
@@ -1024,19 +1041,22 @@ async def _run_scan(
             root_status = coordinator.statuses.get(root_id)
 
         set_scan_phase("agent_loop")
-        result = await run_agent_loop(
-            agent=root_agent,
-            initial_input=initial_input,
-            run_config=run_config,
-            context=context,
-            max_turns=max_turns,
-            coordinator=coordinator,
-            agent_id=root_id,
-            interactive=interactive,
-            session=root_session,
-            start_parked=bool(interactive and is_resume and root_status != "running"),
-            event_sink=event_sink,
-            hooks=hooks,
+        result = await _run_root_until_fatal(
+            coordinator,
+            run_agent_loop(
+                agent=root_agent,
+                initial_input=initial_input,
+                run_config=run_config,
+                context=context,
+                max_turns=max_turns,
+                coordinator=coordinator,
+                agent_id=root_id,
+                interactive=interactive,
+                session=root_session,
+                start_parked=bool(interactive and is_resume and root_status != "running"),
+                event_sink=event_sink,
+                hooks=hooks,
+            ),
         )
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)

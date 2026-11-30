@@ -24,6 +24,7 @@ from strix.core.execution import (
     _notify_root_on_budget_reserve,
     notify_parent_on_terminal,
 )
+from strix.core.interception import AuditUnavailableError
 from strix.core.runner import _budget_stop_exit_reason
 from strix.core.sessions import seed_initial_input
 from strix.tools.agents_graph.tools import agent_finish, stop_agent
@@ -1864,3 +1865,63 @@ def test_no_stop_reason_means_no_stop_save(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
     runner._save_stop_artifacts()
     assert saved == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interactive", [False, True])
+async def test_child_audit_failure_stops_active_root(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, interactive: bool
+) -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("child", "recon", parent_id="root")
+    root_started = asyncio.Event()
+    root_cancelled = asyncio.Event()
+    sessions: list[Any] = []
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_args: None)
+    stream = _CleanStream()
+    stream.interruptions = [object()]
+    monkeypatch.setattr(execution.Runner, "run_streamed", lambda *_a, **_kw: stream)
+
+    async def fail_audit(*_args: Any, **_kwargs: Any) -> Any:
+        await root_started.wait()
+        raise AuditUnavailableError("audit unavailable")
+
+    monkeypatch.setattr(execution, "_resolve_interruptions", fail_audit)
+
+    async def root() -> None:
+        root_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            root_cancelled.set()
+
+    await execution._start_child_runner(
+        parent_ctx={},
+        coordinator=coordinator,
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=sessions,
+        run_config=MagicMock(),
+        max_turns=5,
+        interactive=interactive,
+        child_agent=MagicMock(),
+        child_id="child",
+        name="recon",
+        parent_id="root",
+        task="task",
+        skills=[],
+        initial_input="task",
+    )
+    try:
+        with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+            await asyncio.wait_for(runner._run_root_until_fatal(coordinator, root()), 5)
+        assert root_cancelled.is_set()
+        await asyncio.wait_for(coordinator.runtimes["child"].task, 5)
+    finally:
+        child_task = coordinator.runtimes["child"].task
+        if child_task is not None and not child_task.done():
+            child_task.cancel()
+            await asyncio.gather(child_task, return_exceptions=True)
+        for session in sessions:
+            if session is not None:
+                session.close()

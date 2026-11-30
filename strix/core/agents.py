@@ -112,6 +112,8 @@ class AgentCoordinator:
         self._snapshot_run_id: str | None = None
         self._protected_inflight: set[str] = set()
         self.is_shutting_down = False
+        self.fatal_error: Exception | None = None
+        self.fatal_error_event = asyncio.Event()
         self.root_finish_tool = "finish_scan"
         self._budget_stopped = False
         # Why the scan-wide stop was raised; the first reason wins. None until a stop.
