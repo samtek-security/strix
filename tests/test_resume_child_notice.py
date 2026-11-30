@@ -162,11 +162,48 @@ async def test_stopped_interactive_child_can_process_peer_followup():
     await coordinator.register("root", "root", None)
     await coordinator.register("child", "child", "root")
     await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
     await coordinator.request_stop("child")
     assert not await coordinator.start_cycle("child")
+    assert not await coordinator.wait_for_message("child", timeout=0.01)
 
     assert await coordinator.send("child", {"from": "root", "content": "Continue"})
     assert await coordinator.wait_for_message("child", timeout=0.1)
     await coordinator.consume_pending("child")
     assert await coordinator.start_cycle("child")
     assert coordinator.statuses["child"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch):
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    await coordinator.request_stop("child")
+    assert await coordinator.join_stopped("child", timeout=0.01)
+    session = execution.open_agent_session("child", tmp_path / "agents.db")
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_: session)
+    run_loop = AsyncMock()
+    monkeypatch.setattr(execution, "run_agent_loop", run_loop)
+
+    await execution._start_child_runner(
+        parent_ctx={},
+        coordinator=coordinator,
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        child_agent=object(),
+        child_id="child",
+        name="child",
+        parent_id="root",
+        task="task",
+        skills=[],
+        initial_input=[],
+        resume_instruction="Sandbox recreated.",
+    )
+    assert await session.get_items() == []
+    assert coordinator.runtimes["child"].task is None
+    run_loop.assert_not_awaited()
+    session.close()

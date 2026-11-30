@@ -62,6 +62,7 @@ class AgentRuntime:
     # agent is terminal nothing will ever read its mailbox again.
     resumable: bool = True
     guard_stopped_start: bool = False
+    stop_pending_count: int | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
@@ -342,9 +343,11 @@ class AgentCoordinator:
         resumable: bool | None = None,
         unsettled: bool = False,
         guard_stopped_start: bool = False,
-    ) -> None:
+    ) -> bool:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if guard_stopped_start and self.statuses.get(agent_id) == "stopped":
+                return False
             if unsettled:
                 runtime.turn_settled.clear()
             if guard_stopped_start:
@@ -357,6 +360,7 @@ class AgentCoordinator:
                 runtime.interrupt_on_message = interrupt_on_message
             if resumable is not None:
                 runtime.resumable = resumable
+            return True
 
     async def mark_running(self, agent_id: str) -> None:
         async with self._lock:
@@ -373,6 +377,7 @@ class AgentCoordinator:
             if guarded and self.statuses.get(agent_id) == "stopped":
                 runtime.turn_settled.set()
                 return False
+            runtime.stop_pending_count = None
             if agent_id in self.statuses:
                 self._set_running_locked(agent_id)
         await self._maybe_snapshot()
@@ -582,10 +587,13 @@ class AgentCoordinator:
             async with self._lock:
                 runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
                 reserve_exit = self._reserve_stopped and self.parent_of.get(agent_id) is not None
-                pending_ready = (
-                    self.pending_counts.get(agent_id, 0) > 0 and not runtime.user_wake_required
-                )
+                pending = self.pending_counts.get(agent_id, 0)
+                pending_ready = pending > 0 and not runtime.user_wake_required
+                if runtime.stop_pending_count is not None:
+                    pending_ready = pending_ready and pending > runtime.stop_pending_count
                 if self._budget_stopped or reserve_exit or pending_ready:
+                    if pending_ready:
+                        runtime.stop_pending_count = None
                     return True
                 wake = runtime.wake
                 wake.clear()
@@ -692,6 +700,8 @@ class AgentCoordinator:
                 return
             self.statuses[agent_id] = "stopped"
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if runtime.guard_stopped_start:
+                runtime.stop_pending_count = self.pending_counts.get(agent_id, 0)
             runtime.wake.set()
             stream = runtime.stream
         if stream is not None:

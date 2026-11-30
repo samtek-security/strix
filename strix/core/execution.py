@@ -1586,13 +1586,15 @@ async def _start_child_runner(
     # this window report the empty session as final, so it is cleared in the
     # same lock acquisition that attaches the runtime. run_agent_loop applies
     # the same condition when it starts.
-    await coordinator.attach_runtime(
+    attached = await coordinator.attach_runtime(
         child_id,
         session=session,
         resumable=interactive,
         unsettled=bool(resume_instruction) or not (start_parked and interactive),
         guard_stopped_start=not (start_parked and interactive),
     )
+    if not attached:
+        return
     if resume_instruction:
         try:
             async with session_write_lock(session):
