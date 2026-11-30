@@ -394,9 +394,12 @@ def _sign_in_view(url: str, login_url: str, target_url: str = "") -> bool:
     try:
         parts = urlsplit(url or "")
         host = parts.hostname or ""
-        own_origin = bool(target_url) and _page_of(url)[:3] == _page_of(target_url)[:3]
-    except (ValueError, TypeError):
+        page, target_page = _page_of(url), _page_of(target_url) if target_url else None
+    except ValueError:
         return True
+    if page is None:
+        return True
+    own_origin = target_page is not None and page[:3] == target_page[:3]
     rest = url.split(parts.netloc, 1)[-1] if parts.netloc else (url or "")
     return (_on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(rest))
             or (not own_origin
