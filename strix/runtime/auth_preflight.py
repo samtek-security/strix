@@ -76,6 +76,7 @@ _CODE_FIELD = (
     'input[type="number"], input:not([type])'
 )
 _LOGIN_PAGE_RE = re.compile(r"(login|signin|sign-in|/auth\b|/sso\b|/oauth)", re.I)
+_SIGN_IN_HOST_LABEL_RE = re.compile(r"(login|signin|sign-in|auth|sso|oauth)([-0-9].*)?", re.I)
 # Fixed, single-tenant identity-provider HOSTNAMES ONLY - Microsoft and Google serve every tenant
 # from these exact hosts (a "tenant" there is a path segment, e.g. /common/ or a tenant GUID, not
 # a subdomain), so there is no attacker-controlled tenant that could qualify by hostname alone.
@@ -335,6 +336,33 @@ async def _api_ok(
                 and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow))
 
 
+async def _api_refuses_anonymous(
+    session: Any, flow: dict[str, Any], session_name: str, probe: str,
+    url_allowed: UrlAllowed | None,
+) -> bool:
+    """A browser session that never signed in asks for ``probe`` and gets 401 or 403. If it gets
+    anything else, the API answers without credentials and its 2xx proves nothing."""
+    if not _may_open(probe, url_allowed):
+        return False
+    # Role sessions are "recon-<slug>" or "recon_spec-...", and a slug never holds "_", so no role
+    # can own this name.
+    browser = ("recon-browser", "--session", f"recon_anon_{session_name}")
+    # Start empty, and leave nothing behind for a later check to reuse. ``close`` succeeds when
+    # there was no session, so a failure means cookies may still be there.
+    reset, _ = await _run(session, *browser, "close")
+    if not reset:
+        return False
+    try:
+        cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
+        await _run(session, *browser, "open", probe)
+        listed, out = await _run(
+            session, *browser, "network", "requests", "--type", "document", "--json")
+        status = _direct_status(out, probe) if cleared and listed else None
+        return status in (401, 403) and _landing_in_scope(probe, flow)
+    finally:
+        await _run(session, *browser, "close")
+
+
 def _direct_status(log: str, probe: str) -> int | None:
     """The status of the one load of ``probe`` in the request log, or None when there is not exactly
     one or it was redirected. The hops of a redirect share one request id, so a chain that leaves
@@ -387,16 +415,41 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
         return None, False
 
 
-def _sign_in_view(url: str, login_url: str) -> bool:
-    """The login page, or a sign-in view a query selects (``/?view=login``, ``/#/?view=login``)."""
-    parts = urlsplit(url or "")
-    return _on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(f"{parts.query}#{parts.fragment}"))
+def _sign_in_view(url: str, login_url: str, target_url: str = "") -> bool:
+    """The login page, or any URL that names sign-in: an identity provider's host
+    (``login.idp.test``), or a view a query selects (``/?view=login``, ``/#/?view=login``)."""
+    try:
+        parts = urlsplit(url or "")
+        host = parts.hostname or ""
+        page, target_page = _page_of(url), _page_of(target_url) if target_url else None
+    except ValueError:
+        return True
+    if page is None:
+        return True
+    own_origin = target_page is not None and page[:3] == target_page[:3]
+    rest = url.split(parts.netloc, 1)[-1] if parts.netloc else (url or "")
+    return (_on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(rest))
+            or (not own_origin
+                and any(_SIGN_IN_HOST_LABEL_RE.fullmatch(label) for label in host.split("."))))
 
 
-def _redirected_to_login(log: str, login_url: str) -> bool:
+def _chain_on_origin(log: str, target_url: str) -> bool:
+    """Every document the probe loaded is on the target's origin (scheme, host and port)."""
     try:
         documents = json.loads(log)["data"]["requests"]
-        return any(_sign_in_view(d["url"], login_url) for d in documents)
+        target = _page_of(target_url)
+        if target is None or not isinstance(documents, list) or not documents:
+            return False
+        pages = [_page_of(d["url"]) for d in documents]
+        return all(page is not None and page[:3] == target[:3] for page in pages)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _redirected_to_login(log: str, login_url: str, target_url: str = "") -> bool:
+    try:
+        documents = json.loads(log)["data"]["requests"]
+        return any(_sign_in_view(d["url"], login_url, target_url) for d in documents)
     except (ValueError, KeyError, TypeError, AttributeError):
         return True
 
@@ -747,23 +800,37 @@ async def _verify(
                       and 200 <= status < 400 and _page_of(url) == _page_of(target_url)
                       and _fragment(url) == _fragment(target_url)
                       and kind == "element_present" and success_ok is True)
+        # Positive proof only: the probe lands when it can show it reached the protected
+        # target signed in, never because it failed to spot a sign-in screen.
         final_page, target_page = _page_of(url), _page_of(target_url)
-        # A target without a fragment may settle on any hash route; the login check covers
-        # a hash route back to the login page.
-        target_route = _route(target_url)
-        same_target = bool(final_page and target_page and final_page[:3] == target_page[:3]
-                           and _route(url)[0] == target_route[0]
-                           and (not urlsplit(target_url).fragment or _route(url) == target_route))
+        on_target = bool(final_page and target_page and final_page[:3] == target_page[:3]
+                         and _route(url)[0] == _route(target_url)[0]
+                         and final_page[4] == target_page[4]
+                         and _fragment(url) == _fragment(target_url))
+        checks["probe_chain_on_target_origin"] = _chain_on_origin(log, target_url)
+        checks["probe_on_target"] = on_target
+        # Only proof taken now counts: an element the operator named on the landing, or the
+        # configured API answering this session and refusing a session without credentials.
+        checks["probe_success_proof_declared"] = kind in ("element_present", "api_ok") and bool(val)
         form_absent = await visible_sign_in_form(session, session_name) is False
         probe_ok = bool(ok and got and status is not None and 200 <= status < 300
-                        and status_matches and same_target
-                        and not _sign_in_view(url, _text(flow, "login_url"))
-                        and not _redirected_to_login(log, _text(flow, "login_url"))
+                        and status_matches and on_target
+                        and checks["probe_chain_on_target_origin"]
+                        and checks["probe_success_proof_declared"]
+                        and not _sign_in_view(url, _text(flow, "login_url"), target_url)
+                        and not _redirected_to_login(log, _text(flow, "login_url"), target_url)
                         and not _is_known_provider_url(url, flow)
                         and _landing_in_scope(url, flow) and form_absent)
-        if probe_ok and kind == "element_present" and val:
+        if probe_ok and kind == "element_present":
             fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
             probe_ok = fresh and val.lower() in snapshot.lower()
+        elif probe_ok and kind == "api_ok":
+            api_url = _api_ok_url(target_url, val)
+            checks["probe_api_ok"] = await _api_ok(
+                session, flow, session_name, api_url, url_allowed)
+            checks["probe_api_refuses_anonymous"] = await _api_refuses_anonymous(
+                session, flow, session_name, api_url, url_allowed)
+            probe_ok = checks["probe_api_ok"] and checks["probe_api_refuses_anonymous"]
     checks["protected_probe"] = probe_ok
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none
