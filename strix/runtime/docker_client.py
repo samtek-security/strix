@@ -119,14 +119,18 @@ _UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
 _SANDBOX_USER = "pentester"
 
 
-def _require_unprivileged_image(client: Any, image: str) -> None:
-    labels = client.images.get(image).labels or {}
+def _require_unprivileged_image(client: Any, image: str) -> str:
+    """Return the ID of ``image`` once it carries the unprivileged label, so the container starts
+    from the image that was checked even if the tag moves."""
+    found = client.images.get(image)
+    labels = found.labels or {}
     if labels.get(_UNPRIVILEGED_IMAGE_LABEL) != "1":
         raise RuntimeError(
             f"sandbox image {image!r} predates the unprivileged sandbox (no "
             f"{_UNPRIVILEGED_IMAGE_LABEL} label); its entrypoint needs sudo, which the sandbox "
             "blocks. Rebuild it from containers/Dockerfile."
         )
+    return str(found.id)
 
 
 def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
@@ -268,7 +272,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
 
         assert self.image_exists(image)
-        _require_unprivileged_image(self.docker_client, image)
+        image_id = _require_unprivileged_image(self.docker_client, image)
         environment: dict[str, str] | None = None
         if manifest:
             environment = await manifest.environment.resolve()
@@ -279,7 +283,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         # Without this, caido-cli + the in-container CA trust never get
         # initialized.
         create_kwargs: dict[str, Any] = {
-            "image": image,
+            "image": image_id,
             "detach": True,
             "command": ["tail", "-f", "/dev/null"],
             "environment": environment,

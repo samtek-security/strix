@@ -332,7 +332,9 @@ def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     containers = _FakeContainers()
     client = docker_client.StrixDockerSandboxClient.__new__(docker_client.StrixDockerSandboxClient)
     images = types.SimpleNamespace(
-        get=lambda _image: types.SimpleNamespace(labels={"recon.sandbox.unprivileged": "1"})
+        get=lambda _image: types.SimpleNamespace(
+            labels={"recon.sandbox.unprivileged": "1"}, id="sha256:checked"
+        )
     )
     client.docker_client = types.SimpleNamespace(containers=containers, images=images)
     client.image_exists = lambda _image: True  # type: ignore[method-assign]
@@ -360,6 +362,7 @@ async def test_contained_container_ignores_network_and_device_overrides(
     assert kwargs["cap_drop"] == ["ALL"]
     assert kwargs["security_opt"] == ["no-new-privileges"]
     assert kwargs["user"] == "pentester"
+    assert kwargs["image"] == "sha256:checked"
     assert "extra_hosts" not in kwargs
     assert kwargs["log_config"]["Config"] == {"max-size": "50m", "max-file": "3"}
     assert kwargs["labels"]["recon.role"] == "agent"

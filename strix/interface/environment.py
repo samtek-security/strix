@@ -223,6 +223,12 @@ def pull_docker_image() -> None:
             error_text.append("\n\n", style="white")
             error_text.append(f"Could not download: {image}\n", style="white")
             error_text.append(str(e), style="dim red")
+            error_text.append(
+                "\n\nThe sandbox image is built locally from containers/Dockerfile "
+                "(scripts/docker.sh), then named with STRIX_IMAGE. An image built "
+                "elsewhere is refused unless it carries the recon.sandbox.unprivileged label.",
+                style="white",
+            )
 
             panel = Panel(
                 error_text,
