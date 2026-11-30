@@ -46,6 +46,8 @@ from strix.core.interception import (
     evaluate,
     evaluated_for,
     gateway_from_context,
+    remember_deferred_replay,
+    replay_arguments,
     rules_from_context,
 )
 from strix.core.sessions import (
@@ -480,6 +482,47 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
         await asyncio.sleep(min(_ASK_POLL_INTERVAL_S, remaining))
 
 
+def _remaining_ask_timeout(timeout: float, deadline_at: float | None) -> float:
+    return min(timeout, deadline_at - time.time()) if deadline_at is not None else timeout
+
+
+async def _prepare_gateway_replay(
+    context: dict[str, Any],
+    gateway: Any,
+    client: Any,
+    details: dict[str, Any],
+    decision: InterceptionDecision,
+    input_text: str,
+    timeout: float,
+) -> bool:
+    if timeout <= 0 or replay_arguments(details["arguments"]) is None:
+        return False
+    deadline = time.monotonic() + timeout
+    try:
+        ticket = await _within(
+            deadline,
+            gateway.prepare_deferred_replay(
+                **details,
+                dedup_key=_dedup_key("repeat_request", input_text),
+                rule_id=decision.rule.id,
+                rule_description=decision.rule.description,
+                ttl_seconds=timeout,
+            ),
+        )
+        return remember_deferred_replay(
+            context,
+            details["agent_id"],
+            details["call_id"],
+            details["arguments"],
+            client,
+            ticket,
+            deadline,
+        )
+    except Exception:  # noqa: BLE001 - preparation failure must deny the call
+        logger.warning("interception: could not prepare deferred replay")
+        return False
+
+
 async def _resolve_interruptions(
     stream: Any,
     *,
@@ -533,6 +576,32 @@ async def _resolve_interruptions(
                 arguments = None
             if isinstance(arguments, dict):
                 call_details = {"agent_id": agent_id, "call_id": call_id, "arguments": arguments}
+        client = context.get("caido_client")
+        prepare_replay = getattr(gateway, "prepare_deferred_replay", None)
+        if (
+            tool_name == "repeat_request"
+            and call_details is not None
+            and getattr(client, "_is_gateway_capture", False)
+            and callable(getattr(client, "replay_deferred", None))
+            and callable(prepare_replay)
+        ):
+            timeout = _remaining_ask_timeout(configured_timeout, deadline_at)
+            accepted = await _prepare_gateway_replay(
+                context,
+                gateway,
+                client,
+                call_details,
+                decision,
+                input_text,
+                timeout,
+            )
+            if accepted:
+                state.approve(item)
+            else:
+                state.reject(
+                    item, rejection_message=_decision_rejection_message(decision, "denied")
+                )
+            continue
         # A gateway that accepts structured calls must see every distinct call,
         # even when their tool inputs are identical.
         structured = call_details is not None and callable(
@@ -543,9 +612,7 @@ async def _resolve_interruptions(
         if key not in outcomes:
             # What is left is measured when this ask is made, never reused from an
             # earlier one: a late or concurrent ask must not outlast the budget.
-            timeout = configured_timeout
-            if deadline_at is not None:
-                timeout = min(timeout, deadline_at - time.time())
+            timeout = _remaining_ask_timeout(configured_timeout, deadline_at)
             outcomes[key] = await _wait_for_human_decision(
                 gateway,
                 decision=decision,

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from agents.tool_context import ToolContext
 
 from strix.core import interception
 from strix.core.execution import (
@@ -24,6 +26,7 @@ from strix.core.interception import (
     InterceptionDecision,
     InterceptionRule,
 )
+from strix.tools.proxy import tools as proxy_tools
 
 
 @dataclass
@@ -114,6 +117,110 @@ class _StructuredGateway(_ScriptedGateway):
     ) -> str:
         self.calls.append({"agent_id": agent_id, "call_id": call_id, "arguments": arguments})
         return await self.request(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_replay_deferral_binds_each_call_and_consumes_once() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        async def replay_deferred(self, **_kwargs: Any) -> None:
+            raise AssertionError("not invoked during preparation")
+
+    class Gateway(_ScriptedGateway):
+        async def prepare_deferred_replay(self, **kwargs: Any) -> str:
+            return "ticket-" + kwargs["call_id"]
+
+    client = Client()
+    context = {
+        "agent_id": "agent-a",
+        "caido_client": client,
+        INTERCEPTION_RULES_KEY: [_ask_rule("repeat_request")],
+        APPROVAL_GATEWAY_KEY: Gateway([]),
+    }
+    items = [
+        _FakeApprovalItem(
+            tool_name="repeat_request",
+            raw_item={
+                "call_id": call_id,
+                "arguments": '{"request_id":"cap-1"}',
+            },
+        )
+        for call_id in ("one", "two")
+    ]
+    state = await _resolve_interruptions(
+        _FakeInterruptedStream(items), context=context, report=None
+    )
+    assert len(state.approved) == 2
+    args = {"request_id": "cap-1", "modifications": None}
+    assert interception.consume_deferred_replay(context, "one", args, client) == "ticket-one"
+    assert interception.consume_deferred_replay(context, "one", args, client) is None
+    assert (
+        interception.consume_deferred_replay(context, "two", {"request_id": "cap-2"}, client)
+        is None
+    )
+    assert interception.consume_deferred_replay(context, "two", args, client) is None
+
+
+@pytest.mark.asyncio
+async def test_replay_deferral_refuses_failed_ticket_preparation() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        async def replay_deferred(self, **_kwargs: Any) -> None:
+            raise AssertionError("not invoked during preparation")
+
+    class Gateway(_ScriptedGateway):
+        async def prepare_deferred_replay(self, **_kwargs: Any) -> str:
+            raise RuntimeError("unavailable")
+
+    context = {
+        "agent_id": "agent-a",
+        "caido_client": Client(),
+        INTERCEPTION_RULES_KEY: [_ask_rule("repeat_request")],
+        APPROVAL_GATEWAY_KEY: Gateway([]),
+    }
+    item = _FakeApprovalItem(
+        tool_name="repeat_request",
+        raw_item={"call_id": "one", "arguments": '{"request_id":"cap-1"}'},
+    )
+    state = await _resolve_interruptions(
+        _FakeInterruptedStream([item]), context=context, report=None
+    )
+    assert not state.approved and len(state.rejected) == 1
+
+
+@pytest.mark.asyncio
+async def test_gateway_tool_uses_only_its_bound_one_shot_ticket() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def replay_deferred(self, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            return {
+                "status": "DONE",
+                "session_id": "s1",
+                "elapsed_ms": 1,
+                "response_raw": b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+            }
+
+    client = Client()
+    context = {"agent_id": "agent-a", "caido_client": client}
+    arguments = {"request_id": "cap-1"}
+    assert interception.remember_deferred_replay(
+        context, "agent-a", "one", arguments, client, "ticket-one", time.monotonic() + 30
+    )
+    ctx = ToolContext(
+        context=context, tool_name="repeat_request", tool_call_id="one", tool_arguments="{}"
+    )
+    result = json.loads(await proxy_tools.repeat_request.on_invoke_tool(ctx, json.dumps(arguments)))
+    assert result["success"] is True
+    assert client.calls[0]["ticket"] == "ticket-one"
+    second = json.loads(await proxy_tools.repeat_request.on_invoke_tool(ctx, json.dumps(arguments)))
+    assert second["success"] is False and len(client.calls) == 1
 
 
 @pytest.mark.asyncio
