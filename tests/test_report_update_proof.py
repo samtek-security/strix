@@ -1372,3 +1372,45 @@ async def test_merge_rechecks_changed_report_and_keeps_new_proof(state: ReportSt
     assert result and result["success"] is True
     assert report["impact"] == "New impact"
     assert report["evidence"] == "New proof"
+
+
+@pytest.mark.parametrize("lost_races", [1, 3])
+async def test_merge_retries_lost_revision_races(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch, lost_races: int
+) -> None:
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    report["cwe"] = "CWE-89"
+    snapshot = state.get_existing_vulnerabilities()
+    merge = state.merge_proof_into_report
+    revisions: list[int] = []
+
+    def race(*args: Any, **kwargs: Any) -> Any:
+        revisions.append(kwargs["expected_revision"])
+        if len(revisions) <= lost_races:
+            state.update_vulnerability_report(report["id"], {"impact": f"Edit {len(revisions)}"})
+        return merge(*args, **kwargs)
+
+    monkeypatch.setattr(state, "merge_proof_into_report", race)
+    result, _ = reporting_tool._merge_stronger_proof(
+        state,
+        snapshot,
+        report["id"],
+        {"target": report["target"], "endpoint": report["endpoint"], "method": report["method"],
+         "cwe": "CWE-89"},
+        proof={"proof_status": "exploited", "proof_source": "proxy_history",
+               "http_exchange_ids": ["1"], "evidence": "New proof"},
+        queue_item_id=None,
+        agent_id=None,
+        agent_name=None,
+    )
+    assert revisions == list(range(min(lost_races + 1, 3)))
+    assert result is not None
+    if lost_races == 1:
+        assert result["success"] is True
+        assert report["impact"] == "Edit 1"
+        assert report["evidence"] == "New proof"
+    else:
+        assert result["success"] is False
+        assert result["retriable"] is True
+        assert report["proof_status"] == "lead"

@@ -1196,22 +1196,26 @@ def _merge_stronger_proof(
         proof.get("capture_integrity_sha256") and proof.get("captured_at")
     ):
         return None, None
-    with report_state._revision_lock:
-        current = next(
-            (r for r in report_state.vulnerability_reports if r.get("id") == duplicate_id), None
-        )
-        if current is None or not _proof_is_stronger(proof.get("proof_status"), current):
-            return {"success": False, "retriable": True, "error": "Report changed; retry."}, None
-        if not _same_identity(report_fields, report_fields.get("cwe"), current):
-            return None, duplicate_id
-        merged = report_state.merge_proof_into_report(
-            duplicate_id,
-            proof,
-            merged_from_queue_item=queue_item_id,
-            merged_by_agent_id=agent_id,
-            merged_by_agent_name=agent_name,
-            expected_revision=len(current.get("update_history") or []),
-        )
+    for _ in range(3):
+        with report_state._revision_lock:
+            current = next(
+                (r for r in report_state.vulnerability_reports if r.get("id") == duplicate_id), None
+            )
+            if current is None or not _proof_is_stronger(proof.get("proof_status"), current):
+                conflict = {"success": False, "retriable": True, "error": "Report changed; retry."}
+                return conflict, None
+            if not _same_identity(report_fields, report_fields.get("cwe"), current):
+                return None, duplicate_id
+            merged = report_state.merge_proof_into_report(
+                duplicate_id,
+                proof,
+                merged_from_queue_item=queue_item_id,
+                merged_by_agent_id=agent_id,
+                merged_by_agent_name=agent_name,
+                expected_revision=len(current.get("update_history") or []),
+            )
+        if merged is not None:
+            break
     if merged is None:
         return {"success": False, "retriable": True, "error": "Report changed; retry filing."}, None
     return {
