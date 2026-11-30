@@ -679,3 +679,32 @@ async def test_sandbox_refuses_an_image_built_before_the_unprivileged_entrypoint
         await client._create_container("old-img", exposed_ports=())
 
     assert containers.kwargs == {}
+
+
+@pytest.mark.parametrize(
+    ("image", "local"),
+    [
+        ("recon-sandbox:1.0.0", True),
+        ("org/sandbox:1", True),
+        ("recon-sandbox@sha256:" + "a" * 64, True),
+        ("ghcr.io/samtek/recon-sandbox:1.0.0", False),
+        ("localhost/recon-sandbox:1", False),
+        ("registry:5000/recon-sandbox", False),
+    ],
+)
+def test_a_sandbox_image_without_a_registry_is_local_only(image: str, local: bool) -> None:
+    assert docker_client._is_local_only(image) is local
+
+
+@pytest.mark.asyncio
+async def test_a_missing_local_sandbox_image_is_never_pulled() -> None:
+    client, containers = _docker_client(contained=False)
+    client.image_exists = lambda _image: False
+    pulls: list[Any] = []
+    client.docker_client.images.pull = lambda *a, **_k: pulls.append(a)
+
+    with pytest.raises(RuntimeError, match="not built on this Docker host"):
+        await client._create_container("recon-sandbox:1.0.0", exposed_ports=())
+
+    assert pulls == []
+    assert containers.kwargs == {}

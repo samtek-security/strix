@@ -93,6 +93,7 @@ export ALL_PROXY=${PROXY_URL}
 export NO_PROXY=localhost,127.0.0.1
 export REQUESTS_CA_BUNDLE=${CA_BUNDLE}
 export SSL_CERT_FILE=${CA_BUNDLE}
+export GIT_SSL_CAINFO=${CA_BUNDLE}
 export CURL_CA_BUNDLE=${CA_BUNDLE}
 export NODE_EXTRA_CA_CERTS=${CA_BUNDLE}
 export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=${JAVA_TRUST} -Djavax.net.ssl.trustStorePassword=changeit"

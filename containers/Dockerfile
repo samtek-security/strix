@@ -352,8 +352,9 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 # non-root user; run nmap directly so it falls back to connect scans.
 # The entrypoint runs as pentester and writes the proxy settings and its trust store copies to
 # /var/lib/recon-sandbox, which root shells never load. The system stores stay root-owned.
-RUN getcap -r / 2>/dev/null | awk '{print $1}' | xargs -r -n1 setcap -r && \
-    test -z "$(getcap -r / 2>/dev/null)" && \
+# System paths only, and any getcap diagnostic or failure fails the audit rather than reading as clean.
+RUN /usr/sbin/getcap -r / | /usr/bin/awk '{print $1}' | /usr/bin/xargs -r -n1 /usr/sbin/setcap -r && \
+    caps="$(/usr/sbin/getcap -r / 2>&1)" && test -z "$caps" && \
     rm -f /etc/profile.d/nmap.sh && \
     printf '#!/bin/sh\nexec /usr/lib/nmap/nmap "$@"\n' > /usr/local/bin/nmap && \
     chmod 0755 /usr/local/bin/nmap && \

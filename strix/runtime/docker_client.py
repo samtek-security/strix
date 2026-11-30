@@ -120,6 +120,16 @@ _UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
 _SANDBOX_USER = "1000:1000"
 
 
+def _is_local_only(image: str) -> bool:
+    """True when ``image`` names no explicit registry host, the way Docker reads a reference.
+
+    Docker would pull such a name from Docker Hub, which is not where Recon images come from.
+    """
+    name = image.split("@", 1)[0]
+    first, _, rest = name.partition("/")
+    return not rest or not ("." in first or ":" in first or first == "localhost")
+
+
 def _require_unprivileged_image(client: Any, image: str) -> str:
     """Return the ID of ``image`` once it carries the unprivileged label, so the container starts
     from the image that was checked even if the tag moves."""
@@ -129,7 +139,8 @@ def _require_unprivileged_image(client: Any, image: str) -> str:
         raise RuntimeError(
             f"sandbox image {image!r} predates the unprivileged sandbox (no "
             f"{_UNPRIVILEGED_IMAGE_LABEL} label); its entrypoint needs sudo, which the sandbox "
-            "blocks. Rebuild it from containers/Dockerfile."
+            "blocks. Rebuild it with Recon's engine/build-sandbox-image.sh, which adds the "
+            "browser hardening layer over containers/Dockerfile."
         )
     return str(found.id)
 
@@ -269,6 +280,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         # ----- BEGIN VERBATIM COPY of DockerSandboxClient._create_container -----
         # SDK ref: src/agents/sandbox/sandboxes/docker.py:1434-1477 (v0.14.6).
         if not self.image_exists(image):
+            # Delta from the SDK body: a name with no registry is a local build, so a pull would
+            # only fetch an unrelated image that could carry the label without being Recon's.
+            if _is_local_only(image):
+                raise RuntimeError(
+                    f"sandbox image {image!r} is not built on this Docker host; build it with "
+                    "Recon's engine/build-sandbox-image.sh"
+                )
             repo, tag = parse_repository_tag(image)
             self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
 

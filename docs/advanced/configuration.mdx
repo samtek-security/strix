@@ -187,7 +187,8 @@ When remote vars are set, Strix dual-writes telemetry to both local JSONL and th
 ## Docker Configuration
 
 <ParamField path="STRIX_IMAGE" default="recon-sandbox:1.0.0" type="string">
-  Docker image to use for the sandbox container. It must be built from `containers/Dockerfile`:
+  Docker image to use for the sandbox container. Build it with Recon's
+  `engine/build-sandbox-image.sh`, which layers the browser hardening over `containers/Dockerfile`:
   the sandbox runs with no capabilities and no-new-privileges, and refuses an image without the
   `recon.sandbox.unprivileged` label.
 </ParamField>
