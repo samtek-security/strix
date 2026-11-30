@@ -1,0 +1,303 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""A capture-backed promotion claims its endpoint as keyed digests stated before redaction.
+
+Only a verified promotion whose request evidence is the cited capture's own bytes is marked
+``evidence_source=gateway_capture`` and carries ``request_digests``. The host states the digests
+from the raw endpoint, so different secret values in a path or query never collapse into one
+marker, and only the digests are kept. Agent-pasted text never carries a claim.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from agents.tool_context import ToolContext
+
+from strix.report.state import ReportState, set_global_report_state
+from strix.tools.exploitation import tool as ex
+from strix.tools.reporting.tool import create_vulnerability_report
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_ID = "gw-0123456789ab-" + "a" * 32
+_SHA = "b" * 64
+_CVSS = {
+    "attack_vector": "N",
+    "attack_complexity": "L",
+    "privileges_required": "N",
+    "user_interaction": "N",
+    "scope": "U",
+    "confidentiality": "H",
+    "integrity": "H",
+    "availability": "H",
+}
+_FIELDS = {
+    "impact": "I",
+    "technical_analysis": "TA",
+    "poc_script_code": "curl x",
+    "remediation_steps": "fix",
+    "assumptions": "A",
+    "counterevidence": "C",
+    "severity_change_conditions": "S",
+    "fix_effort": "low",
+    "cvss_breakdown": _CVSS,
+    "cwe": "CWE-89",
+}
+_SECRET_ENDPOINT = "https://app.example/users/jane.doe@example.org/login?token=s3cr3t-value"  # noqa: S105
+_CAPTURE_REQUEST = 'POST /users/[REDACTED]/login HTTP/1.1\r\n\r\n{"password":"[REDACTED]"}'
+_PASTED_BODY = "PASTED-BODY-hunter2"
+
+
+class _Gateway:
+    """The gateway capture view: its request is the gateway's redacted record of what it sent."""
+
+    _is_gateway_capture = True
+
+    def __init__(self, *, verified: bool = True, fetchable: bool = True) -> None:
+        self.verified = verified
+        self.fetchable = fetchable
+
+    async def capture_exists(self, request_id: str) -> bool:
+        return request_id == _ID
+
+    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+        del request_id, part
+        if not self.fetchable:
+            raise RuntimeError("capture unavailable")
+        return SimpleNamespace(
+            request=SimpleNamespace(raw=_CAPTURE_REQUEST),
+            response=SimpleNamespace(raw="HTTP/1.1 200 OK\r\n\r\nusers"),
+            integrity_sha256=_SHA,
+            captured_at="2026-11-30T10:00:00Z",
+            integrity_verified=self.verified,
+        )
+
+
+def _masking(text: Any) -> Any:
+    if not isinstance(text, str):
+        return text
+    for secret in ("jane.doe@example.org", "s3cr3t-value", "hunter2"):
+        text = text.replace(secret, "[REDACTED]")
+    return text
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Recon's redactor and endpoint hook. The hook records what it was given."""
+    seen: list[str] = []
+
+    def state(endpoint: str) -> dict[str, str]:
+        seen.append(endpoint)
+        return {"path": "1" * 64, "query": "2" * 64}
+
+    monkeypatch.setattr(ex, "_resolve_redact", lambda: _masking)
+    monkeypatch.setattr(ex, "_resolve_endpoint_stater", lambda: state)
+    return seen
+
+
+async def _promote(
+    gateway: _Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **extra: Any
+) -> tuple[dict, ReportState]:
+    monkeypatch.chdir(tmp_path)
+    ex.hydrate_queue_from_disk(tmp_path)
+    ex._queue["q-0001"] = {
+        "id": "q-0001",
+        "title": "SQLi",
+        "guard_evidence": "g",
+        "minimal_witness": "w",
+        "confidence": "high",
+        "endpoint": "/x",
+        "status": "queued",
+    }
+    rs = ReportState("run")
+    set_global_report_state(rs)
+    args = {
+        "item_id": "q-0001",
+        "status": "exploited",
+        "caido_request_id": _ID,
+        "endpoint": _SECRET_ENDPOINT,
+        "method": "POST",
+        **_FIELDS,
+        **extra,
+    }
+    ctx = ToolContext(
+        context={"caido_client": gateway},
+        tool_name="promote_finding",
+        tool_call_id="c",
+        tool_arguments="{}",
+    )
+    try:
+        out = await ex.promote_finding.on_invoke_tool(ctx, json.dumps(args))
+    finally:
+        set_global_report_state(None)
+    return json.loads(out), rs
+
+
+@pytest.mark.asyncio
+async def test_a_capture_backed_promotion_claims_its_raw_endpoint_as_digests(
+    host: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        out, rs = await _promote(_Gateway(), tmp_path, monkeypatch)
+    assert out["verdict"] == "exploited", out
+    report = rs.vulnerability_reports[0]
+    assert host == [_SECRET_ENDPOINT], "the host states the endpoint before redaction"
+    assert report["request_digests"] == {"path": "1" * 64, "query": "2" * 64}
+    assert report["evidence_source"] == "gateway_capture"
+    stored = json.dumps(rs.vulnerability_reports) + caplog.text
+    for secret in ("jane.doe@example.org", "s3cr3t-value"):
+        assert secret not in stored, secret
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("host")
+async def test_a_pasted_body_is_replaced_by_the_cited_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, rs = await _promote(
+        _Gateway(),
+        tmp_path,
+        monkeypatch,
+        request=f"POST /x HTTP/1.1\r\n\r\n{_PASTED_BODY}",
+        response="200 OK",
+    )
+    assert out["verdict"] == "exploited", out
+    report = rs.vulnerability_reports[0]
+    assert "PASTED-BODY" not in report["evidence"], "the cited capture's bytes replace pasted text"
+    assert "[REDACTED]" in report["evidence"]
+    assert report["evidence_source"] == "gateway_capture"
+    assert "body" not in report["request_digests"]
+
+
+@pytest.mark.asyncio
+async def test_pasted_text_without_the_capture_never_carries_a_claim(
+    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, rs = await _promote(
+        _Gateway(fetchable=False),
+        tmp_path,
+        monkeypatch,
+        request=f"POST /x HTTP/1.1\r\n\r\n{_PASTED_BODY}",
+        response="200 OK",
+    )
+    report = rs.vulnerability_reports[0]
+    assert report["proof_status"] == "lead", out
+    assert "evidence_source" not in report and "request_digests" not in report
+    assert host == []
+
+
+@pytest.mark.asyncio
+async def test_an_unverified_capture_carries_no_claim(
+    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, rs = await _promote(_Gateway(verified=False), tmp_path, monkeypatch)
+    assert out["verdict"] == "lead", out
+    report = rs.vulnerability_reports[0]
+    assert "evidence_source" not in report and "request_digests" not in report
+    assert host == []
+
+
+@pytest.mark.asyncio
+async def test_standalone_strix_marks_the_evidence_but_states_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ex, "_resolve_redact", lambda: _masking)
+    out, rs = await _promote(_Gateway(), tmp_path, monkeypatch)
+    assert out["verdict"] == "exploited", out
+    report = rs.vulnerability_reports[0]
+    assert report["evidence_source"] == "gateway_capture" and "request_digests" not in report
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {"path": "x"},
+        {"path": "1" * 64},
+        {"path": "1" * 64, "query": "Z" * 64},
+        {"path": "1" * 64, "query": "2" * 64, "raw": "s3cr3t"},
+    ],
+)
+def test_only_well_formed_digests_are_kept(answer: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ex, "_resolve_endpoint_stater", lambda: lambda _endpoint: answer)
+    assert ex._state_endpoint(_SECRET_ENDPOINT) is None
+
+
+def test_a_failing_host_states_nothing_and_logs_no_endpoint(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(endpoint: str) -> dict[str, str]:
+        raise RuntimeError(endpoint)
+
+    monkeypatch.setattr(ex, "_resolve_endpoint_stater", lambda: broken)
+    with caplog.at_level(logging.DEBUG):
+        assert ex._state_endpoint(_SECRET_ENDPOINT) is None
+    assert "s3cr3t-value" not in caplog.text
+
+
+def test_a_revised_endpoint_drops_the_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rs = ReportState("run")
+    report_id = rs.add_vulnerability_report(
+        title="SQLi",
+        severity="high",
+        endpoint="/x",
+        method="POST",
+        evidence="E",
+        proof_status="exploited",
+        request_digests={"path": "1" * 64, "query": "2" * 64},
+        evidence_source="gateway_capture",
+    )
+    revised = rs.update_vulnerability_report(report_id, {"endpoint": "/y"})
+    assert revised is not None
+    assert "request_digests" not in revised and "evidence_source" not in revised
+
+
+@pytest.mark.asyncio
+async def test_a_direct_report_with_agent_evidence_never_carries_a_claim(
+    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rs = ReportState("run")
+    set_global_report_state(rs)
+
+    async def judge(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"is_duplicate": False}
+
+    monkeypatch.setattr("strix.report.dedupe.check_duplicate", judge)
+    args = {
+        "title": "SQLi",
+        "description": "D",
+        "target": "https://t.example",
+        "poc_description": "P",
+        "evidence": f"Request:\nPOST /x\n\n{_PASTED_BODY}",
+        "confidence": "high",
+        "endpoint": _SECRET_ENDPOINT,
+        "method": "POST",
+        "http_exchange_ids": [_ID],
+        **_FIELDS,
+    }
+    ctx = ToolContext(
+        context={"caido_client": _Gateway()},
+        tool_name="create_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
+    )
+    try:
+        await create_vulnerability_report.on_invoke_tool(ctx, json.dumps(args))
+    finally:
+        set_global_report_state(None)
+    report = rs.vulnerability_reports[0]
+    assert "evidence_source" not in report and "request_digests" not in report
+    assert host == []

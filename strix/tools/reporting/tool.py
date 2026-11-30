@@ -1237,6 +1237,21 @@ def _attribute_rejected(report_state: Any, duplicate_id: str, agent_id: Any) -> 
         report_state.attribute_report(duplicate_id, class_key)
 
 
+def _capture_claim_errors(request_digests: Any, evidence_source: Any) -> list[str]:
+    """A promotion's capture claim: digests of the endpoint, and the mark that its request evidence
+    is the cited capture's own bytes. The host states the digests, never the agent."""
+    errors = []
+    if request_digests is not None and not (
+        isinstance(request_digests, dict)
+        and set(request_digests) == {"path", "query"}
+        and all(isinstance(v, str) and _SHA256_HEX.fullmatch(v) for v in request_digests.values())
+    ):
+        errors.append("request_digests must map path and query to 64 lowercase hex characters")
+    if evidence_source not in (None, "gateway_capture"):
+        errors.append("evidence_source must be gateway_capture when set")
+    return errors
+
+
 async def _do_create(  # noqa: PLR0911, PLR0915
     *,
     title: str,
@@ -1272,6 +1287,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     proof_source: str | None = None,
     capture_integrity_sha256: str | None = None,
     captured_at: str | None = None,
+    request_digests: dict[str, str] | None = None,
+    evidence_source: str | None = None,
     queue_item_id: str | None = None,
     promotion_exchange_ids: list[str] | None = None,
     agent_id: str | None = None,
@@ -1335,6 +1352,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     }
     if capture_integrity_sha256 is not None and not _SHA256_HEX.fullmatch(capture_integrity_sha256):
         errors.append("capture_integrity_sha256 must be 64 lowercase hex characters")
+    errors.extend(_capture_claim_errors(request_digests, evidence_source))
     if proof_status is not None and proof_status not in _VALID_PROOF_STATUS:
         errors.append(
             f"Invalid proof_status: {proof_status!r}. Must be one of: {sorted(_VALID_PROOF_STATUS)}"
@@ -1427,6 +1445,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
                     "assumptions": assumptions,
                     "capture_integrity_sha256": capture_integrity_sha256,
                     "captured_at": captured_at,
+                    "request_digests": request_digests,
+                    "evidence_source": evidence_source,
                     **replay_fields,
                 },
                 queue_item_id=queue_item_id,
@@ -1462,6 +1482,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             proof_source=proof_source,
             capture_integrity_sha256=capture_integrity_sha256,
             captured_at=captured_at,
+            request_digests=request_digests,
+            evidence_source=evidence_source,
             queue_item_id=queue_item_id,
             promotion_exchange_ids=promotion_exchange_ids,
             suspected_duplicate_of=suspected_duplicate_of,

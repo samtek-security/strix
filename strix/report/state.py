@@ -125,11 +125,21 @@ MERGEABLE_PROOF_FIELDS = frozenset(
         "assumptions",
         "capture_integrity_sha256",
         "captured_at",
+        "request_digests",
+        "evidence_source",
         "proof_signal",
         "auth_role",
         "authz_bypass",
     }
 )
+
+# A promotion whose request evidence is the cited capture's own bytes is marked so, with keyed
+# digests of the endpoint it claims, which the host stated before redaction. Both describe that
+# exact proof, so they never outlive it: any change to the request or the proof drops them, and
+# the host then reads the finding as claiming nothing.
+_REQUEST_DIGESTS = "request_digests"
+_EVIDENCE_SOURCE = "evidence_source"
+_CAPTURE_CLAIM = (_REQUEST_DIGESTS, _EVIDENCE_SOURCE)
 
 # The hash and the capture time describe one capture, so they move with the proof
 # as a unit and never one without the other.
@@ -155,12 +165,12 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "code_locations": ("fix_verification",),
     **dict.fromkeys(
         ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
-        _PROOF_BOUND_FIELDS,
+        (*_PROOF_BOUND_FIELDS, *_CAPTURE_CLAIM),
     ),
-    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at"),
+    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
     # The hash and capture time belong to the cited capture, so a revision that replaces the
     # ids and carries no new hash leaves none behind.
-    "http_exchange_ids": ("capture_integrity_sha256", "captured_at"),
+    "http_exchange_ids": ("capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
 }
 
 
@@ -471,6 +481,8 @@ class ReportState:
         proof_source: str | None = None,
         capture_integrity_sha256: str | None = None,
         captured_at: str | None = None,
+        request_digests: dict[str, str] | None = None,
+        evidence_source: str | None = None,
         queue_item_id: str | None = None,
         promotion_exchange_ids: list[str] | None = None,
         suspected_duplicate_of: str | None = None,
@@ -556,6 +568,10 @@ class ReportState:
                 report["capture_integrity_sha256"] = capture_integrity_sha256
             if captured_at:
                 report["captured_at"] = captured_at
+            if request_digests:
+                report[_REQUEST_DIGESTS] = dict(request_digests)
+            if evidence_source:
+                report[_EVIDENCE_SOURCE] = evidence_source
             if queue_item_id:
                 report["queue_item_id"] = queue_item_id
                 report["proof_origin"] = "promotion"
@@ -874,6 +890,8 @@ class ReportState:
             and report.get("confidence_rationale")
         ):
             replaced["confidence_rationale"] = report["confidence_rationale"]
+        # An earlier proof's claim must not vouch for the stronger proof's request.
+        stale_capture.extend(k for k in _CAPTURE_CLAIM if report.get(k) and not incoming.get(k))
         for key in stale_capture:
             replaced[key] = report[key]
         stale = [key for key in _PROOF_BOUND_FIELDS if key not in supplied and report.get(key)]
