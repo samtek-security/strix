@@ -388,23 +388,25 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
         return None, False
 
 
-def _sign_in_view(url: str, login_url: str) -> bool:
+def _sign_in_view(url: str, login_url: str, target_url: str = "") -> bool:
     """The login page, or any URL that names sign-in: an identity provider's host
     (``login.idp.test``), or a view a query selects (``/?view=login``, ``/#/?view=login``)."""
     try:
         parts = urlsplit(url or "")
         host = parts.hostname or ""
+        target_host = urlsplit(target_url).hostname or ""
     except ValueError:
         return True
     rest = url.split(parts.netloc, 1)[-1] if parts.netloc else (url or "")
     return (_on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(rest))
-            or any(_SIGN_IN_HOST_LABEL_RE.fullmatch(label) for label in host.split(".")))
+            or (host != target_host
+                and any(_SIGN_IN_HOST_LABEL_RE.fullmatch(label) for label in host.split("."))))
 
 
-def _redirected_to_login(log: str, login_url: str) -> bool:
+def _redirected_to_login(log: str, login_url: str, target_url: str = "") -> bool:
     try:
         documents = json.loads(log)["data"]["requests"]
-        return any(_sign_in_view(d["url"], login_url) for d in documents)
+        return any(_sign_in_view(d["url"], login_url, target_url) for d in documents)
     except (ValueError, KeyError, TypeError, AttributeError):
         return True
 
@@ -765,8 +767,8 @@ async def _verify(
         form_absent = await visible_sign_in_form(session, session_name) is False
         probe_ok = bool(ok and got and status is not None and 200 <= status < 300
                         and status_matches and same_target
-                        and not _sign_in_view(url, _text(flow, "login_url"))
-                        and not _redirected_to_login(log, _text(flow, "login_url"))
+                        and not _sign_in_view(url, _text(flow, "login_url"), target_url)
+                        and not _redirected_to_login(log, _text(flow, "login_url"), target_url)
                         and not _is_known_provider_url(url, flow)
                         and _landing_in_scope(url, flow) and form_absent)
         if probe_ok and kind == "element_present" and val:
