@@ -388,8 +388,9 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
 
 
 def _sign_in_view(url: str, login_url: str) -> bool:
-    """The login page, or a sign-in view the query selects on another path (``/?view=login``)."""
-    return _on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(urlsplit(url or "").query))
+    """The login page, or a sign-in view a query selects (``/?view=login``, ``/#/?view=login``)."""
+    parts = urlsplit(url or "")
+    return _on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(f"{parts.query}#{parts.fragment}"))
 
 
 def _redirected_to_login(log: str, login_url: str) -> bool:

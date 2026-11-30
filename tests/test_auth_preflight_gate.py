@@ -725,7 +725,7 @@ def test_protected_target_without_fragment_checks_hash_route(landing: str, expec
     assert result["authenticated"] is expected
 
 
-@pytest.mark.parametrize("view", ["?view=login", "?action=signin", "?page=sign-in"])
+@pytest.mark.parametrize("view", ["?view=login", "?action=signin", "?page=sign-in", "#/?view=login"])
 def test_protected_target_refuses_query_selected_sign_in_view(view: str) -> None:
     browser = FakeBrowser(redirects={TARGET: TARGET + "/" + view})
     assert _run(browser, "url_contains:/dashboard")["authenticated"] is False
