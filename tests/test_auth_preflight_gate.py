@@ -791,3 +791,115 @@ def test_missing_target_log_requires_fresh_api_proof() -> None:
     result = _run(browser, "api_ok:/api/me")
     assert result["authenticated"] is True
     assert len([c for c in browser.sent("open") if c[1] == TARGET + "/api/me"]) == 2
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_denied_landing_cannot_be_masked_by_later_iframe(status: int) -> None:
+    class WithIframe(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append(
+                    {"url": TARGET + "/frame", "requestId": "iframe", "status": 200}
+                )
+                return _Result(json.dumps(log))
+            return result
+
+    browser = WithIframe(statuses={TARGET: status})
+    assert _run(browser, "element_present:Sign out")["authenticated"] is False
+
+
+def test_denied_iframe_conservatively_refuses_landing() -> None:
+    class WithIframe(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append(
+                    {"url": TARGET + "/frame", "requestId": "iframe", "status": 403}
+                )
+                return _Result(json.dumps(log))
+            return result
+
+    assert _run(WithIframe(), "element_present:Sign out")["authenticated"] is False
+
+
+def test_matching_denial_wins_over_same_url_iframe() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 403},
+        {"url": TARGET, "requestId": "iframe", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET) == (403, True)
+
+
+def test_invalid_matching_status_cannot_hide_denial() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 403},
+        {"url": TARGET, "requestId": "iframe", "status": "bad"},
+    ]}})
+    status, matches = ap._landing_status(log, TARGET)
+    assert matches and status == 0
+
+
+def test_denial_survives_url_only_change() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 403},
+        {"url": TARGET + "/frame", "requestId": "iframe", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET + "/dashboard") == (403, True)
+
+
+def test_earlier_denial_refuses_ambiguous_reload() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "first", "status": 403},
+        {"url": TARGET, "requestId": "reload", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET) == (403, True)
+
+
+def test_pending_latest_navigation_does_not_reuse_earlier_success() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "previous", "status": 200},
+        {"url": TARGET, "requestId": "pending"},
+    ]}})
+    assert ap._landing_status(log, TARGET) == (None, False)
+
+
+def test_pending_landing_rejects_stale_url_proof() -> None:
+    class PendingLanding(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append({"url": self.url, "requestId": "pending"})
+                return _Result(json.dumps(log))
+            return result
+
+    result = _run(PendingLanding(), "url_contains:/dashboard")
+    assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False
+
+
+@pytest.mark.parametrize("kind", ["matching_iframe", "pending_elsewhere"])
+def test_ambiguous_document_log_rejects_stale_url_proof(kind: str) -> None:
+    class AmbiguousLanding(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                if kind == "matching_iframe":
+                    log["data"]["requests"] = [
+                        {"url": TARGET + "/initial", "requestId": "top", "status": 200},
+                        {"url": self.url, "requestId": "frame", "status": 200},
+                    ]
+                else:
+                    log["data"]["requests"].append(
+                        {"url": TARGET + "/next", "requestId": "pending"}
+                    )
+                return _Result(json.dumps(log))
+            return result
+
+    result = _run(AmbiguousLanding(), "url_contains:/dashboard")
+    assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False

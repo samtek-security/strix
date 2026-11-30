@@ -347,13 +347,38 @@ def _direct_status(log: str, probe: str) -> int | None:
 
 
 def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
-    """Return the last document status and whether it belongs to the settled page."""
+    """Reject any document denial when the log cannot identify the main frame."""
     try:
         documents = json.loads(log)["data"]["requests"]
-        if not isinstance(documents, list) or not documents:
+        page = _page_of(final)
+        if not isinstance(documents, list) or page is None or not page[0] or not page[1]:
             return None, False
-        last = documents[-1]
-        return int(last["status"]), _page_of(last.get("url", "")) == _page_of(final)
+        if any(not isinstance(d, dict) for d in documents):
+            return 0, True
+        statuses = []
+        for document in documents:
+            if "status" in document:
+                try:
+                    statuses.append(int(document["status"]))
+                except (TypeError, ValueError):
+                    return 0, True
+        denied = next((status for status in statuses if not 200 <= status < 400), None)
+        if denied is not None:
+            return denied, True
+        if not documents:
+            return None, False
+        if len(documents) > 1:
+            request_id = documents[0].get("requestId")
+            if not isinstance(request_id, str) or not request_id:
+                return None, False
+            if any(d.get("requestId") != request_id for d in documents[1:]):
+                return None, False
+        document = documents[-1]
+        if "status" not in document:
+            return None, False
+        if _page_of(document.get("url", "")) != page:
+            return None, False
+        return int(document["status"]), True
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, False
 
