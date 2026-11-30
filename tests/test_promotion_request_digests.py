@@ -226,10 +226,14 @@ async def test_evidence_from_an_unverified_read_carries_no_claim(
     host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gateway = _SwappedOnFirstRead()
-    _out, rs = await _promote(gateway, tmp_path, monkeypatch)
+    out, rs = await _promote(gateway, tmp_path, monkeypatch)
+    assert out["verdict"] == "lead", out
+    assert "integrity could not be verified" in out["reason"]
     report = rs.vulnerability_reports[0]
-    assert gateway.reads >= 1
+    assert gateway.reads > 1, "the proof read verified"
+    assert report["proof_status"] == "lead"
     assert "evidence_source" not in report and "request_digests" not in report
+    assert "capture_integrity_sha256" not in report and "http_exchange_ids" not in report
     assert host == []
 
 
@@ -238,6 +242,7 @@ async def test_standalone_strix_marks_the_evidence_but_states_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ex, "_resolve_redact", lambda: _masking)
+    monkeypatch.setattr(ex, "_resolve_endpoint_stater", lambda: None)
     out, rs = await _promote(_Gateway(), tmp_path, monkeypatch)
     assert out["verdict"] == "exploited", out
     report = rs.vulnerability_reports[0]
