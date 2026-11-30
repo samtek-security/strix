@@ -167,6 +167,13 @@ class _PooledConnectionSession(SQLiteSession):
                     "PRIMARY KEY (session_id, message_hash))"
                 )
                 conn.commit()
+            else:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS chat_delivery "
+                    "(session_id TEXT NOT NULL, message_hash TEXT NOT NULL, "
+                    "PRIMARY KEY (session_id, message_hash))"
+                )
+                conn.commit()
 
     def _session_sealer(self) -> StateSealer | None:
         binding = binding_for(Path(self.db_path))
@@ -377,6 +384,36 @@ class _PooledConnectionSession(SQLiteSession):
                                 (self.session_id, digest, marker),
                             )
                         inserted.append(item)
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            return inserted
+
+        return await asyncio.to_thread(add)
+
+    async def add_mailbox_messages(
+        self, items: list[TResponseInputItem], message_ids: list[str]
+    ) -> list[TResponseInputItem]:
+        if self._session_sealer() is not None or len(items) != len(message_ids):
+            raise ValueError("mailbox message batch is invalid")
+        items = await self._redact_for_storage(items)
+
+        def add() -> list[TResponseInputItem]:
+            inserted = []
+            with self._locked_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self._session_sealer()
+                    for item, message_id in zip(items, message_ids, strict=True):
+                        digest = hashlib.sha256(message_id.encode()).hexdigest()
+                        cursor = conn.execute(
+                            "INSERT OR IGNORE INTO chat_delivery VALUES (?, ?)",
+                            (self.session_id, digest),
+                        )
+                        if cursor.rowcount:
+                            self._insert_items(conn, [item])
+                            inserted.append(item)
                     conn.commit()
                 except BaseException:
                     conn.rollback()

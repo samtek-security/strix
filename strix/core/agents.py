@@ -855,7 +855,10 @@ class AgentCoordinator:
         """Drain the agent's mailbox into its own SDK session."""
         if self._snapshot_protected:
             return await self._consume_protected(agent_id, include_items=include_items)
-        if strict:
+        runtime = self.runtimes.get(agent_id)
+        if strict or (
+            runtime is not None and isinstance(runtime.session, _PooledConnectionSession)
+        ):
             return await self._consume_strict(agent_id, include_items=include_items)
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
@@ -901,12 +904,24 @@ class AgentCoordinator:
             session = runtime.session
             if session is None:
                 raise RuntimeError("Agent mailbox has no session")
+            if isinstance(session, _PooledConnectionSession):
+                for message in runtime.mailbox:
+                    delivery_id = message.get("_delivery_id")
+                    if not isinstance(delivery_id, str) or not delivery_id:
+                        message["_delivery_id"] = uuid.uuid4().hex
+                queued = list(runtime.mailbox)
+                # The IDs must survive a crash after the session commit.
+                self._write_snapshot(self._snapshot_locked())
             self._protected_inflight.add(agent_id)
         items = [self._message_to_session_item(message) for message in queued]
         try:
             async with session_write_lock(session):
                 if items:
-                    await session.add_items(items)
+                    if isinstance(session, _PooledConnectionSession):
+                        ids = [message["_delivery_id"] for message in queued]
+                        items = await session.add_mailbox_messages(items, ids)
+                    else:
+                        await session.add_items(items)
             async with self._lock:
                 if runtime.mailbox[: len(queued)] != queued:
                     raise RuntimeError("Agent mailbox changed during delivery")
@@ -1340,12 +1355,11 @@ class AgentCoordinator:
 
 def _queued_message(message: dict[str, Any], protected: bool) -> dict[str, Any]:
     queued = dict(message)
-    if protected:
-        if message.get("from") == "user" and message.get("type") == "chat":
-            if not isinstance(message.get("id"), str) or not message["id"]:
-                raise ValueError("protected chat message requires an ID")
-        else:
-            queued["_delivery_id"] = uuid.uuid4().hex
+    if protected and message.get("from") == "user" and message.get("type") == "chat":
+        if not isinstance(message.get("id"), str) or not message["id"]:
+            raise ValueError("protected chat message requires an ID")
+    else:
+        queued["_delivery_id"] = uuid.uuid4().hex
     return queued
 
 
