@@ -14,7 +14,7 @@ RUN apt-get update && \
 
 # The agent user gets no sudo: the sandbox runs with no capabilities and no-new-privileges, and
 # nothing in it may become root.
-RUN useradd -m -s /bin/bash pentester && \
+RUN useradd -m -u 1000 -s /bin/bash pentester && \
     touch /home/pentester/.hushlogin
 
 RUN mkdir -p /home/pentester/tools /app/certs && \
@@ -362,7 +362,8 @@ RUN getcap -r / 2>/dev/null | awk '{print $1}' | xargs -r -n1 setcap -r && \
     cp /etc/ssl/certs/ca-certificates.crt /usr/local/share/recon/system-ca-certificates.crt && \
     install -d -o pentester -g pentester -m 0755 /var/lib/recon-sandbox && \
     chown pentester:pentester /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/java/cacerts && \
-    if getent group sudo | grep -qw pentester || command -v sudo >/dev/null; then exit 1; fi
+    if getent group sudo | grep -qw pentester || command -v sudo >/dev/null; then exit 1; fi && \
+    test "$(id -u pentester):$(id -g pentester)" = 1000:1000
 # The Docker client refuses an image without this label: an older entrypoint needs sudo, which
 # no-new-privileges blocks, so the sandbox would never become ready.
 LABEL recon.sandbox.unprivileged="1"

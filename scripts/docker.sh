@@ -4,8 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-IMAGE="strix-sandbox"
-TAG="${1:-dev}"
+# The CLI's default STRIX_IMAGE.
+IMAGE="recon-sandbox"
+TAG="${1:-1.0.0}"
 
 echo "Building $IMAGE:$TAG ..."
 docker build \

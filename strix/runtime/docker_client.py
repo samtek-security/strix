@@ -116,7 +116,8 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
 
 
 _UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
-_SANDBOX_USER = "pentester"
+# Numeric, so an image cannot map the name to root. The image creates pentester as 1000:1000.
+_SANDBOX_USER = "1000:1000"
 
 
 def _require_unprivileged_image(client: Any, image: str) -> str:
