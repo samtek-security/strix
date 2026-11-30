@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 package app
 
 import (
@@ -66,6 +67,10 @@ func (m *Model) renderEvent(event protocol.Event, width int, live bool) rendered
 
 func (m *Model) chatContent() string {
 	if len(m.snapshot.Agents) == 0 {
+		locked := "Chat history is sealed and cannot be viewed here."
+		if m.snapshot.HistoryLocked && m.snapshot.ScanState != "failed" {
+			return centeredPlaceholder(wrapBlock(locked, m.viewport.Width), m.viewport.Width, m.viewport.Height)
+		}
 		switch m.snapshot.ScanState {
 		case "failed":
 			message := "Scan failed"
@@ -73,7 +78,10 @@ func (m *Model) chatContent() string {
 				detail := strings.ReplaceAll(strings.TrimSpace(*m.snapshot.Error), "\n", " ")
 				message += "\n\n" + ansi.Truncate(detail, max(1, m.viewport.Width-4), "...")
 			}
-			return centeredPlaceholder(message, m.viewport.Width, m.viewport.Height)
+			if m.snapshot.HistoryLocked {
+				message += "\n\n" + locked
+			}
+			return centeredPlaceholder(wrapBlock(message, m.viewport.Width), m.viewport.Width, m.viewport.Height)
 		case "stopped":
 			return centeredPlaceholder("Scan stopped", m.viewport.Width, m.viewport.Height)
 		case "completed":
@@ -110,8 +118,14 @@ func (m *Model) chatContent() string {
 		}
 	}
 	var blocks []string
+	if m.snapshot.HistoryLocked {
+		blocks = append(blocks, wrapBlock("Chat history is sealed and cannot be viewed here.", contentWidth))
+	}
 	var spans []eventSpan
 	line := 0
+	if len(blocks) > 0 {
+		line = strings.Count(blocks[0], "\n") + 1
+	}
 	for _, event := range events {
 		if event.AgentID != agentID {
 			continue

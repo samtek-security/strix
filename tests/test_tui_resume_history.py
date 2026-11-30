@@ -23,6 +23,7 @@ from strix.interface.tui.live_view import (
     TuiLiveView,
     _is_internal_agent_turn,
 )
+from strix.interface.viewer.transcript import build_run_state
 
 
 if TYPE_CHECKING:
@@ -60,6 +61,30 @@ def _user_messages(view: TuiLiveView) -> list[str]:
         for event in view.events
         if event.get("type") == "chat" and event["data"].get("role") == "user"
     ]
+
+
+def test_sealed_history_is_reported_to_both_viewers(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    _write_run(run_dir, [{"sealed": "sealed-state-v1:YWJj"}])
+    view = GoTuiLiveView()
+    view.hydrate_from_run_dir(run_dir)
+    assert view.history_locked
+    assert build_run_state(run_dir)["history_locked"] is True
+
+    (runtime_state_dir(run_dir) / "agents.json").write_bytes(b"sealed-state-v1:YWJj")
+    view = GoTuiLiveView()
+    view.hydrate_from_run_dir(run_dir)
+    assert view.history_locked
+    assert build_run_state(run_dir)["history_locked"] is True
+
+
+def test_plain_history_is_not_locked(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    _write_run(run_dir, [{"role": "assistant", "content": "hello"}])
+    view = GoTuiLiveView()
+    view.hydrate_from_run_dir(run_dir)
+    assert not view.history_locked
+    assert build_run_state(run_dir)["history_locked"] is False
 
 
 def test_resume_hides_system_guidance_injected_as_user_turns(tmp_path: Path) -> None:

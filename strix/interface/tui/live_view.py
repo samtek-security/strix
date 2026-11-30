@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """TUI-owned projection of SDK session history and stream events."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 from agents.tool import ToolOutputImage
 
 from strix.core.paths import runtime_state_dir
+from strix.core.sealed_state import is_sealed, read_snapshot
 from strix.interface.tui.history import load_session_history
 from strix.tools.mcp import resolve_mcp_call
 
@@ -21,6 +23,7 @@ class TuiLiveView:
     def __init__(self) -> None:
         self.agents: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
+        self.history_locked = False
         self._next_event_id = 1
         self._open_assistant_event_by_agent: dict[str, dict[str, Any]] = {}
         self._tool_event_by_agent_and_call_id: dict[tuple[str, str], dict[str, Any]] = {}
@@ -97,7 +100,14 @@ class TuiLiveView:
         if not agents_path.exists():
             return
         try:
-            agents_data = json.loads(agents_path.read_text(encoding="utf-8"))
+            payload = agents_path.read_bytes()
+            if is_sealed(payload):
+                try:
+                    payload = read_snapshot(agents_path).encode("utf-8")
+                except Exception:  # noqa: BLE001 - sealer failures leave the graph inaccessible.
+                    self.history_locked = True
+                    return
+            agents_data = json.loads(payload)
         except (OSError, json.JSONDecodeError):
             return
         statuses = agents_data.get("statuses") or {}
@@ -144,6 +154,10 @@ class TuiLiveView:
         # than as a message.
         tasked: set[str] = set()
         for agent_id, item, timestamp in load_session_history(run_dir, agent_ids):
+            sealed = item.get("sealed")
+            if isinstance(sealed, str) and is_sealed(sealed.encode("utf-8")):
+                self.history_locked = True
+                continue
             first_user_turn = agent_id not in tasked
             if item.get("role") == "user" and item.get("type") in {None, "message"}:
                 tasked.add(agent_id)

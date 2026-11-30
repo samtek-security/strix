@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 package protocol
 
 import "encoding/json"
@@ -60,6 +61,7 @@ type Snapshot struct {
 	SetupMode           bool             `json:"setup_mode"`
 	ScanStarted         bool             `json:"scan_started"`
 	ScanState           string           `json:"scan_state"`
+	HistoryLocked       bool             `json:"history_locked"`
 	Targets             []string         `json:"targets"`
 	TargetCount         int              `json:"target_count"`
 	WorkingDir          string           `json:"working_dir"`

@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 import type { Vulnerability } from "@/types/issues";
 import {
   parseRunJson,
@@ -37,6 +38,7 @@ export interface TranscriptEvent {
 export interface Transcript {
   agents: TranscriptAgent[];
   events: TranscriptEvent[];
+  history_locked?: boolean;
 }
 
 /**
@@ -123,6 +125,7 @@ export async function fetchTranscript(runName?: string | null): Promise<Transcri
   return {
     agents: Array.isArray(obj?.agents) ? obj.agents : [],
     events: Array.isArray(obj?.events) ? obj.events : [],
+    history_locked: obj?.history_locked === true,
   };
 }
 
