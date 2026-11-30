@@ -657,7 +657,7 @@ def test_audit_failure_captures_passive_traffic_without_active_coverage(
 
     monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
     monkeypatch.setattr(runner._SandboxHeartbeat, "start", lambda *_args: None)
-    with pytest.raises(Exception, match="audit unavailable"):
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
         _scan(None, run_coverage_worker_on_exit=coverage_enabled)
     assert seen.get("traffic_captured") is True
     assert not seen.get("coverage_ran")

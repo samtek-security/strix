@@ -377,22 +377,42 @@ def _approval_request(
 
 
 async def _record_expired_ask(
-    gateway: ApprovalGateway, decision: InterceptionDecision, tool_name: str, input_text: str
+    gateway: ApprovalGateway,
+    decision: InterceptionDecision,
+    tool_name: str,
+    input_text: str,
+    coordinator: AgentCoordinator | None = None,
 ) -> None:
     record_expired = getattr(gateway, "record_expired_ask", None)
     if not callable(record_expired):
         raise AuditUnavailableError("interception ask: gateway cannot durably record timeout")
-    try:
-        async with asyncio.timeout(_AUDIT_HANDOFF_TIMEOUT_S):
-            await record_expired(
-                dedup_key=_dedup_key(tool_name, input_text),
-                tool_name=tool_name,
-                tool_input_summary=_bounded_summary(input_text),
-                rule_id=decision.rule.id,
-                rule_description=decision.rule.description,
-            )
-    except Exception as exc:
-        raise AuditUnavailableError("interception ask: timeout audit unavailable") from exc
+
+    async def handoff() -> None:
+        try:
+            async with asyncio.timeout(_AUDIT_HANDOFF_TIMEOUT_S):
+                await record_expired(
+                    dedup_key=_dedup_key(tool_name, input_text),
+                    tool_name=tool_name,
+                    tool_input_summary=_bounded_summary(input_text),
+                    rule_id=decision.rule.id,
+                    rule_description=decision.rule.description,
+                )
+        except Exception as exc:
+            raise AuditUnavailableError("interception ask: timeout audit unavailable") from exc
+
+    if coordinator is None:
+        await handoff()
+        return
+    task = asyncio.create_task(handoff())
+    coordinator.audit_handoffs.add(task)
+
+    def finished(done: asyncio.Task[Any]) -> None:
+        coordinator.audit_handoffs.discard(done)
+        if not done.cancelled() and (failure := done.exception()) is not None:
+            coordinator.fail_scan(failure)
+
+    task.add_done_callback(finished)
+    await asyncio.shield(task)
 
 
 async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct outcome
@@ -404,6 +424,7 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     timeout: float,
     report: Callable[[str], None] | None,
     call_details: dict[str, Any] | None = None,
+    coordinator: AgentCoordinator | None = None,
 ) -> Literal["approved", "denied"]:
     """Open (or join) a pending approval and poll it to a decision or a deadline.
 
@@ -422,7 +443,7 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     """
     if timeout <= 0:
         logger.warning("interception ask for %s denied at once: no time left to wait", tool_name)
-        await _record_expired_ask(gateway, decision, tool_name, input_text)
+        await _record_expired_ask(gateway, decision, tool_name, input_text, coordinator)
         return "denied"
     deadline = time.monotonic() + timeout
     try:
@@ -554,6 +575,9 @@ async def _resolve_interruptions(
     rules = rules_from_context(context)
     outcomes: dict[object, Literal["approved", "denied"]] = {}
     for item in stream.interruptions:
+        coordinator = context.get("coordinator")
+        if coordinator is not None and coordinator.fatal_error is not None:
+            raise coordinator.fatal_error
         tool_name = item.tool_name or ""
         input_text, verbatim = _interruption_input(item, context)
         decision = evaluate(
@@ -628,7 +652,10 @@ async def _resolve_interruptions(
                 timeout=timeout,
                 report=report,
                 call_details=call_details,
+                coordinator=context.get("coordinator"),
             )
+        if coordinator is not None and coordinator.fatal_error is not None:
+            raise coordinator.fatal_error
         outcome = outcomes[key]
         if outcome == "approved":
             state.approve(item)
@@ -1253,7 +1280,10 @@ async def _cancel_stream(stream: Any) -> None:
         if isinstance(task := getattr(stream, name, None), asyncio.Task)
     ]
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, AuditUnavailableError):
+                raise result
 
 
 async def _run_cycle(  # noqa: PLR0912, PLR0915
@@ -1362,7 +1392,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 # one), then resume the SAME turn with the decisions applied.
                 # Not a new _run_cycle iteration — the outer retry/recovery
                 # counters below must not see this as a fresh attempt.
+                if coordinator.fatal_error is not None:
+                    raise coordinator.fatal_error  # noqa: TRY301
                 resumed_state = await _resolve_interruptions(stream, context=context, report=report)
+                if coordinator.fatal_error is not None:
+                    raise coordinator.fatal_error  # noqa: TRY301
                 stream = Runner.run_streamed(
                     agent,
                     input=resumed_state,

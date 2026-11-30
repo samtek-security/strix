@@ -448,12 +448,26 @@ async def _run_root_until_fatal(
             result = await root
     except BaseException as exc:  # noqa: BLE001
         root_error = exc
+        if isinstance(exc, AuditUnavailableError):
+            coordinator.fail_scan(exc)
     finally:
         for task in (root, fatal):
             if not task.done() and not task.cancelling():
                 task.cancel()
-        await coordinator.cancel_descendants(root_id)
-        await asyncio.gather(root, fatal, return_exceptions=True)
+
+        async def settle() -> None:
+            await coordinator.cancel_descendants(root_id)
+            await asyncio.gather(root, fatal, return_exceptions=True)
+            while coordinator.audit_handoffs:
+                await asyncio.gather(*coordinator.audit_handoffs, return_exceptions=True)
+
+        cleanup = asyncio.create_task(settle())
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError as exc:
+                root_error = root_error or exc
+        await cleanup
         coordinator.root_task = None
     if coordinator.fatal_error is not None:
         raise coordinator.fatal_error

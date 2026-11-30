@@ -271,7 +271,7 @@ def evaluate(
 ApprovalStatus = Literal["pending", "approved", "denied"]
 
 
-class AuditUnavailableError(RuntimeError):
+class AuditUnavailableError(BaseException):
     """An interception decision could not be durably handed off for audit."""
 
 
