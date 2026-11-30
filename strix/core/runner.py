@@ -192,6 +192,21 @@ def _save_stop_artifacts() -> None:
         report_state.save_run_data(status="stopped")
 
 
+async def _cleanup_after_audit_failure(scan_id: str) -> None:
+    task = asyncio.create_task(session_manager.cleanup(scan_id))
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:  # noqa: BLE001 - preserve the audit failure
+            break
+    try:
+        await task
+    except (Exception, asyncio.CancelledError):
+        logger.exception("Sandbox cleanup failed after audit failure for scan %s", scan_id)
+
+
 def _note_exit_reason(reason: str) -> None:
     """Record why the scan stopped so the end-of-scan beacon reports it."""
     report_state = get_global_report_state()
@@ -1160,18 +1175,18 @@ async def _run_scan(
         raise
     except BaseException as exc:
         audit_failed = isinstance(exc, AuditUnavailableError)
+        logger.exception("Strix scan %s failed", scan_id)
+        scan_abnormal = True
+        if root_id is not None and exc is not pre_agent_error:
+            with contextlib.suppress(Exception):
+                await coordinator.set_status(root_id, "failed")
         if audit_failed:
             report_state = get_global_report_state()
             if report_state is not None:
                 with contextlib.suppress(Exception):
                     report_state.record_audit_failure()
-        logger.exception("Strix scan %s failed", scan_id)
-        scan_abnormal = True
         if exc is pre_agent_error:
             raise  # the caller's own error: its type and details are what it acts on
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "failed")
         # Scrub before the exception leaves the engine for the Temporal activity
         # and control plane; drop the cause chain so no raw text rides along.
         raise _sanitized_failure(exc) from None
@@ -1190,6 +1205,11 @@ async def _run_scan(
                 await mcp_registry.close()
         with contextlib.suppress(Exception):
             await coordinator._maybe_snapshot()
+        if audit_failed:
+            report_state = get_global_report_state()
+            if report_state is not None:
+                with contextlib.suppress(Exception):
+                    report_state.record_audit_failure()
         # Recon: capture the gateway's observed traffic and run the engine's
         # deterministic coverage worker while the sandbox session + gateway
         # client are still live in the session cache — they exec through the
@@ -1244,11 +1264,10 @@ async def _run_scan(
         finally:
             if cleanup_on_exit:
                 logger.info("Tearing down sandbox session for scan %s", scan_id)
-                try:
+                if audit_failed:
+                    await _cleanup_after_audit_failure(scan_id)
+                else:
                     await session_manager.cleanup(scan_id)
-                except asyncio.CancelledError:
-                    if not audit_failed:
-                        raise
             if not scan_cancelled:
                 _save_stop_artifacts()
             # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase
@@ -1259,12 +1278,11 @@ async def _run_scan(
             elif scan_abnormal:
                 # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
                 # would reuse it without going near the reaper, and its heartbeat is gone.
-                with contextlib.suppress(Exception):
-                    try:
+                if audit_failed:
+                    await _cleanup_after_audit_failure(scan_id)
+                else:
+                    with contextlib.suppress(Exception):
                         await session_manager.cleanup(scan_id)
-                    except asyncio.CancelledError:
-                        if not audit_failed:
-                            raise
                 await heartbeat.stop()
             else:
                 heartbeat.alive = None

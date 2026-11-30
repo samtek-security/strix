@@ -695,6 +695,16 @@ def test_audit_failure_persists_failed_status(
     state._run_dir = tmp_path
     state.run_record["status"] = initial_status
     state.vulnerability_reports = []
+    coordinator = AgentCoordinator()
+    record_failure = state.record_audit_failure
+    recorded_statuses: list[str] = []
+
+    def record_after_root_status() -> None:
+        roots = [agent for agent, parent in coordinator.parent_of.items() if parent is None]
+        recorded_statuses.append(coordinator.statuses[roots[0]])
+        record_failure()
+
+    monkeypatch.setattr(state, "record_audit_failure", record_after_root_status)
     monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
 
     async def fail_loop(**_kwargs: Any) -> None:
@@ -702,8 +712,9 @@ def test_audit_failure_persists_failed_status(
 
     monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
     with pytest.raises(AuditUnavailableError):
-        _scan(None)
+        _scan(None, coordinator=coordinator)
 
+    assert recorded_statuses and all(status == "failed" for status in recorded_statuses)
     record = json.loads((tmp_path / "run.json").read_text())
     assert record["status"] == "failed"
     assert record["end_time"] is not None
@@ -735,3 +746,43 @@ def test_cancellation_during_teardown_preserves_audit_failure(
         _scan(None, cleanup_on_exit=cleanup_on_exit)
 
     assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("cleanup_on_exit", [True, False])
+@pytest.mark.asyncio
+async def test_audit_failure_joins_teardown_after_cancellation(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cleanup_on_exit: bool
+) -> None:
+    assert seen["bundle"]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        await release.wait()
+        finished.set()
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    task = asyncio.create_task(
+        runner.run_recon_scan(
+            scan_config={"targets": [], "user_instructions": "base"},
+            scan_id="pre-agent",
+            image="img",
+            model="openai/gpt-4o",
+            mcp_connection_requests=[],
+            cleanup_on_exit=cleanup_on_exit,
+        )
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        await asyncio.wait_for(task, 1)
+    assert finished.is_set()
