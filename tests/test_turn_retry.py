@@ -279,12 +279,15 @@ async def test_retries_are_bounded_per_agent_and_per_run(
 
     assert len(stub.bodies) == 1
     assert "retry limit reached" in coordinator.errors["b"]
+    assert coordinator.turn_retries.counts() == {"a": 1}
 
     monkeypatch.setattr(turn_retry, "MAX_RETRIES_PER_RUN", 10)
     monkeypatch.setattr(turn_retry, "MAX_RETRIES_PER_AGENT", 1)
     stub.bodies.clear()
+    await coordinator.prepare_root_resume("a", "failed", run=True)
     await _run(stub, coordinator, "a")
     assert len(stub.bodies) == 1
+    assert coordinator.turn_retries.counts() == {"a": 1}
 
 
 @pytest.mark.asyncio
@@ -692,15 +695,19 @@ async def test_a_turn_resumed_after_a_pause_sends_only_the_changed_request(
     coordinator.set_snapshot_path(tmp_path / "agents.json")
     guard = hooks.ReportUsageHooks(model="gw-model", max_budget_usd=1.0, budget_policy="pause")
     await _run(stub, coordinator, hooks=guard)
+    assert coordinator.turn_retries.counts() == {}
 
     guard.set_max_budget_usd(10.0)
     if restarted:
         snapshot = json.loads((tmp_path / "agents.json").read_text())
         coordinator = AgentCoordinator()
         await coordinator.restore(snapshot)
+    await coordinator.resume_budget()
+    await coordinator.prepare_root_resume("root", "budget_paused", run=True)
     exc = await _run(stub, coordinator, hooks=guard)
 
     assert isinstance(exc, turn_retry.TurnFailedError)
+    assert coordinator.turn_retries.counts() == {"root": 1}
     assert len(stub.bodies) == 2
     first, second = stub.bodies
     assert second != first
