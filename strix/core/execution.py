@@ -1591,6 +1591,7 @@ async def _start_child_runner(
         session=session,
         resumable=interactive,
         unsettled=bool(resume_instruction) or not (start_parked and interactive),
+        guard_stopped_start=not (start_parked and interactive),
     )
     if resume_instruction:
         try:

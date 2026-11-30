@@ -144,3 +144,29 @@ async def test_stop_during_notice_does_not_restart_child(tmp_path, monkeypatch):
     assert await coordinator.writes_are_final("child")
     execution.Runner.run_streamed.assert_not_called()
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_stopped_root_can_resume_without_new_instruction():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.request_stop("root")
+
+    assert await coordinator.start_cycle("root")
+    assert coordinator.statuses["root"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_stopped_interactive_child_can_process_peer_followup():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    await coordinator.request_stop("child")
+    assert not await coordinator.start_cycle("child")
+
+    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+    assert await coordinator.wait_for_message("child", timeout=0.1)
+    await coordinator.consume_pending("child")
+    assert await coordinator.start_cycle("child")
+    assert coordinator.statuses["child"] == "running"

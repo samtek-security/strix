@@ -61,6 +61,7 @@ class AgentRuntime:
     # later message. A non-interactive loop returns instead, so once such an
     # agent is terminal nothing will ever read its mailbox again.
     resumable: bool = True
+    guard_stopped_start: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
@@ -340,11 +341,14 @@ class AgentCoordinator:
         interrupt_on_message: bool | None = None,
         resumable: bool | None = None,
         unsettled: bool = False,
+        guard_stopped_start: bool = False,
     ) -> None:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if unsettled:
                 runtime.turn_settled.clear()
+            if guard_stopped_start:
+                runtime.guard_stopped_start = True
             if session is not None:
                 runtime.session = session
             if task is not None:
@@ -361,12 +365,16 @@ class AgentCoordinator:
         await self._maybe_snapshot()
 
     async def start_cycle(self, agent_id: str) -> bool:
-        """Start a cycle only if a stop has not already won the race."""
+        """Honor a stop before a newly attached child's first cycle."""
         async with self._lock:
-            if self.statuses.get(agent_id) in TERMINAL_STATUSES or agent_id not in self.statuses:
-                self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.set()
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            guarded = runtime.guard_stopped_start
+            runtime.guard_stopped_start = False
+            if guarded and self.statuses.get(agent_id) == "stopped":
+                runtime.turn_settled.set()
                 return False
-            self._set_running_locked(agent_id)
+            if agent_id in self.statuses:
+                self._set_running_locked(agent_id)
         await self._maybe_snapshot()
         return True
 
