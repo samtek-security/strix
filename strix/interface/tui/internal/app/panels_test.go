@@ -47,6 +47,19 @@ func TestChatShowsSealedHistory(t *testing.T) {
 			t.Fatalf("locked history missing from chat: %q", got)
 		}
 	}
+	m.snapshot.Agents = nil
+	m.snapshot.ScanState = "failed"
+	detail := "Resume failed"
+	m.snapshot.Error = &detail
+	if got := ansi.Strip(m.chatContent()); !strings.Contains(got, detail) || !strings.Contains(got, "sealed") {
+		t.Fatalf("failure or sealed notice missing: %q", got)
+	}
+	m.viewport.Width = 20
+	for _, line := range strings.Split(m.chatContent(), "\n") {
+		if ansi.StringWidth(line) > 20 {
+			t.Fatalf("sealed notice exceeds viewport: %q", line)
+		}
+	}
 }
 
 func click(t *testing.T, m Model, x, y int) Model {

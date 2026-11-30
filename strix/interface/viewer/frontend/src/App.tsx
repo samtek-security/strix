@@ -176,6 +176,7 @@ export default function App() {
   );
   const selected = run?.vulnerabilities.find((v) => v.id === selectedId) ?? null;
   const agentCount = run?.transcript.agents.length ?? 0;
+  const historyLocked = run?.transcript.history_locked === true;
   const verified = auth?.verified === true;
 
   // The run's persisted MCP roster (from run.json via /api/run), plus the set of
@@ -215,13 +216,13 @@ export default function App() {
     if (run.finished) {
       initialViewAppliedRef.current = true;
       setView("overview");
-    } else if (agentCount > 0) {
+    } else if (agentCount > 0 || historyLocked) {
       // Live and agents have appeared: default to the agent graph. If it is
       // live but no agents exist yet, wait (do not apply, do not set the flag).
       initialViewAppliedRef.current = true;
       setView("agents");
     }
-  }, [run, agentCount]);
+  }, [run, agentCount, historyLocked]);
 
   // User-initiated navigation: mark the default guard applied so the per-run
   // default effect never yanks the user off the view they chose.
@@ -282,6 +283,7 @@ export default function App() {
         issuesCount={run?.vulnerabilities.filter(isValidated).length ?? 0}
         leadsCount={run?.vulnerabilities.filter((v) => !isValidated(v)).length ?? 0}
         agentCount={agentCount}
+        historyLocked={historyLocked}
         mcpConnections={mcpConnections}
         mcpInUse={mcpInUse}
         runCount={runs?.count ?? 0}
@@ -400,9 +402,9 @@ export default function App() {
                       })`
                     : ""}
                 </TabButton>
-                {agentCount > 0 && (
+                {(agentCount > 0 || historyLocked) && (
                   <TabButton active={view === "agents"} onClick={() => userSetView("agents")}>
-                    Agents ({agentCount})
+                    Agents{agentCount > 0 ? ` (${agentCount})` : ""}
                   </TabButton>
                 )}
               </div>
@@ -418,7 +420,7 @@ export default function App() {
                   finished={run.finished}
                   onOpenEmail={openEmailFromOverview}
                 />
-              ) : view === "agents" && agentCount > 0 ? (
+              ) : view === "agents" && (agentCount > 0 || historyLocked) ? (
                 <AgentsTab run={run} canSteer={canSteer} />
               ) : selected ? (
                 <div className="space-y-4">

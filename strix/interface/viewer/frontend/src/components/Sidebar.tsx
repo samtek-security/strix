@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -40,6 +41,7 @@ interface SidebarProps {
   /** Leads, counted apart from the validated issues. */
   leadsCount?: number;
   agentCount: number;
+  historyLocked: boolean;
   mcpConnections: McpConnectionStatus[];
   mcpInUse: Set<string>;
   runCount: number;
@@ -67,6 +69,7 @@ export default function Sidebar({
   issuesCount,
   leadsCount = 0,
   agentCount,
+  historyLocked,
   mcpConnections,
   mcpInUse,
   runCount,
@@ -246,11 +249,11 @@ export default function Sidebar({
               active={view === "issues"}
               onClick={() => onSelectView("issues")}
             />
-            {agentCount > 0 && (
+            {(agentCount > 0 || historyLocked) && (
               <NavItem
                 icon={<Bot className="h-4 w-4" />}
                 label="Agents"
-                count={agentCount}
+                count={agentCount > 0 ? agentCount : undefined}
                 active={view === "agents"}
                 onClick={() => onSelectView("agents")}
               />
