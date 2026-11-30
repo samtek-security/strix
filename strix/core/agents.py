@@ -485,7 +485,15 @@ class AgentCoordinator:
         """Claim a cycle without reviving an agent stopped during setup."""
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            if self.statuses.get(agent_id) not in {"running", "waiting"}:
+            status = self.statuses.get(agent_id)
+            followup = (
+                status == "stopped"
+                and runtime.guard_stopped_start
+                and runtime.stop_pending_count is not None
+                and self.pending_counts.get(agent_id, 0) > runtime.stop_pending_count
+                and not runtime.user_wake_required
+            )
+            if status not in {"running", "waiting"} and not followup:
                 if runtime.guard_stopped_start:
                     runtime.turn_settled.set()
                 return False
@@ -849,7 +857,8 @@ class AgentCoordinator:
                     pending_ready = pending_ready and pending > runtime.stop_pending_count
                 else:
                     pending_ready = pending_ready and self.statuses.get(agent_id) in {
-                        "running", "waiting"
+                        "running",
+                        "waiting",
                     }
                 stopped_headless = (
                     not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
@@ -1037,32 +1046,36 @@ class AgentCoordinator:
         return count, inserted if include_items else []
 
     def _finish_protected_delivery_locked(
-        self, agent_id: str, runtime: AgentRuntime, queued: list[dict[str, Any]],
-        count: int, stop_epoch: int,
+        self,
+        agent_id: str,
+        runtime: AgentRuntime,
+        queued: list[dict[str, Any]],
+        count: int,
+        stop_epoch: int,
     ) -> None:
-            if runtime.mailbox[: len(queued)] != queued:
-                raise RuntimeError("protected mailbox changed during delivery")
-            before_count = self.pending_counts.get(agent_id, 0)
-            before_cutoff = runtime.stop_pending_count
-            before_status = self.statuses.get(agent_id)
-            del runtime.mailbox[: len(queued)]
-            self.pending_counts[agent_id] = max(0, before_count - count)
-            if runtime.stop_pending_count is not None:
-                if runtime.stop_epoch == stop_epoch and runtime.stop_pending_count < count:
-                    runtime.stop_pending_count = None
-                    if self.statuses.get(agent_id) == "stopped":
-                        self.statuses[agent_id] = "waiting"
-                else:
-                    runtime.stop_pending_count -= count
-            try:
-                self._write_snapshot(self._snapshot_locked())
-            except BaseException:
-                runtime.mailbox = queued + runtime.mailbox
-                self.pending_counts[agent_id] = before_count
-                runtime.stop_pending_count = before_cutoff
-                if before_status is not None:
-                    self.statuses[agent_id] = before_status
-                raise
+        if runtime.mailbox[: len(queued)] != queued:
+            raise RuntimeError("protected mailbox changed during delivery")
+        before_count = self.pending_counts.get(agent_id, 0)
+        before_cutoff = runtime.stop_pending_count
+        before_status = self.statuses.get(agent_id)
+        del runtime.mailbox[: len(queued)]
+        self.pending_counts[agent_id] = max(0, before_count - count)
+        if runtime.stop_pending_count is not None:
+            if runtime.stop_epoch == stop_epoch and runtime.stop_pending_count < count:
+                runtime.stop_pending_count = None
+                if self.statuses.get(agent_id) == "stopped":
+                    self.statuses[agent_id] = "waiting"
+            else:
+                runtime.stop_pending_count -= count
+        try:
+            self._write_snapshot(self._snapshot_locked())
+        except BaseException:
+            runtime.mailbox = queued + runtime.mailbox
+            self.pending_counts[agent_id] = before_count
+            runtime.stop_pending_count = before_cutoff
+            if before_status is not None:
+                self.statuses[agent_id] = before_status
+            raise
 
     async def request_stop(self, agent_id: str) -> None:
         async with self._lock:

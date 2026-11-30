@@ -349,3 +349,43 @@ async def test_failed_protected_delivery_preserves_startup_stop(tmp_path, monkey
     assert restored.statuses["child"] == "stopped"
     assert restored.runtimes["child"].stop_pending_count == 0
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_interactive_startup_stop_processes_accepted_followup(tmp_path, monkeypatch):
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    session = execution.open_agent_session("child", tmp_path / "agents.db")
+    entered = asyncio.Event()
+
+    async def run_cycle(*_args, **_kwargs):
+        entered.set()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(execution, "_run_until_lifecycle", run_cycle)
+    await coordinator.attach_runtime("child", session=session, guard_stopped_start=True)
+    await coordinator.request_stop("child")
+    task = asyncio.create_task(
+        execution.run_agent_loop(
+            agent=object(),
+            initial_input=[],
+            run_config=RunConfig(),
+            context={"parent_id": "root"},
+            max_turns=1,
+            coordinator=coordinator,
+            agent_id="child",
+            interactive=True,
+            session=session,
+            start_parked=True,
+            event_sink=None,
+            hooks=None,
+        )
+    )
+    await coordinator.attach_runtime("child", task=task, resumable=True)
+    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+    await asyncio.wait_for(entered.wait(), 1)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await session.get_items())[-1]["content"].endswith("Continue")
+    session.close()
