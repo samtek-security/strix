@@ -1179,7 +1179,7 @@ class SessionApi(FakeBrowser):
 
     def _browser(self, args: tuple[str, ...]) -> _Result:
         if args[:2] == ("open", TARGET + "/api/me"):
-            anonymous = self.session.endswith("-anon")
+            anonymous = self.session.startswith("recon_anon_")
             if anonymous:
                 status = self.anonymous
             else:
@@ -1205,9 +1205,9 @@ def test_api_ok_lands_on_fresh_differential_proof(anonymous: int) -> None:
     assert result["checks"]["probe_api_refuses_anonymous"] is True
     assert result["authenticated"] is True
     # The success check, then this probe's own signed-in and anonymous requests.
-    assert _api_sessions(browser) == ["recon-admin", "recon-admin", "recon-admin-anon"]
+    assert _api_sessions(browser) == ["recon-admin", "recon-admin", "recon_anon_recon-admin"]
     anonymous_calls = [c[3:] for c in browser.calls
-                       if c[0] == "recon-browser" and c[2] == "recon-admin-anon"]
+                       if c[0] == "recon-browser" and c[2] == "recon_anon_recon-admin"]
     assert anonymous_calls[0] == ("close",)
     assert anonymous_calls[-1] == ("close",)
 
@@ -1231,3 +1231,23 @@ def test_api_ok_probe_still_needs_the_target_landing() -> None:
     result = _run(SessionApi(statuses={TARGET: 401}), "api_ok:/api/me")
     assert "probe_api_ok" not in result["checks"]
     assert result["authenticated"] is False
+
+
+def test_anonymous_api_session_is_not_a_role_session() -> None:
+    names = {ap._session_name(ap._slug(role)) for role in ("Admin Anon", "admin_anon", "anon", "Spec Anon")}
+    assert not any(name.startswith("recon_anon_") for name in names)
+
+
+def test_anonymous_api_request_needs_a_fresh_session() -> None:
+    class StuckAnonymous(SessionApi):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            if command[2:4] == ("recon_anon_recon-admin", "close"):
+                self.calls.append(command)
+                return _Result(code=1)
+            return await super().exec(*command, shell=shell, **kwargs)
+
+    browser = StuckAnonymous()
+    result = _run(browser, "api_ok:/api/me")
+    assert result["checks"]["probe_api_refuses_anonymous"] is False
+    assert result["authenticated"] is False
+    assert "recon_anon_recon-admin" not in _api_sessions(browser)

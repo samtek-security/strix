@@ -344,9 +344,14 @@ async def _api_refuses_anonymous(
     anything else, the API answers without credentials and its 2xx proves nothing."""
     if not _may_open(probe, url_allowed):
         return False
-    browser = ("recon-browser", "--session", f"{session_name}-anon")
-    # Start empty, and leave nothing behind for a later check to reuse.
-    await _run(session, *browser, "close")
+    # Role sessions are "recon-<slug>" or "recon_spec-...", and a slug never holds "_", so no role
+    # can own this name.
+    browser = ("recon-browser", "--session", f"recon_anon_{session_name}")
+    # Start empty, and leave nothing behind for a later check to reuse. ``close`` succeeds when
+    # there was no session, so a failure means cookies may still be there.
+    reset, _ = await _run(session, *browser, "close")
+    if not reset:
+        return False
     try:
         cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
         await _run(session, *browser, "open", probe)
