@@ -477,9 +477,14 @@ async def _revalidate_proof(  # noqa: PLR0911
             kept["http_exchange_ids"] = list(verified)
         return {key: value for key, value in kept.items() if value}
     if reason and (_EXCHANGE_SOURCE_DOWN in reason or reason == NO_EXCHANGE_SOURCE_REASON):
-        # No answer, or no source at all, is not a failed check. Refuse the update so a
-        # retry can still prove it.
-        raise _ProofUnavailableError(reason)
+        # A promoted report requires every exchange. An incomplete check cannot retain
+        # an exploited verdict, even if another lookup never acquired the proxy lock.
+        if not promoted:
+            raise _ProofUnavailableError(reason)
+        return {
+            "proof_status": "lead",
+            "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason}",
+        }
     demotion: dict[str, Any] = {
         "proof_status": "lead",
         "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),

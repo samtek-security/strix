@@ -13,6 +13,7 @@ from agents.tool_context import ToolContext
 
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
+from strix.tools.proxy.tools import existing_request_ids
 from strix.tools.reporting import tool as reporting_tool
 from strix.tools.reporting.tool import update_vulnerability_report
 
@@ -799,3 +800,57 @@ async def test_required_lookup_deadline_keeps_completed_results(
     else:
         assert ids == [_GOOD, _OTHER]
         assert "could not be queried" in reason
+
+
+async def test_stalled_gateway_lookup_does_not_hide_a_missing_exchange(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    started = asyncio.Event()
+
+    class StalledCapture(_Capture):
+        async def capture_exists(self, request_id: str) -> bool:
+            if request_id == _GOOD:
+                started.set()
+                await asyncio.Event().wait()
+            await started.wait()
+            return False
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", existing_request_ids)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.05)
+    ctx = ToolContext(
+        context={"caido_client": StalledCapture({_GOOD})},
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
+    )
+    args = {
+        "report_id": "vuln-0001",
+        "update_reason": "Correction",
+        "poc_description": "Updated steps",
+    }
+    result = json.loads(
+        await asyncio.wait_for(update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)), 1)
+    )
+    assert result["success"] is True
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "lead"
+    assert "not found" in report["proof_status_reason"]
+
+
+async def test_promoted_lookup_timeout_demotes_report(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+
+    async def stalled(_ctx: Any, _ids: list[str]) -> set[str]:
+        await asyncio.Event().wait()
+        return set()
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", stalled)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.05)
+    result = await asyncio.wait_for(_update({_GOOD, _OTHER}, poc_description="Updated steps"), 1)
+    assert result["success"] is True
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "lead"
+    assert "could not be queried" in report["proof_status_reason"]

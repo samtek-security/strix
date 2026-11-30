@@ -107,10 +107,13 @@ async def existing_request_ids(
     for request_id in request_ids:
         for attempt in range(1, _REQUEST_EXISTS_ATTEMPTS + 1):
             try:
-                exists = await _call(
-                    client,
-                    functools.partial(_request_exists, request_id=request_id),
-                )
+                if caido_api.is_gateway_client(client):
+                    exists = await _request_exists(client, request_id)
+                else:
+                    exists = await _call(
+                        client,
+                        functools.partial(_request_exists, request_id=request_id),
+                    )
             except Exception:
                 if attempt == _REQUEST_EXISTS_ATTEMPTS:
                     raise
