@@ -1003,6 +1003,7 @@ class ReportState:
         logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
         return report
 
+    @_one_writer
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
         return copy.deepcopy(self.vulnerability_reports)
 
