@@ -347,7 +347,7 @@ def _direct_status(log: str, probe: str) -> int | None:
 
 
 def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
-    """Find the settled page in the document log, independent of later iframe loads."""
+    """Reject any document denial when the log cannot identify the main frame."""
     try:
         documents = json.loads(log)["data"]["requests"]
         page = _page_of(final)
@@ -355,18 +355,18 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
             return None, False
         if any(not isinstance(d, dict) for d in documents):
             return 0, True
-        matches = [d for d in documents if _page_of(d.get("url", "")) == page]
         statuses = []
-        for match in matches:
-            if "status" in match:
+        for document in documents:
+            if "status" in document:
                 try:
-                    statuses.append(int(match["status"]))
+                    statuses.append(int(document["status"]))
                 except (TypeError, ValueError):
                     return 0, True
-        if not statuses:
-            return None, False
         denied = next((status for status in statuses if not 200 <= status < 400), None)
-        return (denied if denied is not None else statuses[-1]), True
+        if denied is not None:
+            return denied, True
+        matches = [d for d in documents if _page_of(d.get("url", "")) == page and "status" in d]
+        return (int(matches[-1]["status"]), True) if matches else (None, False)
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, False
 

@@ -810,7 +810,7 @@ def test_denied_landing_cannot_be_masked_by_later_iframe(status: int) -> None:
     assert _run(browser, "element_present:Sign out")["authenticated"] is False
 
 
-def test_denied_iframe_does_not_hide_successful_landing() -> None:
+def test_denied_iframe_conservatively_refuses_landing() -> None:
     class WithIframe(FakeBrowser):
         def _browser(self, args: tuple[str, ...]) -> _Result:
             result = super()._browser(args)
@@ -822,7 +822,7 @@ def test_denied_iframe_does_not_hide_successful_landing() -> None:
                 return _Result(json.dumps(log))
             return result
 
-    assert _run(WithIframe(), "element_present:Sign out")["authenticated"] is True
+    assert _run(WithIframe(), "element_present:Sign out")["authenticated"] is False
 
 
 def test_matching_denial_wins_over_same_url_iframe() -> None:
@@ -840,3 +840,19 @@ def test_invalid_matching_status_cannot_hide_denial() -> None:
     ]}})
     status, matches = ap._landing_status(log, TARGET)
     assert matches and status == 0
+
+
+def test_denial_survives_url_only_change() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 403},
+        {"url": TARGET + "/frame", "requestId": "iframe", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET + "/dashboard") == (403, True)
+
+
+def test_earlier_denial_refuses_ambiguous_reload() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "first", "status": 403},
+        {"url": TARGET, "requestId": "reload", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET) == (403, True)
