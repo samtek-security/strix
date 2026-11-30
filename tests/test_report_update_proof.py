@@ -80,6 +80,7 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReportState:
         }
     )
     st._saved_vuln_ids.add("vuln-0001")
+    st._publish_reports()
     return st
 
 
@@ -197,6 +198,7 @@ def _promote(state: ReportState) -> None:
     report = state.vulnerability_reports[0]
     report["queue_item_id"] = "q-1"
     report["http_exchange_ids"] = [_GOOD, _OTHER]
+    state._publish_reports()
 
 
 async def test_a_promoted_report_needs_every_stored_id_to_stay_proven(state: ReportState) -> None:
@@ -703,6 +705,7 @@ async def test_direct_missing_and_unavailable_exchanges_leave_report_unchanged(
 ) -> None:
     report = state.vulnerability_reports[0]
     report["http_exchange_ids"] = [_GOOD, _OTHER]
+    state._publish_reports()
 
     async def mixed(_ctx: Any, ids: list[str]) -> set[str]:
         if ids == [_GOOD]:
@@ -721,6 +724,7 @@ async def test_existence_timeout_survives_another_captures_integrity_failure(
 ) -> None:
     report = state.vulnerability_reports[0]
     report["http_exchange_ids"] = [_GOOD, _OTHER]
+    state._publish_reports()
 
     async def mixed(_ctx: Any, ids: list[str]) -> set[str]:
         if ids == [_OTHER]:
@@ -880,6 +884,7 @@ async def test_failed_queue_write_is_retried(
 async def test_later_verification_records_ids_as_checked(state: ReportState) -> None:
     report = state.vulnerability_reports[0]
     report["update_history"] = [{"fields": ["http_exchange_ids"]}]
+    state._publish_reports()
     result = await _update({_GOOD}, poc_description="Verified replay")
     assert result["success"] is True
     fields = report["update_history"][-1]["fields"]
@@ -1005,6 +1010,7 @@ async def test_tampered_supplemental_capture_is_removed_without_demoting(
     report = state.vulnerability_reports[0]
     report["proof_origin"] = "promotion"
     report["promotion_exchange_ids"] = [_GOOD]
+    state._publish_reports()
 
     class Tampered(_Capture):
         async def view_request(self, request_id: str, *, part: str = "request") -> Any:
@@ -1355,6 +1361,7 @@ async def test_merge_rechecks_changed_report_and_keeps_new_proof(state: ReportSt
     report = state.vulnerability_reports[0]
     report["proof_status"] = "lead"
     report["cwe"] = "CWE-89"
+    state._publish_reports()
     snapshot = state.get_existing_vulnerabilities()
     state.update_vulnerability_report(report["id"], {"impact": "New impact"})
     result, _ = reporting_tool._merge_stronger_proof(
@@ -1381,6 +1388,7 @@ async def test_merge_retries_lost_revision_races(
     report = state.vulnerability_reports[0]
     report["proof_status"] = "lead"
     report["cwe"] = "CWE-89"
+    state._publish_reports()
     snapshot = state.get_existing_vulnerabilities()
     merge = state.merge_proof_into_report
     revisions: list[int] = []

@@ -294,6 +294,9 @@ class ReportState:
 
         self.vulnerability_reports: list[dict[str, Any]] = []
         self._revision_lock = threading.RLock()
+        # Readers cannot take the revision lock: callbacks may wait for a reader.
+        self._report_data_lock = threading.RLock()
+        self._report_snapshot: list[dict[str, Any]] = []
         # Captured exchanges behind a report's proof, by report id then exchange id, for an
         # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
         # so a resumed run starts empty.
@@ -402,8 +405,8 @@ class ReportState:
                 raise RuntimeError(
                     f"vulnerabilities.json at {json_path} is not a list",
                 )
-            self.vulnerability_reports = [r for r in data if isinstance(r, dict)]
-            for r in self.vulnerability_reports:
+            reports = [r for r in data if isinstance(r, dict)]
+            for r in reports:
                 # A finding written before the class was persisted still carries the
                 # metadata of its class, so name the class it always had.
                 if not r.get("finding_class"):
@@ -420,6 +423,9 @@ class ReportState:
                 # changed the title: the heading on disk then needs a rewrite.
                 if isinstance(rid, str) and not stale_md:
                     self._saved_vuln_ids.add(rid)
+            with self._report_data_lock:
+                self.vulnerability_reports = reports
+                self._publish_reports()
             logger.info(
                 "report state hydrated %d vulnerability report(s)",
                 len(self.vulnerability_reports),
@@ -566,7 +572,9 @@ class ReportState:
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
 
-        self.vulnerability_reports.append(report)
+        with self._report_data_lock:
+            self.vulnerability_reports.append(report)
+            self._publish_reports()
         logger.info(f"Added vulnerability report: {report_id} - {title}")
         posthog.finding(severity, cwe=cwe, is_cve=bool(cve))
         scarf.finding(severity, cwe=cwe, is_cve=bool(cve))
@@ -740,8 +748,10 @@ class ReportState:
         old_ids = set(report.get("http_exchange_ids") or [])
         new_ids = set(revised.get("http_exchange_ids") or [])
         self._advance_citation_versions(report_id, old_ids ^ new_ids)
-        report.clear()
-        report.update(revised)
+        with self._report_data_lock:
+            report.clear()
+            report.update(revised)
+            self._publish_reports()
         if not demoting:
             self.save_run_data()
         logger.info(
@@ -766,7 +776,9 @@ class ReportState:
                 # Callers are part-way through resolving a queue item. The run's own record still
                 # takes the class, so the finding is not lost from it.
                 logger.exception("could not announce the class of report %s", report_id)
-        report["class_key"] = class_key
+        with self._report_data_lock:
+            report["class_key"] = class_key
+            self._publish_reports()
         self.save_run_data()
 
     @_one_writer
@@ -909,8 +921,10 @@ class ReportState:
         old_ids = set(report.get("http_exchange_ids") or [])
         new_ids = set(revised.get("http_exchange_ids") or [])
         self._advance_citation_versions(report_id, old_ids ^ new_ids)
-        report.clear()
-        report.update(revised)
+        with self._report_data_lock:
+            report.clear()
+            report.update(revised)
+            self._publish_reports()
         if "http_exchange_ids" in changed:
             self._prune_captures(report_id, changed["http_exchange_ids"])
         self._saved_vuln_ids.discard(report_id)
@@ -966,7 +980,9 @@ class ReportState:
         was_saved = report_id in self._saved_vuln_ids
         history = self._deleted_vulnerability_reports()
 
-        self.vulnerability_reports.remove(report)
+        with self._report_data_lock:
+            self.vulnerability_reports.remove(report)
+            self._publish_reports()
         self._saved_vuln_ids.discard(report_id)
         self.run_record["deleted_vulnerability_reports"] = [*history, entry]
         try:
@@ -977,7 +993,9 @@ class ReportState:
             if self.vulnerability_deleted_callback:
                 self.vulnerability_deleted_callback({**report, "deletion": entry})
         except Exception as exc:
-            self.vulnerability_reports.insert(position, report)
+            with self._report_data_lock:
+                self.vulnerability_reports.insert(position, report)
+                self._publish_reports()
             if was_saved:
                 self._saved_vuln_ids.add(report_id)
             if history:
@@ -1003,9 +1021,11 @@ class ReportState:
         logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
         return report
 
-    @_one_writer
+    def _publish_reports(self) -> None:
+        self._report_snapshot = copy.deepcopy(self.vulnerability_reports)
+
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
-        return copy.deepcopy(self.vulnerability_reports)
+        return copy.deepcopy(self._report_snapshot)
 
     def record_sdk_usage(
         self,

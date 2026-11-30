@@ -486,21 +486,16 @@ async def test_a_capture_waits_for_a_revision_in_progress(report_state: ReportSt
     assert report_state.proof_captures == {}
 
 
-def test_report_reads_wait_for_a_revision(report_state: ReportState) -> None:
+def test_report_reads_use_published_snapshot(report_state: ReportState) -> None:
     report_state.vulnerability_reports.append({"title": "before"})
-    results: list[list[dict[str, Any]]] = []
-    reader = threading.Thread(
-        target=lambda: results.append(report_state.get_existing_vulnerabilities())
-    )
-    with report_state._revision_lock:
-        reader.start()
-        reader.join(0.2)
-        assert reader.is_alive()
+    report_state._publish_reports()
+    with report_state._report_data_lock:
         report_state.vulnerability_reports[0]["title"] = "after"
-    reader.join(5)
-    assert not reader.is_alive()
-    assert results == [[{"title": "after"}]]
-    results[0][0]["title"] = "changed"
+        assert report_state.get_existing_vulnerabilities() == [{"title": "before"}]
+        report_state._publish_reports()
+    results = report_state.get_existing_vulnerabilities()
+    assert results == [{"title": "after"}]
+    results[0]["title"] = "changed"
     assert report_state.vulnerability_reports[0]["title"] == "after"
 
 
