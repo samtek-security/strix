@@ -82,3 +82,30 @@ async def test_cancelled_queued_reservation_never_runs():
         proceed.set()
     await asyncio.sleep(0.1)
     assert not called.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_admission_releases_the_original_ticket(monkeypatch):
+    original_shield = asyncio.shield
+    caller = asyncio.current_task()
+    released = threading.Event()
+    tickets = []
+    main_thread = threading.get_ident()
+    cleanup_threads = []
+
+    def cancel_at_handoff(task):
+        protected = original_shield(task)
+        task.add_done_callback(lambda _done: caller.cancel())
+        return protected
+
+    def release(ticket):
+        tickets.append(ticket)
+        cleanup_threads.append(threading.get_ident())
+        released.set()
+
+    monkeypatch.setattr(asyncio, "shield", cancel_at_handoff)
+    ticket = (("run-1", "scan", 2), 7, 512)
+    with pytest.raises(asyncio.CancelledError):
+        await wait_for_reservation(lambda _cancelled: ticket, release)
+    assert await asyncio.to_thread(released.wait, 1)
+    assert tickets == [ticket] and cleanup_threads != [main_thread]
