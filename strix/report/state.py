@@ -715,34 +715,17 @@ class ReportState:
         ):
             raise ValueError("proof_signal was not checked against the report as it now stands")
 
-        # Persistence must accept the revision before local state changes. A
-        # failed callback leaves the old evidence intact and the update retryable.
+        # A demotion stays private until its artifacts and callback succeed.
         demoting = changed.get("proof_status") == "lead"
-        if not demoting and self.vulnerability_updated_callback:
-            self.vulnerability_updated_callback(revised)
-        original = dict(report)
-        report.clear()
-        report.update(revised)
-
-        # The markdown on disk still shows the superseded evidence, so let the
-        # writer re-render it.
         self._saved_vuln_ids.discard(report_id)
-
-        logger.info(
-            "Updated vulnerability report %s (%s)",
-            report_id,
-            ", ".join(entry["fields"]) or "no field replaced",
-        )
-
         if demoting:
             try:
                 self._sync_llm_usage_record()
-                self._write_artifacts()
+                staged = [revised if item is report else item for item in self.vulnerability_reports]
+                self._write_artifacts(staged)
                 if self.vulnerability_updated_callback:
-                    self.vulnerability_updated_callback(report)
+                    self.vulnerability_updated_callback(revised)
             except Exception as exc:
-                report.clear()
-                report.update(original)
                 self._saved_vuln_ids.discard(report_id)
                 try:
                     self._write_artifacts()
@@ -750,8 +733,17 @@ class ReportState:
                     logger.exception("Could not restore report artifacts after failed revision")
                     raise ReportRevisionRollbackError(report_id, cause=exc) from rollback_exc
                 raise
-        else:
+        elif self.vulnerability_updated_callback:
+            self.vulnerability_updated_callback(revised)
+        report.clear()
+        report.update(revised)
+        if not demoting:
             self.save_run_data()
+        logger.info(
+            "Updated vulnerability report %s (%s)",
+            report_id,
+            ", ".join(entry["fields"]) or "no field replaced",
+        )
         if "http_exchange_ids" in changed:
             self._prune_captures(report_id, changed["http_exchange_ids"])
         return report
@@ -793,6 +785,7 @@ class ReportState:
         merged_from_queue_item: str | None = None,
         merged_by_agent_id: str | None = None,
         merged_by_agent_name: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any] | None:
         """Move a stronger proof onto the report it duplicates, keeping its id.
 
@@ -806,6 +799,11 @@ class ReportState:
             logger.warning("cannot merge proof into unknown vulnerability report %s", report_id)
             return None
 
+        if expected_revision is not None and (
+            report.get("proof_status") == "exploited"
+            or expected_revision != len(report.get("update_history") or [])
+        ):
+            return None
         incoming = dict(proof)
         if not all(incoming.get(k) for k in _CAPTURE_FIELDS):
             # Half a pair says nothing about which capture it describes.
@@ -1185,7 +1183,9 @@ class ReportState:
 {str(scan_results.get("recommendations", "")).strip()}
 """
 
-    def _coverage_document(self) -> dict[str, Any] | None:
+    def _coverage_document(
+        self, reports: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any] | None:
         """Assemble the coverage record, or None when it can't be built.
 
         Coverage is a secondary artifact: a failure here must not cost the
@@ -1200,7 +1200,7 @@ class ReportState:
                 run_record=self.run_record,
                 entries=get_coverage_entries(),
                 agent_graph=read_agent_graph(runtime_state_dir(self.get_run_dir())),
-                vulnerability_reports=self.vulnerability_reports,
+                vulnerability_reports=self.vulnerability_reports if reports is None else reports,
                 exit_reason=self.scan_ended_exit_reason,
             )
         except Exception:
@@ -1214,13 +1214,14 @@ class ReportState:
         except (OSError, RuntimeError):
             logger.exception("Failed to save scan data")
 
-    def _write_artifacts(self) -> None:
+    def _write_artifacts(self, reports: list[dict[str, Any]] | None = None) -> None:
         """Write scan artifacts under ``run_dir``, raising when the index or
         run record cannot be written."""
         run_dir = self.get_run_dir()
         run_dir.mkdir(parents=True, exist_ok=True)
 
-        coverage = self._coverage_document()
+        reports = self.vulnerability_reports if reports is None else reports
+        coverage = self._coverage_document(reports)
         if coverage is not None:
             try:
                 write_coverage(run_dir, coverage)
@@ -1232,8 +1233,8 @@ class ReportState:
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
-        if self.vulnerability_reports or self._deleted_vulnerability_reports():
-            write_vulnerabilities(run_dir, self.vulnerability_reports, self._saved_vuln_ids)
+        if reports or self._deleted_vulnerability_reports():
+            write_vulnerabilities(run_dir, reports, self._saved_vuln_ids)
 
         # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
         # empty) so a clean run overwrites a prior findings.sarif rather than
@@ -1244,7 +1245,7 @@ class ReportState:
         try:
             write_sarif(
                 run_dir,
-                self.vulnerability_reports,
+                reports,
                 tool_version=_strix_version(),
                 repository_context=self._sarif_repository_context(),
                 coverage=coverage,

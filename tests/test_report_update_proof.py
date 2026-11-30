@@ -847,7 +847,7 @@ async def test_failed_report_artifact_write_does_not_demote_queue(
     _promote(state)
     exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited"}
 
-    def fail() -> None:
+    def fail(*_args: Any) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(state, "_write_artifacts", fail)
@@ -1030,7 +1030,7 @@ async def test_failed_artifact_write_does_not_notify_consumer(
     seen = []
     state.vulnerability_updated_callback = seen.append
 
-    def fail() -> None:
+    def fail(*_args: Any) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(state, "_write_artifacts", fail)
@@ -1122,10 +1122,62 @@ async def test_failed_revision_rollback_warns_that_disk_may_be_stale(
 ) -> None:
     _promote(state)
 
-    def fail() -> None:
+    def fail(*_args: Any) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(state, "_write_artifacts", fail)
     result = await _update({_GOOD, _OTHER}, http_exchange_ids=[])
     assert result["success"] is False
     assert "disk indexes may be stale" in result["error"]
+
+async def test_tentative_demotion_is_hidden_until_callback_succeeds(state: ReportState) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reject(_report: dict[str, Any]) -> None:
+        entered.set()
+        assert release.wait(3)
+        raise RuntimeError("callback failed")
+
+    state.vulnerability_updated_callback = reject
+    revision = asyncio.create_task(asyncio.to_thread(
+        state.update_vulnerability_report, report["id"], {"proof_status": "lead"}
+    ))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert state.get_existing_vulnerabilities()[0]["proof_status"] == "exploited"
+        assert report["proof_status"] == "exploited"
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match="callback failed"):
+            await revision
+    assert report["proof_status"] == "exploited"
+
+
+async def test_stale_proof_merge_cannot_replace_an_exploited_report(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    original = dict(report)
+    result = state.merge_proof_into_report(
+        report["id"],
+        {"proof_status": "exploited", "evidence": "replacement"},
+        expected_revision=0,
+    )
+    assert result is None
+    assert report == original
+
+
+async def test_later_lookup_can_use_unused_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [_OTHER]:
+            await asyncio.sleep(0.075)
+            return set()
+        return set(ids)
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.12)
+    ctx = ToolContext(context={}, tool_name="test", tool_call_id="c", tool_arguments="{}")
+    ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
+    assert ids is None
+    assert "not found" in reason

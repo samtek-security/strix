@@ -1189,6 +1189,7 @@ def _merge_stronger_proof(
         merged_from_queue_item=queue_item_id,
         merged_by_agent_id=agent_id,
         merged_by_agent_name=agent_name,
+        expected_revision=len(matched.get("update_history") or []),
     )
     if merged is None:
         return None, None
