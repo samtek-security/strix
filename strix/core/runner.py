@@ -940,6 +940,16 @@ async def _run_scan(
                 await coordinator.consume_pending(child_id, strict=True)
                 if child_instruction:
                     await _stage_resume_instruction(child_session, child_instruction)
+            if (
+                interactive
+                and resume_instruction
+                and coordinator.budget_paused
+                and not coordinator.operator_paused
+                and budget_policy != "pause"
+            ):
+                await coordinator.resume_from_budget_pause(exclude=root_id)
+                async with coordinator._lock:
+                    expected_root_status = coordinator.statuses.get(root_id)
             await coordinator.prepare_root_resume(
                 root_id,
                 expected_root_status,

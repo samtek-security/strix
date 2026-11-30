@@ -149,6 +149,48 @@ def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_p
     assert "coverage_ran" not in seen
 
 
+def test_resume_instruction_extends_legacy_budget_pause(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Report:
+        scan_ended_exit_reason = None
+
+        def get_total_llm_cost(self) -> float:
+            return 1.0
+
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    async def instruction(_session: Any, _new_sandbox: bool) -> str:
+        return "continue"
+
+    monkeypatch.setattr(runner, "get_global_report_state", Report)
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "budget_paused": True,
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(instruction, interactive=True, cleanup_on_exit=False)
+
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
+    assert not loop["coordinator"].budget_paused
+    assert loop["session"].items[-1]["content"] == "continue"
+
+
 def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
     seen: dict[str, Any], tmp_path: Any
 ) -> None:

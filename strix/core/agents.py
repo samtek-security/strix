@@ -715,7 +715,9 @@ class AgentCoordinator:
                     set(self._parent_notified),
                 )
             queued_message = _queued_message(message, self._snapshot_protected)
-            if self.statuses[target_agent_id] in TERMINAL_STATUSES and parent is not None:
+            if (parent is not None and self.statuses[target_agent_id] in TERMINAL_STATUSES) or (
+                parent is None and self.statuses[target_agent_id] == "completed"
+            ):
                 self.statuses[target_agent_id] = "waiting"
                 runtime.wait_generation += 1
             runtime.mailbox.append(queued_message)

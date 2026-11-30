@@ -37,6 +37,22 @@ async def test_cycle_entry_does_not_revive_a_stopped_agent():
 
 
 @pytest.mark.asyncio
+async def test_peer_message_reopens_completed_root_but_not_failed_root():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.set_status("root", "completed")
+
+    assert await coordinator.send("root", {"from": "child", "content": "new evidence"})
+    assert await coordinator.wait_for_message("root", timeout=0.1)
+    assert await coordinator.start_cycle("root")
+
+    await coordinator.set_status("root", "failed", error="failure")
+    assert await coordinator.send("root", {"from": "child", "content": "more evidence"})
+    assert not await coordinator.wait_for_message("root", timeout=0.01)
+    assert coordinator.statuses["root"] == "failed"
+
+
+@pytest.mark.asyncio
 async def test_nested_limit_and_unsettled_completion(monkeypatch):
     monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", "1")
     coordinator = AgentCoordinator()
