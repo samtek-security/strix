@@ -261,8 +261,10 @@ def test_rejected_host_session_is_cleared_before_fresh_login(
 
     monkeypatch.setattr(ap, "_verify_ctx", reject_resume)
     monkeypatch.setattr(ap, "_login_and_verify", login)
+
     async def no_local_retry(_ctx: Any, _result: Any, _can_prove: Any) -> None:
         pytest.fail("a rejected host session must not be retried as a local session")
+
     monkeypatch.setattr(ap, "_resume_from_local_state", no_local_retry)
     result = _run(browser, "url_contains:/dashboard", external_state='{"cookies":[{"name":"old"}]}')
 
@@ -270,7 +272,8 @@ def test_rejected_host_session_is_cleared_before_fresh_login(
     assert browser.closes == 2
     assert result["reason"] == (
         "not attempted: the browser session could not be reset after resume"
-        if reset_fails else "fresh login attempted"
+        if reset_fails
+        else "fresh login attempted"
     )
 
 
@@ -290,6 +293,30 @@ def test_verified_host_resume_reports_its_provenance(monkeypatch: pytest.MonkeyP
     assert result["resumed"] is True
     assert len(browser.sent("close")) == 1
     assert not browser.shell
+
+
+@pytest.mark.parametrize("invalid_host_state", [True, False])
+def test_missing_or_invalid_state_does_not_trigger_a_second_reset(
+    monkeypatch: pytest.MonkeyPatch, invalid_host_state: bool
+) -> None:
+    class NoSecondClose(FakeBrowser):
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            if command[3:] == ("close",) and self.sent("close"):
+                return _Result(code=1)
+            return await super().exec(*command, shell=shell, **kwargs)
+
+    monkeypatch.setenv("RECON_AUTH_STATE_RESUME", "1")
+    monkeypatch.setattr(
+        ap.os.path, "getmtime", lambda _path: (_ for _ in ()).throw(FileNotFoundError())
+    )
+    browser = NoSecondClose()
+    result = _run(
+        browser, "url_contains:/dashboard", external_state="bad" if invalid_host_state else None
+    )
+
+    assert result["authenticated"] is True
+    assert len(browser.sent("close")) == 1
+    assert browser.shell
 
 
 @pytest.mark.parametrize(

@@ -829,6 +829,7 @@ async def _resume_from_host_state(
     try:
         if not await _write_state_file(ctx.session, ctx.state_path, external_state):
             return None
+        result["_state_load_attempted"] = True
         load_ok, _ = await _run(ctx.session, "recon-browser", "--session", ctx.session_name,
                                 "state", "load", ctx.state_path)
         # An empty or expired jar must not be navigated with: opening even a public page can set
@@ -869,6 +870,7 @@ async def _resume_from_local_state(
             stale = True
         if stale or not can_prove:
             return None
+        result["_state_load_attempted"] = True
         load_ok, _ = await _run(ctx.session, "recon-browser", "--session", ctx.session_name,
                                 "state", "load", ctx.state_path)
         if not (load_ok and await _read_state(ctx.session, ctx.session_name, ctx.state_path)):
@@ -1058,11 +1060,13 @@ async def preflight_role(
         resumed = await _resume_from_host_state(ctx, result, external_state, can_prove)
     else:
         resumed = await _resume_from_local_state(ctx, result, can_prove)
+    state_load_attempted = result.pop("_state_load_attempted", False)
     if resumed is not None:
+        resumed.pop("_state_load_attempted", None)
         return resumed
     # A rejected resume may have loaded cookies before verification failed. Do not let those
     # cookies prove a subsequent credential login, even when the password was refused.
-    if external_state or os.environ.get("RECON_AUTH_STATE_RESUME", "0") == "1":
+    if state_load_attempted:
         closed, _ = await _run(session, "recon-browser", "--session", ctx.session_name, "close")
         if not closed:
             result["reason"] = "not attempted: the browser session could not be reset after resume"
