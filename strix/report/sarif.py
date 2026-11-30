@@ -736,8 +736,22 @@ def _append_coverage(
     entries = coverage.get("entries")
     if not isinstance(entries, list):
         return
+    gaps = coverage.get("gaps")
     for entry in entries:
         if not isinstance(entry, dict):
+            continue
+        if (
+            isinstance(gaps, list)
+            and str(entry.get("surface") or "").strip().casefold() == "class-skip"
+            and entry.get("outcome") == "needs_follow_up"
+            and not any(
+                isinstance(gap, dict)
+                and gap.get("kind") == "needs_follow_up"
+                and gap.get("surface") == entry.get("surface")
+                and gap.get("risk_area") == entry.get("risk_area")
+                for gap in gaps
+            )
+        ):
             continue
         kind = _OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
         if kind is None:

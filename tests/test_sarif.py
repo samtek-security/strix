@@ -6,6 +6,7 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+from strix.report.coverage import build_coverage_document
 from strix.report.sarif import write_sarif
 
 
@@ -293,6 +294,60 @@ def test_coverage_outcomes_map_to_their_sarif_kinds(tmp_path: Path) -> None:
     kinds = [result["kind"] for result in _read(tmp_path)["runs"][0]["results"]]
 
     assert kinds == ["pass", "notApplicable", "open"]
+
+
+def test_superseded_skip_is_not_an_open_sarif_result(tmp_path: Path) -> None:
+    skip = _coverage_entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    unresolved = _coverage_entry(
+        surface="class-skip",
+        risk_area="ssrf",
+        outcome="needs_follow_up",
+        evidence="self_reported_agent_not_reached",
+    )
+    review = _coverage_entry(surface="/search", risk_area="SQL injection")
+    coverage = build_coverage_document(
+        run_record={},
+        agent_graph={},
+        vulnerability_reports=[],
+        entries=[skip, unresolved, review],
+    )
+    write_sarif(tmp_path, [], coverage=coverage)
+    results = _read(tmp_path)["runs"][0]["results"]
+
+    assert len(coverage["entries"]) == 3
+    assert [(r["kind"], r["properties"]["strix"]["risk_area"]) for r in results] == [
+        ("open", "ssrf"),
+        ("pass", "SQL injection"),
+    ]
+
+
+def test_skip_without_a_gap_list_stays_open(tmp_path: Path) -> None:
+    skip = _coverage_entry(surface="class-skip", risk_area="sqli", outcome="needs_follow_up")
+    write_sarif(tmp_path, [], coverage=_coverage(skip))
+    assert _read(tmp_path)["runs"][0]["results"][0]["kind"] == "open"
+
+
+def test_keyed_finding_supersedes_skip_in_sarif(tmp_path: Path) -> None:
+    skip = _coverage_entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    coverage = build_coverage_document(
+        run_record={},
+        agent_graph={},
+        vulnerability_reports=[{"class_key": "sqli"}],
+        entries=[skip],
+    )
+    write_sarif(tmp_path, [], coverage=coverage)
+    assert len(coverage["entries"]) == 1
+    assert _read(tmp_path)["runs"][0]["results"] == []
 
 
 def test_reported_coverage_is_not_duplicated_as_a_pass(tmp_path: Path) -> None:

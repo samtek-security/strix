@@ -78,3 +78,19 @@ def test_class_skip_does_not_hide_the_risk_gap() -> None:
     summary = _coverage_summary(_GRAPH)
 
     assert any("sql_injection" in gap for gap in summary["coverage_gaps"])
+
+
+def test_finding_supersedes_skip_in_finish_summary() -> None:
+    _record_impl(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+        agent_id="agent-1",
+        agent_name="injection-tester",
+    )
+    summary = _coverage_summary(_GRAPH, [{"class_key": "SQL injection"}])
+
+    assert "unresolved_surfaces" not in summary
+    assert not any("sql_injection" in gap for gap in summary["coverage_gaps"])
+    assert any("xss" in gap for gap in summary["coverage_gaps"])

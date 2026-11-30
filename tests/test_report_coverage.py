@@ -115,6 +115,77 @@ def test_skip_case_variants_and_later_evidence() -> None:
         assert not any(gap.get("surface") == "Class-Skip" for gap in doc["gaps"])
 
 
+def test_alias_review_supersedes_skip_but_preserves_unresolved_gaps() -> None:
+    skip = _entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    review = _entry(surface="/search", risk_area="SQL injection", outcome="no_issue_found")
+    unresolved = _entry(surface="/other", risk_area="ssrf", outcome="needs_follow_up")
+    doc = _document(
+        entries=[skip, review, unresolved],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["sql_injection", "ssrf"]}}),
+    )
+    assert len(doc["entries"]) == 3
+    assert doc["entries"][0]["surface"] == "class-skip"
+    assert doc["summary"]["surfaces_reviewed"] == 2
+    assert not any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
+    assert any(gap.get("surface") == "/other" for gap in doc["gaps"])
+    assert not any(gap.get("risk_area") == "sql injection" for gap in doc["gaps"])
+
+
+def test_keyed_finding_supersedes_class_gaps_without_reviewed_surface() -> None:
+    skip = _entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    doc = _document(
+        entries=[skip],
+        vulnerability_reports=[{"class_key": "SQL injection"}],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["sql_injection", "ssrf"]}}),
+    )
+    assert doc["entries"][0]["surface"] == "class-skip"
+    assert doc["summary"]["surfaces_reviewed"] == 0
+    assert not any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
+    assert not any(gap.get("risk_area") == "sql injection" for gap in doc["gaps"])
+    assert any(gap.get("risk_area") == "ssrf" for gap in doc["gaps"])
+    assert any(gap["kind"] == "agent_recorded_no_coverage" for gap in doc["gaps"])
+
+
+def test_existing_skill_phrasing_still_counts_as_review() -> None:
+    doc = _document(
+        entries=[_entry(risk_area="Session management")],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["authentication_jwt"]}}),
+    )
+    assert not any(gap["kind"] == "unrecorded_risk_class" for gap in doc["gaps"])
+
+
+def test_malformed_skip_evidence_remains_an_unresolved_gap() -> None:
+    skip = _entry(surface="class-skip", risk_area="sqli", outcome="needs_follow_up", evidence=[])
+    doc = _document(entries=[skip], vulnerability_reports=[{"class_key": "sqli"}])
+    assert any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
+
+
+def test_non_string_finding_key_does_not_clear_class_gaps() -> None:
+    skip = _entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    doc = _document(
+        entries=[skip],
+        vulnerability_reports=[{"class_key": ["sqli"]}],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["sql_injection"]}}),
+    )
+    assert any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
+    assert any(gap.get("risk_area") == "sql injection" for gap in doc["gaps"])
+
+
 def test_ledger_entries_are_labelled_as_agent_reported() -> None:
     """A reader has to be able to tell a self-report from an observation."""
     doc = _document()
