@@ -1533,6 +1533,7 @@ def _seed_weak_report(report_state: ReportState) -> None:
         }
     )
     report_state._saved_vuln_ids.add("vuln-0009")
+    report_state.publish_report_changes()
 
 
 async def test_duplicate_verdict_rejects_without_touching_the_existing_report(
@@ -1933,6 +1934,7 @@ def test_update_keeps_an_exploit_out_of_a_dependency_finding(report_state: Repor
         "package_name": "directus",
         "installed_version": "11.5.1",
     }
+    report_state.publish_report_changes()
 
     result = _do_update(
         report_id="vuln-0009",
@@ -1966,6 +1968,7 @@ def _seed_dependency_report(report_state: ReportState) -> dict[str, Any]:
         "contextual_cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
         "contextual_cvss_reasoning": "The vulnerable API is imported but never called.",
     }
+    report_state.publish_report_changes()
     return dependency_report
 
 
@@ -2060,6 +2063,7 @@ def test_update_wants_a_rating_before_reasoning_about_one(
         "package_name": "directus",
         "installed_version": "11.5.1",
     }
+    report_state.publish_report_changes()
 
     result = _do_update(
         report_id="vuln-0009",
@@ -2100,6 +2104,7 @@ def test_update_reads_a_legacy_dependency_record_by_its_metadata(
         "package_name": "directus",
         "installed_version": "11.5.1",
     }
+    report_state.publish_report_changes()
 
     result = _do_update(
         report_id="vuln-0009",

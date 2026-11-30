@@ -1024,6 +1024,11 @@ class ReportState:
     def _publish_reports(self) -> None:
         self._report_snapshot = copy.deepcopy(self.vulnerability_reports)
 
+    def publish_report_changes(self) -> None:
+        """Publish report mutations made by an embedding host under the revision lock."""
+        with self._report_data_lock:
+            self._publish_reports()
+
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
         return copy.deepcopy(self._report_snapshot)
 
