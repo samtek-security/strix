@@ -1632,7 +1632,7 @@ async def _start_child_runner(
         child_id,
         session=session,
         resumable=interactive,
-        unsettled=not (start_parked and interactive),
+        unsettled=bool(resume_instruction) or not (start_parked and interactive),
     )
     if resume_instruction:
         try:
@@ -1641,6 +1641,8 @@ async def _start_child_runner(
         except BaseException:
             await coordinator.mark_turn_settled(child_id)
             raise
+        if start_parked and interactive:
+            await coordinator.mark_turn_settled(child_id)
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
     child_ctx["agent_id"] = child_id
