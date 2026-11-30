@@ -684,8 +684,7 @@ async def _run_agent_loop(  # noqa: PLR0912
         return result
 
     while True:
-        timeout = await _plain_waiting_timeout(coordinator, agent_id)
-        wait_generation = await coordinator.waiting_generation(agent_id)
+        timeout, wait_generation = await _waiting_timer(coordinator, agent_id)
         try:
             woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
         except asyncio.CancelledError:
@@ -1103,18 +1102,24 @@ async def _plain_waiting_timeout(
     agents is re-checked on a timer, and only until it has spent its idle
     budget re-parking without hearing anything.
     """
+    timeout, _ = await _waiting_timer(coordinator, agent_id)
+    return timeout
+
+
+async def _waiting_timer(coordinator: AgentCoordinator, agent_id: str) -> tuple[float | None, int]:
     async with coordinator._lock:
         status = coordinator.statuses.get(agent_id)
         has_error = agent_id in coordinator.errors
-        runtime = coordinator.runtimes.get(agent_id)
-        gated = runtime.user_wake_required if runtime is not None else False
+        runtime = coordinator.runtimes.setdefault(agent_id, AgentRuntime())
+        gated = runtime.user_wake_required
+        generation = runtime.wait_generation
         wait_kind = coordinator.wait_kinds.get(agent_id)
         idle_resumes = coordinator.idle_resume_counts.get(agent_id, 0)
     if status != "waiting" or has_error or gated:
-        return None
+        return None, generation
     if wait_kind != "agents" or idle_resumes >= _MAX_IDLE_AUTO_RESUMES:
-        return None
-    return _WAITING_AUTO_RESUME_TIMEOUT_S
+        return None, generation
+    return _WAITING_AUTO_RESUME_TIMEOUT_S, generation
 
 
 async def _run_cycle_parked(

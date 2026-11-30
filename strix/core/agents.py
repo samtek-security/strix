@@ -506,7 +506,7 @@ class AgentCoordinator:
     async def park_waiting(self, agent_id: str, *, wait_kind: WaitKind) -> None:
         """Park an agent, recording what it is waiting on so the driver can time it."""
         async with self._lock:
-            if self.statuses.get(agent_id) in ACTIVE_STATUSES:
+            if self.statuses.get(agent_id) in {"running", "waiting"}:
                 self.wait_kinds[agent_id] = wait_kind
                 self._set_status_locked(agent_id, "waiting")
                 self.runtimes[agent_id].wait_generation += 1
@@ -710,6 +710,7 @@ class AgentCoordinator:
                         self._parent_notified,
                     ) = before
                     raise
+            runtime.wait_generation += 1
             runtime.wake.set()
             stream = runtime.stream
             interrupt_on_message = runtime.interrupt_on_message
