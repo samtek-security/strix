@@ -316,7 +316,7 @@ def test_missing_or_invalid_state_does_not_trigger_a_second_reset(
     monkeypatch.setattr(
         ap.os.path, "getmtime", lambda _path: (_ for _ in ()).throw(FileNotFoundError())
     )
-    browser = NoSecondClose(redirects={TARGET: TARGET + "/dashboard"})
+    browser = NoSecondClose()
     result = _run(
         browser, "url_contains:/dashboard", external_state="bad" if invalid_host_state else None
     )
@@ -331,9 +331,9 @@ def test_invalid_host_state_preserves_verified_local_resume(
 ) -> None:
     monkeypatch.setenv("RECON_AUTH_STATE_RESUME", "1")
     monkeypatch.setattr(ap.os.path, "getmtime", lambda _path: ap.time.time())
-    browser = FakeBrowser(redirects={TARGET: TARGET + "/dashboard"})
+    browser = FakeBrowser()
 
-    result = _run(browser, "url_contains:/dashboard", external_state="bad")
+    result = _run(browser, "element_present:Sign out", external_state="bad")
 
     assert result["authenticated"] is True
     assert result["resumed"] is True
@@ -361,7 +361,7 @@ def test_url_contains_reads_the_path_off_the_login_page(
 
 
 def test_roles_get_isolated_sessions_with_the_engines_names() -> None:
-    browser = FakeBrowser(redirects={TARGET: TARGET + "/dashboard"})
+    browser = FakeBrowser()
     flows = [
         {"role": role, "login_url": LOGIN, "success_condition": "url_contains:/dashboard"}
         for role in ("Team  Lead", "user")
@@ -428,7 +428,7 @@ def test_reverify_never_opens_an_excluded_url() -> None:
 
 def test_totp_uses_the_seed_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ap.time, "time", lambda: 59.0)
-    browser = FakeBrowser(counts={ap._CODE_FIELD: 1}, redirects={TARGET: TARGET + "/dashboard"})
+    browser = FakeBrowser(counts={ap._CODE_FIELD: 1})
     flow = {
         "role": "admin",
         "login_url": LOGIN,
@@ -484,7 +484,7 @@ def test_no_code_is_typed_without_exactly_one_code_page(counts: dict[str, int]) 
     assert browser.sent("press") == []
 
 
-def test_in_place_login_accepts_a_success_element_without_a_visible_login_form() -> None:
+def test_in_place_target_is_refused_with_success_element() -> None:
     browser = FakeBrowser(after_login=LOGIN)
     result = asyncio.run(
         ap.preflight_role(
@@ -498,7 +498,7 @@ def test_in_place_login_accepts_a_success_element_without_a_visible_login_form()
             target_url=LOGIN,
         )
     )
-    assert result["authenticated"] is True
+    assert result["authenticated"] is False
 
 
 def test_visible_login_form_rejects_in_place_login() -> None:
@@ -560,7 +560,7 @@ def test_visible_form_query_includes_form_associated_passwords() -> None:
     assert "getClientRects()" in ap._LOGIN_FORM_JS
 
 
-def test_in_place_login_accepts_fresh_api_proof() -> None:
+def test_in_place_target_is_refused_with_api_proof() -> None:
     browser = FakeBrowser(after_login=LOGIN)
     flow = {
         "role": "admin",
@@ -569,8 +569,8 @@ def test_in_place_login_accepts_fresh_api_proof() -> None:
         "username": "a",
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
-    assert result["authenticated"] is True
-    assert len([c for c in browser.sent("open") if c[1] == LOGIN + "/api/me"]) == 2
+    assert result["authenticated"] is False
+    assert len([c for c in browser.sent("open") if c[1] == LOGIN + "/api/me"]) == 1
 
 
 def test_in_place_login_rejects_api_proof_that_turns_stale() -> None:
@@ -610,7 +610,7 @@ def test_in_place_api_proof_rejects_denied_target_reload() -> None:
     assert result["authenticated"] is False
 
 
-def test_in_place_probe_waits_for_render_before_form_and_snapshot() -> None:
+def test_in_place_target_is_refused_after_settling() -> None:
     browser = FakeBrowser(after_login=LOGIN)
     flow = {
         "role": "admin",
@@ -619,13 +619,8 @@ def test_in_place_probe_waits_for_render_before_form_and_snapshot() -> None:
         "username": "a",
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
-    assert result["authenticated"] is True
-    commands = [c[3:] for c in browser.calls if c[0] == "recon-browser"]
-    probe = max(i for i, c in enumerate(commands) if c[:2] == ("open", LOGIN))
-    wait = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("wait",))
-    form = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("eval",))
-    snapshot = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("snapshot",))
-    assert probe < wait < form < snapshot
+    assert result["authenticated"] is False
+
 
 
 @pytest.mark.parametrize("status", [401, 403, 500])
@@ -654,7 +649,7 @@ def test_login_at_home_refuses_stale_url_proof_after_return() -> None:
     assert result["authenticated"] is False
 
 
-def test_in_place_login_accepts_browser_encoded_route() -> None:
+def test_encoded_login_target_is_refused() -> None:
     class EncodedBrowser(FakeBrowser):
         def _browser(self, args: tuple[str, ...]) -> _Result:
             if args[:2] == ("open", LOGIN + "/café"):
@@ -669,7 +664,7 @@ def test_in_place_login_accepts_browser_encoded_route() -> None:
         "username": "a",
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN + "/café"))
-    assert result["authenticated"] is True
+    assert result["authenticated"] is False
 
 
 def test_passwordless_login_probe_does_not_reuse_url_proof() -> None:
@@ -685,14 +680,30 @@ def test_passwordless_login_probe_does_not_reuse_url_proof() -> None:
     assert result["authenticated"] is False
 
 
-def test_passwordless_public_probe_cannot_reuse_previous_url() -> None:
+def test_success_url_can_differ_from_protected_target() -> None:
     browser = FakeBrowser(after_login=TARGET + "/dashboard")
     result = _run(browser, "url_contains:/dashboard")
     assert result["checks"]["success_condition"] is True
-    assert result["checks"]["protected_probe"] is False
-    assert result["checks"]["probe_url_matches_success_condition"] is False
-    assert "probe_url_matches_success_condition" in result["reason"]
+    assert result["checks"]["protected_probe"] is True
+    assert result["authenticated"] is True
+
+
+def test_redirect_through_login_and_back_to_target_is_refused() -> None:
+    class LoginHop(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("open", TARGET):
+                self.requests.insert(0, {"url": LOGIN, "requestId": "0", "status": 302})
+            return result
+
+    assert _run(LoginHop(), "url_contains:/dashboard")["authenticated"] is False
+
+
+@pytest.mark.parametrize("status", [300, 302, 401, 403, 500])
+def test_protected_target_requires_success_status(status: int) -> None:
+    result = _run(FakeBrowser(statuses={TARGET: status}), "url_contains:/dashboard")
     assert result["authenticated"] is False
+
 
 
 def test_visible_password_outside_form_refuses_login() -> None:
@@ -713,11 +724,11 @@ def test_formless_visible_password_is_a_sign_in_screen() -> None:
     assert result.stdout.strip() == "true"
 
 
-def test_protected_probe_accepts_in_scope_redirect() -> None:
+def test_protected_probe_refuses_different_path_redirect() -> None:
     dashboard = TARGET + "/dashboard"
     browser = FakeBrowser(after_login=dashboard, redirects={TARGET: dashboard})
     result = _run(browser, "element_present:Sign out")
-    assert result["authenticated"] is True
+    assert result["authenticated"] is False
 
 
 def test_protected_probe_refuses_redirect_to_denied_page() -> None:
@@ -849,7 +860,7 @@ def test_hidden_new_password_does_not_hide_visible_password() -> None:
 
 
 @pytest.mark.parametrize("mechanism", ["javascript", "meta-refresh"])
-def test_client_side_redirect_confirms_authenticated_landing(mechanism: str) -> None:
+def test_client_side_redirect_to_different_path_is_refused(mechanism: str) -> None:
     class ClientRedirect(FakeBrowser):
         def _browser(self, args: tuple[str, ...]) -> _Result:
             result = super()._browser(args)
@@ -859,7 +870,7 @@ def test_client_side_redirect_confirms_authenticated_landing(mechanism: str) -> 
             return result
 
     browser = ClientRedirect(after_login=TARGET + "/dashboard")
-    assert _run(browser, "element_present:Sign out")["authenticated"] is True
+    assert _run(browser, "element_present:Sign out")["authenticated"] is False
 
 
 def test_client_side_redirect_back_to_login_is_refused() -> None:
@@ -875,7 +886,7 @@ def test_client_side_redirect_back_to_login_is_refused() -> None:
     assert _run(browser, "element_present:Sign out")["authenticated"] is False
 
 
-def test_no_document_log_requires_fresh_element_proof() -> None:
+def test_no_document_log_refuses_even_fresh_element_proof() -> None:
     class NoLog(FakeBrowser):
         def _browser(self, args: tuple[str, ...]) -> _Result:
             if args[:2] == ("network", "requests") and "--json" in args:
@@ -883,7 +894,7 @@ def test_no_document_log_requires_fresh_element_proof() -> None:
             return super()._browser(args)
 
     browser = NoLog(after_login=TARGET + "/dashboard")
-    assert _run(browser, "element_present:Sign out")["authenticated"] is True
+    assert _run(browser, "element_present:Sign out")["authenticated"] is False
     browser = NoLog(after_login=TARGET + "/dashboard")
     assert _run(browser, "url_contains:/dashboard")["authenticated"] is False
 
@@ -901,7 +912,7 @@ def test_last_document_status_refuses_denied_landing() -> None:
     assert _run(browser, "element_present:Sign out")["authenticated"] is False
 
 
-def test_missing_target_log_requires_fresh_api_proof() -> None:
+def test_missing_target_log_refuses_even_fresh_api_proof() -> None:
     class NoTargetLog(FakeBrowser):
         def _browser(self, args: tuple[str, ...]) -> _Result:
             if args[:2] == ("network", "requests") and "--json" in args and self.url == TARGET:
@@ -910,8 +921,8 @@ def test_missing_target_log_requires_fresh_api_proof() -> None:
 
     browser = NoTargetLog(after_login=TARGET + "/dashboard")
     result = _run(browser, "api_ok:/api/me")
-    assert result["authenticated"] is True
-    assert len([c for c in browser.sent("open") if c[1] == TARGET + "/api/me"]) == 2
+    assert result["authenticated"] is False
+    assert len([c for c in browser.sent("open") if c[1] == TARGET + "/api/me"]) == 1
 
 
 @pytest.mark.parametrize("status", [401, 403, 500])

@@ -387,6 +387,14 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
         return None, False
 
 
+def _redirected_to_login(log: str, login_url: str) -> bool:
+    try:
+        documents = json.loads(log)["data"]["requests"]
+        return any(_on_login_page(d["url"], login_url) for d in documents)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return True
+
+
 # The only environment classes the hand-off may run in. Fail closed: a missing, blank or
 # unrecognized RECON_ENV_CLASS (including staging, which runs production-like infrastructure) is
 # NOT a safe class - an env var alone must never enable credential submission in production.
@@ -643,7 +651,7 @@ async def _verify(
     session: Any, flow: dict[str, Any], session_name: str, state_path: str, target_url: str,
     url_allowed: UrlAllowed | None = None,
 ) -> dict[str, Any]:
-    """Verify the session; a URL condition must match the protected probe's final URL too."""
+    """Three-part fail-closed verification. Returns checks and authentication status."""
     checks: dict[str, Any] = {}
 
     # A session that is still sitting on an identity provider is not an application session, and
@@ -733,59 +741,19 @@ async def _verify(
                       and 200 <= status < 400 and _page_of(url) == _page_of(target_url)
                       and _fragment(url) == _fragment(target_url)
                       and kind == "element_present" and success_ok is True)
-        target_ok = status is not None and 200 <= status < 400 and status_matches
-        login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
-        route_allowed = not login_route
-        same_route = bool(_page_of(url) and _page_of(url) == _page_of(target_url)
-                          and _route(url) == _route(target_url))
+        final_page, target_page = _page_of(url), _page_of(target_url)
+        same_target = bool(final_page and target_page and final_page[:3] == target_page[:3]
+                           and _route(url) == _route(target_url))
         form_absent = await visible_sign_in_form(session, session_name) is False
-        # A SPA can change route without a new document. When the browser cannot supply
-        # a matching status, require semantic proof again on the settled landing.
-        if not target_ok and (status is None or 200 <= status < 400) and success_ok is True and form_absent:
-            if kind == "element_present" and val:
-                fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
-                target_ok = fresh and val.lower() in snapshot.lower()
-            elif kind == "api_ok" and val:
-                fresh = await _api_ok(session, flow, session_name, _api_ok_url(target_url, val), url_allowed)
-                if fresh:
-                    cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
-                    reopened, _ = await _run(session, *browser, "open", target_url)
-                    await _settle(session, session_name)
-                    read, final = await _run(session, *browser, "get", "url")
-                    listed, final_log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-                    final_status, _ = _landing_status(final_log, final) if cleared and listed and read else (None, False)
-                    target_ok = bool(reopened and read and _page_of(final) == _page_of(url)
-                                     and _route(final) == _route(url)
-                                     and (final_status is None or 200 <= final_status < 400)
-                                     and await visible_sign_in_form(session, session_name) is False)
-        if target_ok and kind == "element_present" and val:
+        probe_ok = bool(ok and got and status is not None and 200 <= status < 300
+                        and status_matches and same_target
+                        and not _on_login_page(url, _text(flow, "login_url"))
+                        and not _redirected_to_login(log, _text(flow, "login_url"))
+                        and not _is_known_provider_url(url, flow)
+                        and _landing_in_scope(url, flow) and form_absent)
+        if probe_ok and kind == "element_present" and val:
             fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
-            target_ok = fresh and val.lower() in snapshot.lower()
-        if target_ok and kind == "url_contains" and val:
-            checks["probe_url_matches_success_condition"] = _url_contains(
-                url.strip(), val, _text(flow, "login_url"))
-            target_ok = checks["probe_url_matches_success_condition"]
-        if login_route and same_route and success_ok is True and form_absent:
-            if kind == "element_present":
-                fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")
-                route_allowed = fresh and val.lower() in snapshot.lower()
-            elif kind == "api_ok":
-                route_allowed = await _api_ok(session, flow, session_name, _api_ok_url(target_url, val), url_allowed)
-                if route_allowed:
-                    browser = ("recon-browser", "--session", session_name)
-                    cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
-                    reopened, _ = await _run(session, *browser, "open", target_url)
-                    await _settle(session, session_name)
-                    read, final = await _run(session, *browser, "get", "url")
-                    listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-                    status, _ = _landing_status(log, final) if cleared and listed and read else (None, False)
-                    route_allowed = bool(reopened and read and (status is None or 200 <= status < 400)
-                                         and _page_of(final) == _page_of(target_url)
-                                         and _route(final) == _route(target_url)
-                                         and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow)
-                                         and await visible_sign_in_form(session, session_name) is False)
-        probe_ok = (ok and got and target_ok and route_allowed and not _is_known_provider_url(url, flow)
-                    and _landing_in_scope(url, flow) and form_absent)
+            probe_ok = fresh and val.lower() in snapshot.lower()
     checks["protected_probe"] = probe_ok
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none

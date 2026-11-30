@@ -8,9 +8,8 @@
 
 # Strix
 
-For host-verified login, a `url_contains` success condition must match both the
-post-login URL and the final URL of the protected target probe. A target that
-lands elsewhere fails verification even when the post-login URL matched.
+For host-verified login, the protected target probe must return a successful
+status and stay on the configured target path, away from the login page.
 
 ### The open-source AI pentesting tool. Autonomous AI hackers that find and fix your app’s vulnerabilities.
 
