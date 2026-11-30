@@ -1925,3 +1925,23 @@ async def test_child_audit_failure_stops_active_root(
         for session in sessions:
             if session is not None:
                 session.close()
+
+
+@pytest.mark.asyncio
+async def test_root_rechecks_audit_failure_during_watcher_cleanup() -> None:
+    coordinator = AgentCoordinator()
+
+    class FatalEvent:
+        async def wait(self) -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                coordinator.fatal_error = AuditUnavailableError("audit unavailable")
+
+    coordinator.fatal_error_event = FatalEvent()  # type: ignore[assignment]
+
+    async def root() -> None:
+        await asyncio.sleep(0)
+
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        await runner._run_root_until_fatal(coordinator, root())

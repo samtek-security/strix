@@ -16,6 +16,7 @@ from openai import RateLimitError
 from strix.core import runner
 from strix.core.agents import AgentCoordinator
 from strix.core.hooks import BudgetExceededError
+from strix.core.interception import AuditUnavailableError
 from strix.runtime import session_manager
 
 
@@ -645,3 +646,17 @@ def test_a_hook_error_the_scan_normally_absorbs_still_reaches_the_caller(
     assert raised.value is error
     assert "agent_ran" not in seen
     assert "coverage_ran" not in seen
+
+
+def test_audit_failure_captures_passive_traffic_without_active_coverage(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "start", lambda *_args: None)
+    with pytest.raises(Exception, match="audit unavailable"):
+        _scan(None, run_coverage_worker_on_exit=True)
+    assert seen.get("traffic_captured") is True
+    assert not seen.get("coverage_ran")

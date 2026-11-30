@@ -65,6 +65,7 @@ from strix.core.interception import (
     ASK_DEADLINE_AT_KEY,
     ASK_TIMEOUT_SECONDS_KEY,
     INTERCEPTION_RULES_KEY,
+    AuditUnavailableError,
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
@@ -440,12 +441,15 @@ async def _run_root_until_fatal(
         await asyncio.wait((root, fatal), return_when=asyncio.FIRST_COMPLETED)
         if coordinator.fatal_error is not None:
             raise coordinator.fatal_error
-        return await root
+        result = await root
     finally:
         for task in (root, fatal):
             if not task.done():
                 task.cancel()
         await asyncio.gather(root, fatal, return_exceptions=True)
+    if coordinator.fatal_error is not None:
+        raise coordinator.fatal_error
+    return result
 
 
 async def _run_scan(
@@ -718,6 +722,7 @@ async def _run_scan(
     sessions_to_close: list[SQLiteSession] = []
     mcp_registry: McpRegistry | None = None
     scan_cancelled = False
+    audit_failed = False
     scan_abnormal = False
     pre_agent_error: Exception | None = None
     resume_ready = not is_resume
@@ -1058,6 +1063,9 @@ async def _run_scan(
                 hooks=hooks,
             ),
         )
+        await coordinator.cancel_descendants(root_id)
+        if coordinator.fatal_error is not None:
+            raise coordinator.fatal_error  # noqa: TRY301
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
             # Lifecycle tools mark the root completed.
@@ -1108,6 +1116,7 @@ async def _run_scan(
                 await coordinator.set_status(root_id, "running")
         raise
     except BaseException as exc:
+        audit_failed = isinstance(exc, AuditUnavailableError)
         logger.exception("Strix scan %s failed", scan_id)
         scan_abnormal = True
         if exc is pre_agent_error:
@@ -1145,12 +1154,18 @@ async def _run_scan(
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
         try:
-            if run_coverage_worker_on_exit and is_resume and scan_abnormal and not scan_cancelled:
+            if (
+                run_coverage_worker_on_exit
+                and (is_resume or audit_failed)
+                and scan_abnormal
+                and not scan_cancelled
+            ):
                 await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
             # A refused start sends nothing further, the coverage probes included.
             if (
                 run_coverage_worker_on_exit
                 and not scan_cancelled
+                and not audit_failed
                 and pre_agent_error is None
                 and resume_ready
                 and not coordinator.operator_paused
