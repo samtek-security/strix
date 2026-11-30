@@ -150,9 +150,12 @@ async def test_failed_factory_releases_capacity(monkeypatch, tmp_path):
             skills=[],
             parent_history=[],
         )
-    assert await coordinator.register_specialist(
-        "next", "next", "root", task="test", skills=[], class_key=None
-    ) is None
+    assert (
+        await coordinator.register_specialist(
+            "next", "next", "root", task="test", skills=[], class_key=None
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
