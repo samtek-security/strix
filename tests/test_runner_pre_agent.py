@@ -707,3 +707,30 @@ def test_audit_failure_persists_failed_status(
     record = json.loads((tmp_path / "run.json").read_text())
     assert record["status"] == "failed"
     assert record["end_time"] is not None
+
+
+def test_cancellation_during_teardown_preserves_audit_failure(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    assert seen["bundle"]
+    state = ReportState("pre-agent")
+    state._run_dir = tmp_path
+    state.run_record["status"] = "completed"
+    monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    async def cancel_cleanup(*_args: Any, **_kwargs: Any) -> None:
+        assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cancel_cleanup)
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        _scan(None)
+
+    assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
