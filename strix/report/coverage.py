@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from strix.core.sealed_state import read_snapshot
+from strix.report.class_attribution import CLASS_CATALOG, catalog_class_key, classes_for_row
 from strix.report.writer import atomic_write_text
 from strix.skills import get_available_skills
 
@@ -233,8 +234,23 @@ def _is_class_skip(entry: dict[str, Any]) -> bool:
     return str(entry.get("surface") or "").strip().casefold() == "class-skip"
 
 
+_SKILL_CLASS_KEYS = {
+    "idor": "bola",
+    "broken_function_level_authorization": "bfla",
+    "sql_injection": "sqli",
+    "nosql_injection": "nosqli",
+    "ssrf": "ssrf",
+    "xss": "xss",
+    "authentication_jwt": "authn",
+    "path_traversal_lfi_rfi": "path-traversal",
+    "insecure_file_uploads": "file-upload",
+}
+
+
 def skill_coverage_gaps(
-    entries: list[dict[str, Any]], agents: list[dict[str, Any]]
+    entries: list[dict[str, Any]],
+    agents: list[dict[str, Any]],
+    reports: tuple[dict[str, Any], ...] | list[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Vulnerability classes an agent was equipped for but never recorded.
 
@@ -254,11 +270,16 @@ def skill_coverage_gaps(
             if leaf in risk_skills:
                 carriers.setdefault(leaf, []).append(str(agent["agent_name"]))
 
+    report_classes = {catalog_class_key(report.get("class_key")) for report in reports}
     gaps: list[dict[str, Any]] = []
     for skill, agent_names in sorted(carriers.items()):
+        if (key := _SKILL_CLASS_KEYS.get(skill)) and key in report_classes:
+            continue
         phrasings = _skill_phrasings(skill)
         if any(
-            not _is_class_skip(entry) and _entry_is_about(entry, phrasings) for entry in entries
+            not _is_class_skip(entry)
+            and (key in classes_for_row(entry) if key else _entry_is_about(entry, phrasings))
+            for entry in entries
         ):
             continue
         gaps.append(
@@ -310,19 +331,22 @@ def _unresolved_gaps(
 ) -> list[dict[str, Any]]:
     """Ledger rows the agents themselves left open."""
     reviewed = [entry for entry in entries if not _is_class_skip(entry)]
-    report_classes = {str(report.get("class_key") or "").strip().casefold() for report in reports}
+    report_classes = {catalog_class_key(report.get("class_key")) for report in reports}
 
     def superseded(entry: dict[str, Any]) -> bool:
-        key = str(entry.get("risk_area") or "").strip().casefold()
-        if not key:
+        key = entry.get("risk_area")
+        reason = entry.get("evidence")
+        if key not in CLASS_CATALOG or reason not in {
+            "self_reported_budget_exhausted",
+            "self_reported_agent_not_reached",
+            "self_reported_offline_advisory_unavailable",
+        }:
+            return False
+        if reason == "self_reported_offline_advisory_unavailable" and key != "dependency":
             return False
         if key in report_classes:
             return True
-        for review in reviewed:
-            risk = str(review.get("risk_area") or "").strip().casefold()
-            if risk == key or risk.startswith((key + ":", key + " ")):
-                return True
-        return False
+        return any(key in classes_for_row(review) for review in reviewed)
 
     return [
         {
@@ -423,7 +447,7 @@ def build_coverage_document(
     reviewed = [entry for entry in entries if not _is_class_skip(entry)]
     gaps = [
         *_unresolved_gaps(entries, vulnerability_reports),
-        *skill_coverage_gaps(reviewed, agents),
+        *skill_coverage_gaps(reviewed, agents, vulnerability_reports),
         *_silent_agent_gaps(reviewed, agents),
     ]
 
