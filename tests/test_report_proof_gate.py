@@ -499,6 +499,30 @@ def test_report_reads_use_published_snapshot(report_state: ReportState) -> None:
     assert report_state.vulnerability_reports[0]["title"] == "after"
 
 
+def test_new_report_does_not_publish_a_partial_host_update(report_state: ReportState) -> None:
+    report = {
+        "id": "vuln-0001", "title": "existing", "severity": "low",
+        "timestamp": "2026-01-01 00:00:00 UTC", "recon_evidence_captures": {},
+    }
+    report_state.vulnerability_reports.append(report)
+    report_state.publish_report_changes()
+    writer = threading.Thread(target=report_state.add_vulnerability_report, args=("new", "low"))
+    with report_state._revision_lock:
+        report["recon_evidence_captures"]["exchange"] = "capture"
+        writer.start()
+        writer.join(0.2)
+        assert writer.is_alive()
+        assert report_state.get_existing_vulnerabilities()[0]["recon_evidence_captures"] == {}
+        report_state.publish_report_changes()
+    writer.join(5)
+    assert not writer.is_alive()
+    reports = report_state.get_existing_vulnerabilities()
+    assert len(reports) == 2
+    assert reports[0]["recon_evidence_captures"] == {
+        "exchange": "capture"
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_hung_capture_fetch_hits_the_deadline_and_the_report_still_files(
     report_state: ReportState, monkeypatch: pytest.MonkeyPatch

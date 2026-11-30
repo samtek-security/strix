@@ -356,6 +356,7 @@ class ReportState:
 
         return self._run_dir
 
+    @_one_writer
     def hydrate_from_run_dir(self) -> None:
         """Reload prior-scan state from ``{run_dir}/`` for resume.
 
@@ -431,6 +432,7 @@ class ReportState:
                 len(self.vulnerability_reports),
             )
 
+    @_one_writer
     def add_vulnerability_report(
         self,
         title: str,
