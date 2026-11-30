@@ -456,6 +456,7 @@ class AgentCoordinator:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if guard_stopped_start and self.statuses.get(agent_id) == "stopped":
+                runtime.resumable = False
                 return False
             if unsettled:
                 runtime.turn_settled.clear()
@@ -1290,6 +1291,11 @@ class AgentCoordinator:
                 for aid, runtime in self.runtimes.items()
                 if runtime.mailbox
             },
+            "mailbox_stop_cutoffs": {
+                aid: runtime.stop_pending_count
+                for aid, runtime in self.runtimes.items()
+                if runtime.stop_pending_count is not None
+            },
             "errors": dict(self.errors),
             "budget_stopped": self._budget_stopped,
             "stop_reason": self._stop_reason,
@@ -1315,11 +1321,19 @@ class AgentCoordinator:
             self.idle_resume_counts = dict(snap.get("idle_resume_counts", {}))
             self.wait_kinds = dict(snap.get("wait_kinds", {}))
             mailboxes = snap.get("mailboxes", {})
+            for runtime in self.runtimes.values():
+                runtime.stop_pending_count = None
+                runtime.guard_stopped_start = False
             if isinstance(mailboxes, dict):
                 for aid, msgs in mailboxes.items():
                     if isinstance(msgs, list):
                         runtime = self.runtimes.setdefault(aid, AgentRuntime())
                         runtime.mailbox = [dict(m) for m in msgs if isinstance(m, dict)]
+            cutoffs = snap.get("mailbox_stop_cutoffs", {})
+            if isinstance(cutoffs, dict):
+                for aid, count in cutoffs.items():
+                    if isinstance(aid, str) and isinstance(count, int) and count >= 0:
+                        self.runtimes.setdefault(aid, AgentRuntime()).stop_pending_count = count
             self._budget_stopped = bool(snap.get("budget_stopped", False))
             reason = snap.get("stop_reason")
             self._stop_reason = reason if self._budget_stopped and isinstance(reason, str) else None

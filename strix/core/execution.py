@@ -892,6 +892,7 @@ async def respawn_subagents(
                 skills=child_skills,
                 initial_input=[],
                 start_parked=start_parked,
+                restored_status=restored_status,
                 resume_instruction=resume_instruction,
                 event_sink=event_sink,
                 hooks=hooks,
@@ -1613,6 +1614,7 @@ async def _start_child_runner(
     skills: list[str],
     initial_input: Any,
     start_parked: bool = False,
+    restored_status: str | None = None,
     resume_instruction: str = "",
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
@@ -1633,7 +1635,10 @@ async def _start_child_runner(
         session=session,
         resumable=interactive,
         unsettled=bool(resume_instruction) or not (start_parked and interactive),
-        guard_stopped_start=not (start_parked and interactive),
+        guard_stopped_start=(
+            not (start_parked and interactive)
+            or (restored_status is not None and restored_status != "stopped")
+        ),
     )
     if not attached:
         return
