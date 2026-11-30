@@ -935,6 +935,14 @@ async def _run_scan(
                     if coordinator.parent_of.get(aid) is not None
                     and (interactive or status in {"running", "waiting", "budget_paused"})
                 ]
+                child_user_messages = [
+                    aid
+                    for aid in child_ids
+                    if any(
+                        message.get("from") == "user"
+                        for message in coordinator.runtimes[aid].mailbox
+                    )
+                ]
             gated_root = (
                 interactive
                 and expected_root_status in {"failed", "crashed"}
@@ -961,12 +969,19 @@ async def _run_scan(
                 await coordinator.reset_idle_resumes(root_id)
             if (
                 interactive
-                and (resume_instruction or root_has_user_message)
+                and (resume_instruction or root_has_user_message or child_user_messages)
                 and coordinator.budget_paused
                 and not coordinator.operator_paused
                 and budget_policy != "pause"
             ):
-                await coordinator.resume_from_budget_pause(exclude=root_id)
+                exclude = (
+                    root_id
+                    if resume_instruction or root_has_user_message
+                    else child_user_messages[0]
+                )
+                await coordinator.resume_from_budget_pause(exclude=exclude)
+                for child_id in child_user_messages:
+                    await coordinator.prepare_child_resume(child_id)
                 async with coordinator._lock:
                     expected_root_status = coordinator.statuses.get(root_id)
             await coordinator.prepare_root_resume(

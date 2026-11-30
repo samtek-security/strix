@@ -160,6 +160,31 @@ async def test_user_can_reactivate_child_of_completed_root(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_nested_reactivation_respects_root_capacity(monkeypatch):
+    monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", "1")
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("a", "a", "root")
+    await coordinator.register("b", "b", "a")
+    task = asyncio.create_task(asyncio.Event().wait())
+    try:
+        await coordinator.attach_runtime("b", task=task)
+        await coordinator.set_status("a", "completed")
+        await coordinator.set_status("b", "completed")
+        await coordinator.mark_turn_settled("a")
+        await coordinator.mark_turn_settled("b")
+        await coordinator.register("c", "c", "root")
+
+        assert not await coordinator.send("b", {"from": "user", "content": "continue"})
+        await coordinator.set_status("c", "completed")
+        await coordinator.mark_turn_settled("c")
+        assert await coordinator.send("b", {"from": "user", "content": "continue"})
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_resume_instruction_is_persisted_once_after_retry():
     class Session:
         def __init__(self):

@@ -722,6 +722,15 @@ class AgentCoordinator:
                     parent, exclude=target_agent_id, allow_completed_parent=from_user
                 ):
                     return False
+                grandparent = self.parent_of.get(parent)
+                if (
+                    grandparent is not None
+                    and not self._occupied_locked(parent)
+                    and self._admission_error_locked(
+                        grandparent, exclude=parent, allow_completed_parent=from_user
+                    )
+                ):
+                    return False
             before = None
             if self._snapshot_protected:
                 before = (

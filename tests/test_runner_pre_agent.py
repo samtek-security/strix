@@ -306,6 +306,48 @@ def test_saved_user_message_extends_legacy_budget_pause(
     assert loop["session"].items[-1]["content"] == "continue"
 
 
+def test_saved_child_user_message_extends_legacy_budget_pause(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Report:
+        scan_ended_exit_reason = None
+
+        def get_total_llm_cost(self) -> float:
+            return 1.0
+
+    observed: dict[str, Any] = {}
+
+    async def capture_children(**kwargs: Any) -> None:
+        coordinator = kwargs["coordinator"]
+        observed["coordinator"] = coordinator
+        observed["items"] = coordinator.runtimes["child"].session.items[:]
+
+    monkeypatch.setattr(runner, "get_global_report_state", Report)
+    monkeypatch.setattr(runner, "respawn_subagents", capture_children)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused", "child": "waiting"},
+                "parent_of": {"root": None, "child": "root"},
+                "names": {"root": "root", "child": "child"},
+                "metadata": {"root": {}, "child": {}},
+                "budget_paused": True,
+                "pending_counts": {"child": 1},
+                "mailboxes": {"child": [{"from": "user", "content": "continue child"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert not observed["coordinator"].budget_paused
+    assert observed["coordinator"].statuses["child"] == "running"
+    assert observed["items"][-1]["content"] == "continue child"
+
+
 def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
     seen: dict[str, Any], tmp_path: Any
 ) -> None:
