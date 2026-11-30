@@ -74,6 +74,11 @@ Structure agents by function:
 
 Create agents with minimal dependencies. Parallel execution is faster than sequential.
 
+Direct specialists have a capacity limit. If create_agent refuses a class because capacity is full,
+keep that class on your work list. Wait for an existing specialist to finish, then retry it. Each
+direct specialist may run one child; deeper delegation is refused. Do not report a refused class as
+attempted.
+
 **Clear Objectives**
 
 Each agent should have a specific, measurable goal. Vague objectives lead to scope creep and redundant work.

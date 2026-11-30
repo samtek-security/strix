@@ -68,7 +68,7 @@ from strix.core.interception import (
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
-from strix.core.sessions import open_agent_session
+from strix.core.sessions import open_agent_session, session_write_lock
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -96,6 +96,19 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+async def _stage_resume_instruction(session: Any, instruction: str) -> None:
+    """Persist a resume instruction before starting any restored agent."""
+    if not instruction:
+        return
+    item = {"role": "user", "content": instruction}
+    async with session_write_lock(session):
+        previous = await session.get_items(limit=1)
+        if previous and previous[-1] == item:
+            return
+        await session.add_items([item])
+
 
 _MCP_PROMPT_WARMUP_TIMEOUT_SECONDS = 30.0
 
@@ -614,6 +627,7 @@ async def _run_scan(
             raise RuntimeError(
                 f"Cannot resume scan {scan_id}: agents.json has no root agent (parent=None)",
             )
+        await coordinator.validate_restored_specialists(root_id)
         logger.info(
             "Resume: restored coordinator with %d agent(s); root=%s",
             len(coordinator.statuses),
@@ -686,6 +700,7 @@ async def _run_scan(
     scan_cancelled = False
     scan_abnormal = False
     pre_agent_error: Exception | None = None
+    resume_ready = not is_resume
     try:
         if pre_agent is not None:
             # Marked before the call: a sandbox gets one new-sandbox call, even if it is cut off,
@@ -906,6 +921,26 @@ async def _run_scan(
         await coordinator.attach_runtime(root_id, session=root_session)
 
         if is_resume:
+            resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
+            child_instruction = str(scan_config.get("resume_child_instruction") or "").strip()
+            async with coordinator._lock:
+                expected_root_status = coordinator.statuses.get(root_id)
+                child_ids = [
+                    aid
+                    for aid, status in coordinator.statuses.items()
+                    if coordinator.parent_of.get(aid) is not None
+                    and (interactive or status in {"running", "waiting", "budget_paused"})
+                ]
+            await _stage_resume_instruction(root_session, resume_instruction)
+            if child_instruction:
+                for child_id in child_ids:
+                    child_session = open_agent_session(child_id, agents_db)
+                    sessions_to_close.append(child_session)
+                    await _stage_resume_instruction(child_session, child_instruction)
+            await coordinator.prepare_root_resume(
+                root_id, expected_root_status, bool(not interactive or resume_instruction)
+            )
+            resume_ready = True
             await respawn_subagents(
                 coordinator=coordinator,
                 factory=child_agent_builder,
@@ -916,33 +951,12 @@ async def _run_scan(
                 interactive=interactive,
                 parent_ctx=context,
                 root_id=root_id,
-                resume_instruction=str(scan_config.get("resume_child_instruction") or "").strip(),
+                resume_instruction="",
                 event_sink=event_sink,
                 hooks=hooks,
             )
 
         initial_input: Any = [] if is_resume else root_task
-
-        # Resume + new ``--instruction``: SDK replay drives root from
-        # agents.db with ``initial_input=[]``, so a brand-new instruction
-        # passed on the resume CLI would otherwise be silently ignored.
-        # Inject it as a fresh user message in root's SDK session; the
-        # next run cycle will replay it with the rest of the session.
-        resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
-        if is_resume and resume_instruction:
-            await coordinator.send(
-                root_id,
-                {
-                    "from": "user",
-                    "type": "instruction",
-                    "priority": "high",
-                    "content": resume_instruction,
-                },
-            )
-            logger.info(
-                "Resume: injected new instruction into root SDK session (len=%d)",
-                len(resume_instruction),
-            )
 
         async with coordinator._lock:
             root_status = coordinator.statuses.get(root_id)
@@ -1050,7 +1064,12 @@ async def _run_scan(
         # for run_strix_scan.
         try:
             # A refused start sends nothing further, the coverage probes included.
-            if run_coverage_worker_on_exit and not scan_cancelled and pre_agent_error is None:
+            if (
+                run_coverage_worker_on_exit
+                and not scan_cancelled
+                and pre_agent_error is None
+                and resume_ready
+            ):
                 try:
                     await asyncio.wait_for(
                         _run_coverage_on_exit(

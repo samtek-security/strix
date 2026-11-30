@@ -9,6 +9,7 @@ to go asking.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any, cast
 
@@ -111,6 +112,8 @@ async def test_message_to_live_child_is_delivered(status: str) -> None:
 async def test_message_to_finished_interactive_child_still_wakes_it() -> None:
     # An interactive loop parks after finishing and resumes on a message.
     coordinator = await _graph(interactive=True)
+    task = asyncio.create_task(asyncio.Event().wait())
+    await coordinator.attach_runtime("child", task=task)
     await coordinator.set_status("child", "completed")
 
     result = await _call(
@@ -122,6 +125,8 @@ async def test_message_to_finished_interactive_child_still_wakes_it() -> None:
 
     assert result["success"] is True
     assert coordinator.pending_counts["child"] == 1
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

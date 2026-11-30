@@ -44,6 +44,24 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     bundle = {"client": object(), "session": "box", "caido_client": None}
     record: dict[str, Any] = {"bundle": bundle}
 
+    class Session:
+        def __init__(self) -> None:
+            self.items: list[Any] = []
+
+        async def get_items(self, limit: int | None = None) -> list[Any]:
+            return self.items[-limit:] if limit else list(self.items)
+
+        async def add_items(self, items: list[Any]) -> None:
+            self.items.extend(items)
+
+        def close(self) -> None:
+            pass
+
+    sessions: dict[str, Session] = {}
+    monkeypatch.setattr(
+        runner, "open_agent_session", lambda aid, _path: sessions.setdefault(aid, Session())
+    )
+
     async def _create(*_a: Any, **_k: Any) -> dict[str, Any]:
         return record["bundle"]
 
@@ -81,6 +99,26 @@ def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
     _scan(hook, cleanup_on_exit=False)
     assert calls == [("box", True), ("box", False)]
     assert seen["config"]["resume_instruction"] == "signed in as admin"
+
+
+def test_failed_resume_instruction_blocks_agent_and_coverage(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hook(_session: Any, _new_sandbox: bool) -> str:
+        return "restrict scope"
+
+    _scan(hook, cleanup_on_exit=False)
+    (tmp_path / "agents.db").touch()
+    seen.pop("agent_ran")
+
+    async def fail_delivery(*_args: Any) -> None:
+        raise RuntimeError("instruction write failed")
+
+    monkeypatch.setattr(runner, "_stage_resume_instruction", fail_delivery)
+    with pytest.raises(RuntimeError, match="instruction write failed"):
+        _scan(hook, run_coverage_worker_on_exit=True)
+    assert "agent_ran" not in seen
+    assert "coverage_ran" not in seen
 
 
 def test_a_refusal_leaves_unchanged_and_nothing_else_runs(seen: dict[str, Any]) -> None:
