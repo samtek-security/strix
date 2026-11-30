@@ -1,4 +1,5 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+import copy
 import functools
 import json
 import logging
@@ -241,6 +242,22 @@ def set_global_report_state(report_state: Optional["ReportState"]) -> None:
     _global_report_state = report_state
     # New run: drop any streamed-cost entries a prior run left unconsumed.
     streamed_openrouter_costs.clear()
+    if report_state is not None:
+        from strix.core.paths import runtime_state_dir
+        from strix.tools.exploitation import tool as exploitation
+
+        queue_path = exploitation._queue_path
+        if queue_path and queue_path == runtime_state_dir(report_state.get_run_dir()) / "exploitation_queue.json":
+            exploitation.reconcile_queue_with_reports()
+
+
+class ReportRevisionRollbackError(RuntimeError):
+    """A failed revision could not restore its on-disk artifacts."""
+
+    def __init__(self, report_id: str, *, cause: BaseException) -> None:
+        self.report_id = report_id
+        self.cause = cause
+        super().__init__(f"Revision of report '{report_id}' failed ({cause}); disk indexes may be stale")
 
 
 def _one_writer[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -281,6 +298,7 @@ class ReportState:
         # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
         # so a resumed run starts empty.
         self.proof_captures: dict[str, dict[str, dict[str, str]]] = {}
+        self._citation_versions: dict[tuple[str, str], int] = {}
         self.final_scan_result: str | None = None
         # agent id -> the vulnerability class its parent spawned it to work on
         self.agent_class_keys: dict[str, str] = {}
@@ -447,6 +465,7 @@ class ReportState:
         capture_integrity_sha256: str | None = None,
         captured_at: str | None = None,
         queue_item_id: str | None = None,
+        promotion_exchange_ids: list[str] | None = None,
         suspected_duplicate_of: str | None = None,
         agent_id: str | None = None,
         agent_name: str | None = None,
@@ -531,6 +550,10 @@ class ReportState:
             report["captured_at"] = captured_at
         if queue_item_id:
             report["queue_item_id"] = queue_item_id
+            report["proof_origin"] = "promotion"
+            report["promotion_exchange_ids"] = list(promotion_exchange_ids or http_exchange_ids or [])
+        elif proof_status:
+            report["proof_origin"] = "direct"
         if suspected_duplicate_of:
             report["suspected_duplicate_of"] = suspected_duplicate_of
         if agent_id:
@@ -651,7 +674,7 @@ class ReportState:
 
         history_fields = set(changed)
         if proof_checked_revision is not None and fields.get("capture_integrity_sha256"):
-            history_fields.add("capture_integrity_sha256")
+            history_fields.update({"capture_integrity_sha256", "http_exchange_ids"})
         entry: dict[str, Any] = {
             "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "fields": sorted(history_fields),
@@ -679,6 +702,12 @@ class ReportState:
             revised.pop(dependent, None)
         revised["update_history"] = history
         revised["updated_at"] = entry["timestamp"]
+        capture_tags = revised.get("recon_evidence_captures")
+        if isinstance(capture_tags, dict) and "http_exchange_ids" in changed:
+            cited_ids = set(revised.get("http_exchange_ids") or [])
+            revised["recon_evidence_captures"] = {
+                key: value for key, value in capture_tags.items() if key in cited_ids
+            }
 
         # The signal was checked before this write, as (proving exchange, revisions so far).
         # Any revision or merge since then may have changed the proof it was checked for.
@@ -688,26 +717,40 @@ class ReportState:
         ):
             raise ValueError("proof_signal was not checked against the report as it now stands")
 
-        # Persistence must accept the revision before local state changes. A
-        # failed callback leaves the old evidence intact and the update retryable.
-        if self.vulnerability_updated_callback:
+        # A demotion stays private until its artifacts and callback succeed.
+        demoting = changed.get("proof_status") == "lead"
+        self._saved_vuln_ids.discard(report_id)
+        if demoting:
+            try:
+                self._sync_llm_usage_record()
+                staged = [revised if item is report else item for item in self.vulnerability_reports]
+                self._write_artifacts(staged)
+                if self.vulnerability_updated_callback:
+                    self.vulnerability_updated_callback(revised)
+            except Exception as exc:
+                self._saved_vuln_ids.discard(report_id)
+                try:
+                    self._write_artifacts()
+                except Exception as rollback_exc:
+                    logger.exception("Could not restore report artifacts after failed revision")
+                    raise ReportRevisionRollbackError(report_id, cause=exc) from rollback_exc
+                raise
+        elif self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
+        old_ids = set(report.get("http_exchange_ids") or [])
+        new_ids = set(revised.get("http_exchange_ids") or [])
+        self._advance_citation_versions(report_id, old_ids ^ new_ids)
         report.clear()
         report.update(revised)
-        if "http_exchange_ids" in changed:
-            self._prune_captures(report_id, changed["http_exchange_ids"])
-
-        # The markdown on disk still shows the superseded evidence, so let the
-        # writer re-render it.
-        self._saved_vuln_ids.discard(report_id)
-
+        if not demoting:
+            self.save_run_data()
         logger.info(
             "Updated vulnerability report %s (%s)",
             report_id,
             ", ".join(entry["fields"]) or "no field replaced",
         )
-
-        self.save_run_data()
+        if "http_exchange_ids" in changed:
+            self._prune_captures(report_id, changed["http_exchange_ids"])
         return report
 
     @_one_writer
@@ -733,6 +776,11 @@ class ReportState:
         if exchange_id in (report.get("http_exchange_ids") or []):
             self.proof_captures.setdefault(report_id, {})[exchange_id] = entry
 
+    def _advance_citation_versions(self, report_id: str, changed: set[str]) -> None:
+        for exchange_id in changed:
+            key = (report_id, exchange_id)
+            self._citation_versions[key] = self._citation_versions.get(key, 0) + 1
+
     def _prune_captures(self, report_id: str, exchange_ids: list[str]) -> None:
         pairs = self.proof_captures.get(report_id, {})
         for exchange_id in set(pairs) - set(exchange_ids):
@@ -747,6 +795,7 @@ class ReportState:
         merged_from_queue_item: str | None = None,
         merged_by_agent_id: str | None = None,
         merged_by_agent_name: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any] | None:
         """Move a stronger proof onto the report it duplicates, keeping its id.
 
@@ -760,6 +809,11 @@ class ReportState:
             logger.warning("cannot merge proof into unknown vulnerability report %s", report_id)
             return None
 
+        if expected_revision is not None and (
+            report.get("proof_status") == "exploited"
+            or expected_revision != len(report.get("update_history") or [])
+        ):
+            return None
         incoming = dict(proof)
         if not all(incoming.get(k) for k in _CAPTURE_FIELDS):
             # Half a pair says nothing about which capture it describes.
@@ -814,6 +868,8 @@ class ReportState:
             entry["replaced"] = replaced
         if merged_from_queue_item:
             entry["merged_from_queue_item"] = merged_from_queue_item
+        elif report.get("queue_item_id"):
+            entry["previous_queue_item_id"] = report["queue_item_id"]
         if merged_by_agent_id:
             entry["agent_id"] = merged_by_agent_id
         if merged_by_agent_name:
@@ -826,6 +882,12 @@ class ReportState:
         history.append(entry)
 
         revised = {**report, **changed, "update_history": history}
+        revised["proof_origin"] = "promotion" if merged_from_queue_item else "direct"
+        if merged_from_queue_item:
+            revised["promotion_exchange_ids"] = list(proof.get("http_exchange_ids") or [])
+        else:
+            revised.pop("promotion_exchange_ids", None)
+            revised.pop("queue_item_id", None)
         class_key = self.agent_class_keys.get(merged_by_agent_id or "")
         if class_key and not revised.get("class_key"):
             revised["class_key"] = class_key
@@ -844,6 +906,9 @@ class ReportState:
 
         if self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
+        old_ids = set(report.get("http_exchange_ids") or [])
+        new_ids = set(revised.get("http_exchange_ids") or [])
+        self._advance_citation_versions(report_id, old_ids ^ new_ids)
         report.clear()
         report.update(revised)
         if "http_exchange_ids" in changed:
@@ -939,7 +1004,7 @@ class ReportState:
         return report
 
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
-        return list(self.vulnerability_reports)
+        return copy.deepcopy(self.vulnerability_reports)
 
     def record_sdk_usage(
         self,
@@ -1093,6 +1158,7 @@ class ReportState:
             }
         )
 
+    @_one_writer
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
         if mark_complete:
             self.end_time = datetime.now(UTC).isoformat()
@@ -1131,7 +1197,9 @@ class ReportState:
 {str(scan_results.get("recommendations", "")).strip()}
 """
 
-    def _coverage_document(self) -> dict[str, Any] | None:
+    def _coverage_document(
+        self, reports: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any] | None:
         """Assemble the coverage record, or None when it can't be built.
 
         Coverage is a secondary artifact: a failure here must not cost the
@@ -1146,7 +1214,7 @@ class ReportState:
                 run_record=self.run_record,
                 entries=get_coverage_entries(),
                 agent_graph=read_agent_graph(runtime_state_dir(self.get_run_dir())),
-                vulnerability_reports=self.vulnerability_reports,
+                vulnerability_reports=self.vulnerability_reports if reports is None else reports,
                 exit_reason=self.scan_ended_exit_reason,
             )
         except Exception:
@@ -1160,13 +1228,15 @@ class ReportState:
         except (OSError, RuntimeError):
             logger.exception("Failed to save scan data")
 
-    def _write_artifacts(self) -> None:
+    @_one_writer
+    def _write_artifacts(self, reports: list[dict[str, Any]] | None = None) -> None:
         """Write scan artifacts under ``run_dir``, raising when the index or
         run record cannot be written."""
         run_dir = self.get_run_dir()
         run_dir.mkdir(parents=True, exist_ok=True)
 
-        coverage = self._coverage_document()
+        reports = self.vulnerability_reports if reports is None else reports
+        coverage = self._coverage_document(reports)
         if coverage is not None:
             try:
                 write_coverage(run_dir, coverage)
@@ -1178,8 +1248,8 @@ class ReportState:
 
         # An index is written for an empty list too once a report was
         # deleted, or the CSV/JSON on disk would still list it.
-        if self.vulnerability_reports or self._deleted_vulnerability_reports():
-            write_vulnerabilities(run_dir, self.vulnerability_reports, self._saved_vuln_ids)
+        if reports or self._deleted_vulnerability_reports():
+            write_vulnerabilities(run_dir, reports, self._saved_vuln_ids)
 
         # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
         # empty) so a clean run overwrites a prior findings.sarif rather than
@@ -1190,7 +1260,7 @@ class ReportState:
         try:
             write_sarif(
                 run_dir,
-                self.vulnerability_reports,
+                reports,
                 tool_version=_strix_version(),
                 repository_context=self._sarif_repository_context(),
                 coverage=coverage,

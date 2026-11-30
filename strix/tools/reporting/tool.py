@@ -9,6 +9,7 @@ review what's been filed so far across the whole scan.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -353,21 +354,21 @@ PROOF_INVALIDATED_PREFIX = "proof_invalidated:"
 _EXCHANGE_SOURCE_DOWN = "could not be queried"
 
 
-_PROOF_UPDATE_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
+_PROOF_UPDATE_LOCKS: weakref.WeakKeyDictionary[Any, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
-def _proof_update_lock() -> asyncio.Lock:
-    """One lock per event loop, so a proof check and the write it guards are one step.
+def _proof_update_lock(report_id: str) -> asyncio.Lock:
+    """One lock per report and event loop keeps each proof check with its write.
 
     Two agents revising the same proven report would otherwise each check their own
     version of the ids and evidence, and the second write could land on a combination
     nobody checked.
     """
     loop = asyncio.get_running_loop()
-    lock = _PROOF_UPDATE_LOCKS.get(loop)
-    if lock is None:
-        lock = _PROOF_UPDATE_LOCKS[loop] = asyncio.Lock()
-    return lock
+    locks = _PROOF_UPDATE_LOCKS.setdefault(loop, {})
+    return locks.setdefault(report_id.strip(), asyncio.Lock())
 
 
 class _ProofUnavailableError(Exception):
@@ -404,6 +405,52 @@ def _touches_proof(report: dict[str, Any], fields: dict[str, Any]) -> bool:
     return any(_replaces(report, fields, name) for name in _PROOF_BEARING_FIELDS)
 
 
+def _is_promoted_proof(report: dict[str, Any]) -> bool:
+    origin = report.get("proof_origin")
+    if origin is not None:
+        return bool(origin == "promotion")
+    merges = [entry for entry in report.get("update_history") or []
+              if isinstance(entry, dict) and entry.get("kind") == "proof_merge"]
+    if merges:
+        return bool(merges[-1].get("merged_from_queue_item"))
+    return bool(report.get("queue_item_id"))
+
+
+async def _verified_supplemental_ids(
+    ctx: RunContextWrapper, cited: list[str], required: list[str]
+) -> list[str]:
+    from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, assess_proof_with_integrity
+
+    retained = []
+    for exchange_id in cited:
+        if exchange_id in required:
+            retained.append(exchange_id)
+            continue
+        ids, status, reason, _, _, _ = await assess_proof_with_integrity(
+            ctx, [exchange_id], require_all=False
+        )
+        if reason and (_EXCHANGE_SOURCE_DOWN in reason or reason == NO_EXCHANGE_SOURCE_REASON):
+            raise _ProofUnavailableError(reason)
+        if status == "exploited":
+            retained.extend(ids or [])
+    return retained
+
+
+def _proof_demotion(
+    reason: str | None, verified: list[str] | None, promoted: bool, required: list[str]
+) -> dict[str, Any]:
+    demotion: dict[str, Any] = {
+        "proof_status": "lead",
+        "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),
+    }
+    if reason and "capture integrity could not be verified" in reason:
+        if promoted and required and required[0] not in (verified or []):
+            demotion["http_exchange_ids"] = []
+        else:
+            demotion["http_exchange_ids"] = list(verified or [])
+    return demotion
+
+
 async def _revalidate_proof(  # noqa: PLR0911
     ctx: RunContextWrapper, report_id: str, fields: dict[str, Any]
 ) -> dict[str, Any]:
@@ -421,10 +468,7 @@ async def _revalidate_proof(  # noqa: PLR0911
     if not _touches_proof(report, fields):
         return {}
 
-    promoted = bool(report.get("queue_item_id")) or any(
-        isinstance(entry, dict) and entry.get("merged_from_queue_item")
-        for entry in report.get("update_history") or []
-    )
+    promoted = _is_promoted_proof(report)
     if promoted and any(_replaces(report, fields, name) for name in _CAPTURE_BOUND_FIELDS):
         # A promoted report's evidence is the captured exchange itself. Agent text in its
         # place is no longer bound to the capture, and nothing can rebind it here.
@@ -440,7 +484,9 @@ async def _revalidate_proof(  # noqa: PLR0911
     stored = list(report.get("http_exchange_ids") or [])
     ids = raw if raw is not None else stored
     normalized = _normalize_http_exchange_ids(ids)[0] or []
-    if promoted and (not set(stored) <= set(normalized) or normalized[:1] != stored[:1]):
+    original = report.get("promotion_exchange_ids")
+    required = list(original) if isinstance(original, list) else stored
+    if promoted and (not set(required) <= set(normalized) or normalized[:1] != required[:1]):
         # The stored evidence belongs to the original trigger and control exchanges.
         return {
             "proof_status": "lead",
@@ -462,7 +508,7 @@ async def _revalidate_proof(  # noqa: PLR0911
         }
     # A promoted report was filed on trigger plus control, so every id must still verify.
     verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
-        ctx, list(cited or []), require_all=promoted
+        ctx, required if promoted else list(cited or []), require_all=promoted
     )
     if status == "exploited":
         # The hash and capture time describe the capture now cited, not the one replaced.
@@ -471,7 +517,11 @@ async def _revalidate_proof(  # noqa: PLR0911
             "capture_integrity_sha256": sha,
             "captured_at": stamp,
         }
-        if verified and list(verified) != list(cited):
+        if promoted:
+            retained = await _verified_supplemental_ids(ctx, cited, required)
+            if retained != cited:
+                kept["http_exchange_ids"] = retained
+        if not promoted and verified and list(verified) != list(cited):
             # A capture that failed its hash must not stay linked as evidence beside one that
             # passed, as at filing.
             kept["http_exchange_ids"] = list(verified)
@@ -480,13 +530,7 @@ async def _revalidate_proof(  # noqa: PLR0911
         # No answer, or no source at all, is not a failed check. Refuse the update so a
         # retry can still prove it.
         raise _ProofUnavailableError(reason)
-    demotion: dict[str, Any] = {
-        "proof_status": "lead",
-        "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),
-    }
-    if reason and "capture integrity could not be verified" in reason:
-        demotion["http_exchange_ids"] = list(verified or [])
-    return demotion
+    return _proof_demotion(reason, verified, promoted, required)
 
 
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:
@@ -898,13 +942,28 @@ def _cited_ids(report_id: str) -> list[str]:
     return list(_report_by_id(report_id).get("http_exchange_ids") or [])
 
 
-async def _capture_added_proof(ctx: RunContextWrapper, report_id: str, added: list[str]) -> None:
-    """A proven report can gain an exchange by update, usually the control. Its pair is kept
-    only if it passes the same check a filing does."""
+async def _capture_added_proof(
+    ctx: RunContextWrapper, report_id: str, added: list[str], versions: dict[str, int]
+) -> None:
+    """Retain verified captures only while their scheduling citation remains current."""
+    from strix.report.state import get_global_report_state
     from strix.tools.exploitation.tool import keep_proof_captures
 
-    if added and _report_by_id(report_id).get("proof_status") == "exploited":
-        await keep_proof_captures(ctx, report_id, added, check=True)
+    state = get_global_report_state()
+    if state is None:
+        return
+
+    def valid(exchange_id: str) -> bool:
+        report = _report_by_id(report_id)
+        return bool(
+            report.get("proof_status") == "exploited"
+            and exchange_id in (report.get("http_exchange_ids") or [])
+            and state._citation_versions.get((report_id, exchange_id), 0) == versions[exchange_id]
+        )
+
+    if added:
+        await keep_proof_captures(ctx, report_id, added, check=True, valid=valid)
+
 
 
 def _do_update(
@@ -929,7 +988,7 @@ def _do_update(
     if rejection is not None:
         return rejection
 
-    from strix.report.state import get_global_report_state
+    from strix.report.state import ReportRevisionRollbackError, get_global_report_state
 
     report_state = get_global_report_state()
     if report_state is None:
@@ -957,14 +1016,14 @@ def _do_update(
         )
     except Exception as e:
         logger.exception("update_vulnerability_report persistence failed")
-        return {
-            "success": False,
-            "error": (
+        if isinstance(e, ReportRevisionRollbackError):
+            error = f"Failed to revise report '{report_id}': {e!s}; inspect and retry."
+        else:
+            error = (
                 f"Failed to revise report '{report_id}': {e!s}. "
                 "The report still carries its previous content; retry the update."
-            ),
-            "report_id": report_id,
-        }
+            )
+        return {"success": False, "error": error, "report_id": report_id}
     if updated is None:
         known = [r.get("id") for r in report_state.get_existing_vulnerabilities()]
         if report_id not in known:
@@ -1133,22 +1192,32 @@ def _merge_stronger_proof(
     matched = next((r for r in existing if r.get("id") == duplicate_id), None)
     if matched is None or not _proof_is_stronger(proof.get("proof_status"), matched):
         return None, None
-    # A gateway capture proves nothing until its hash verified, so it cannot promote a lead.
     if proof.get("proof_source") == "gateway_capture" and not (
         proof.get("capture_integrity_sha256") and proof.get("captured_at")
     ):
         return None, None
-    if not _same_identity(report_fields, report_fields.get("cwe"), matched):
-        return None, duplicate_id
-    merged = report_state.merge_proof_into_report(
-        duplicate_id,
-        proof,
-        merged_from_queue_item=queue_item_id,
-        merged_by_agent_id=agent_id,
-        merged_by_agent_name=agent_name,
-    )
+    for _ in range(3):
+        with report_state._revision_lock:
+            current = next(
+                (r for r in report_state.vulnerability_reports if r.get("id") == duplicate_id), None
+            )
+            if current is None or not _proof_is_stronger(proof.get("proof_status"), current):
+                conflict = {"success": False, "retriable": True, "error": "Report changed; retry."}
+                return conflict, None
+            if not _same_identity(report_fields, report_fields.get("cwe"), current):
+                return None, duplicate_id
+            merged = report_state.merge_proof_into_report(
+                duplicate_id,
+                proof,
+                merged_from_queue_item=queue_item_id,
+                merged_by_agent_id=agent_id,
+                merged_by_agent_name=agent_name,
+                expected_revision=len(current.get("update_history") or []),
+            )
+        if merged is not None:
+            break
     if merged is None:
-        return None, None
+        return {"success": False, "retriable": True, "error": "Report changed; retry filing."}, None
     return {
         "success": True,
         "message": f"Stronger proof merged into existing report '{duplicate_id}'",
@@ -1202,6 +1271,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     capture_integrity_sha256: str | None = None,
     captured_at: str | None = None,
     queue_item_id: str | None = None,
+    promotion_exchange_ids: list[str] | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
@@ -1391,6 +1461,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             capture_integrity_sha256=capture_integrity_sha256,
             captured_at=captured_at,
             queue_item_id=queue_item_id,
+            promotion_exchange_ids=promotion_exchange_ids,
             suspected_duplicate_of=suspected_duplicate_of,
             agent_id=agent_id if isinstance(agent_id, str) else None,
             agent_name=agent_name if isinstance(agent_name, str) else None,
@@ -2197,7 +2268,7 @@ async def update_vulnerability_report(
             default=str,
         )
 
-    async with _proof_update_lock():
+    async with _proof_update_lock(report_id or ""):
         from strix.report.state import get_global_report_state
 
         state = get_global_report_state()
@@ -2240,9 +2311,22 @@ async def update_vulnerability_report(
             agent_id=agent_id,
             agent_name=agent_name,
         )
-        if result.get("success") and http_exchange_ids:
-            added = [i for i in http_exchange_ids if i not in cited_before]
-            await _capture_added_proof(ctx, report_id, added)
+        with state._revision_lock if state is not None else contextlib.nullcontext():
+            cited_after = _cited_ids(report_id)
+            pending = []
+            versions: dict[str, int] = {}
+            if state is not None and result.get("success"):
+                saved = state.proof_captures.get(report_id, {})
+                if cited_after != cited_before:
+                    pending = [item for item in cited_after if item not in cited_before]
+                elif proof:
+                    pending = [
+                        item for item in cited_after if not saved.get(item, {}).get("request")
+                    ]
+                versions = {item: state._citation_versions.get((report_id, item), 0)
+                            for item in pending}
+    if pending:
+        await _capture_added_proof(ctx, report_id, pending, versions)
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
 
