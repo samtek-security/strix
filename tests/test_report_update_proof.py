@@ -1423,3 +1423,40 @@ async def test_merge_retries_lost_revision_races(
         assert result["success"] is False
         assert result["retriable"] is True
         assert report["proof_status"] == "lead"
+
+
+async def test_capture_retention_reads_the_revision_it_wrote(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    third = "gw-0123456789ab-" + "c" * 32
+    retained: list[tuple[list[str], dict[str, int]]] = []
+    merged: list[threading.Thread] = []
+    write = state.update_vulnerability_report
+
+    def write_then_merge(*args: Any, **kwargs: Any) -> Any:
+        updated = write(*args, **kwargs)
+        merge = threading.Thread(
+            target=state.merge_proof_into_report,
+            args=("vuln-0001", {"http_exchange_ids": [_GOOD, third, _OTHER]}),
+            kwargs={"merged_from_queue_item": "q-1"},
+        )
+        merge.start()
+        merged.append(merge)
+        # Room for the merge to land before retention reads, if nothing holds it back.
+        merge.join(0.3)
+        return updated
+
+    async def retain(
+        _ctx: Any, _report_id: str, added: list[str], versions: dict[str, int]
+    ) -> None:
+        retained.append((added, versions))
+
+    monkeypatch.setattr(state, "update_vulnerability_report", write_then_merge)
+    monkeypatch.setattr(reporting_tool, "_capture_added_proof", retain)
+    result = await _update({_GOOD, third, _OTHER}, http_exchange_ids=[_GOOD, third])
+    await asyncio.to_thread(merged[0].join, 2)
+
+    assert result["success"] is True
+    assert state.vulnerability_reports[0]["http_exchange_ids"] == [_GOOD, third, _OTHER]
+    assert state.vulnerability_reports[0]["update_history"][-1]["kind"] == "proof_merge"
+    assert retained == [([third], {third: 1})]
