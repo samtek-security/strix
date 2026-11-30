@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import sys
+import types
 from typing import Any
 
 import httpx
@@ -77,10 +79,14 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     async def _coverage(*_a: Any, **_k: Any) -> None:
         record["coverage_ran"] = True
 
+    async def _capture(*_a: Any, **_k: Any) -> None:
+        record["traffic_captured"] = True
+
     monkeypatch.setattr(session_manager, "create_or_reuse", _create)
     monkeypatch.setattr(runner, "build_root_task", _task)
     monkeypatch.setattr(runner, "run_agent_loop", _loop)
     monkeypatch.setattr(runner, "_run_coverage_on_exit", _coverage)
+    monkeypatch.setattr(runner, "_capture_gateway_coverage", _capture)
     return record
 
 
@@ -174,7 +180,64 @@ def test_resume_after_exit_at_delivery_snapshot(
     assert loop["coordinator"].statuses["root"] == "running"
 
 
-def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_path: Any) -> None:
+def test_resume_instruction_survives_exit_before_delivery(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    path = tmp_path / "agents.json"
+    path.write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting"},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    original = AgentCoordinator.queue_resume_instruction
+    consume = AgentCoordinator.consume_pending
+    saved: dict[str, Any] = {}
+    delivered: dict[str, Any] = {}
+
+    async def capture_queue(self: Any, agent_id: str, instruction: str) -> None:
+        await original(self, agent_id, instruction)
+        saved.update(json.loads(path.read_text()))
+
+    async def instruction(_session: Any, _new_sandbox: bool) -> str:
+        return "exclude target A"
+
+    async def capture_delivery(self: Any, agent_id: str, **kwargs: Any) -> Any:
+        result = await consume(self, agent_id, **kwargs)
+        delivered.update(json.loads(path.read_text()))
+        return result
+
+    monkeypatch.setattr(AgentCoordinator, "queue_resume_instruction", capture_queue)
+    monkeypatch.setattr(AgentCoordinator, "consume_pending", capture_delivery)
+    _scan(instruction, interactive=True, cleanup_on_exit=False)
+    assert saved["mailboxes"]["root"][0]["content"] == "exclude target A"
+    assert delivered["statuses"]["root"] == "running"
+    assert not delivered["mailboxes"].get("root")
+    path.write_text(json.dumps(saved))
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    _scan(None, interactive=True, cleanup_on_exit=False)
+    assert not loop["start_parked"]
+    assert loop["session"].items[-1]["content"] == "exclude target A"
+
+
+def test_operator_paused_resume_blocks_exit_coverage(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    teardown_calls: list[bool] = []
+    monkeypatch.setattr(
+        runner, "setup_scan_logging", lambda _path: lambda: teardown_calls.append(True)
+    )
     (tmp_path / "agents.json").write_text(
         json.dumps(
             {
@@ -189,9 +252,32 @@ def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_p
     )
     (tmp_path / "agents.db").touch()
 
-    _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
+    with pytest.raises(RuntimeError, match="operator-paused scan in headless mode"):
+        _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
 
     assert "coverage_ran" not in seen
+    assert teardown_calls == [True]
+    assert json.loads((tmp_path / "agents.json").read_text())["statuses"]["root"] == "budget_paused"
+
+
+async def test_failure_capture_preserves_retry_state(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = types.ModuleType("recon_engine.backends.gateway_capture_client")
+
+    async def persist(_scan_id: str, run_dir: Any) -> None:
+        (run_dir / "gateway_endpoints.json").write_text("traffic")
+
+    module.persist_gateway_coverage = persist  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    previous = tmp_path / "gateway_endpoints.json"
+    previous.write_text("previous")
+    await runner._capture_gateway_coverage("scan", tmp_path, failed_attempt=True)
+    await runner._capture_gateway_coverage("scan", tmp_path, failed_attempt=True)
+    assert previous.read_text() == "previous"
+    captures = list((tmp_path / "failed-attempt-traffic").glob("*/gateway_endpoints.json"))
+    assert len(captures) == 2
+    assert all(capture.read_text() == "traffic" for capture in captures)
 
 
 def test_saved_messages_wake_children_and_reset_root_recovery(
@@ -233,6 +319,79 @@ def test_saved_messages_wake_children_and_reset_root_recovery(
     assert "check again" in observed["mail"][0]["content"]
     assert "root" not in observed["recovery"]
     assert "root" not in observed["idle"]
+
+
+def test_saved_child_messages_precede_new_scope(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    observed: list[Any] = []
+
+    async def capture_children(**kwargs: Any) -> None:
+        observed.extend(kwargs["coordinator"].runtimes["child"].session.items)
+
+    monkeypatch.setattr(runner, "respawn_subagents", capture_children)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "running", "child": "running"},
+                "parent_of": {"root": None, "child": "root"},
+                "names": {"root": "root", "child": "child"},
+                "metadata": {"root": {}, "child": {}},
+                "pending_counts": {"child": 1},
+                "mailboxes": {"child": [{"from": "root", "content": "include target A"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    asyncio.run(
+        runner.run_recon_scan(
+            scan_config={"targets": [], "resume_child_instruction": "exclude target A"},
+            scan_id="pre-agent",
+            image="img",
+            model="openai/gpt-4o",
+            mcp_connection_requests=[],
+            interactive=True,
+            cleanup_on_exit=False,
+        )
+    )
+    assert "include target A" in observed[0]["content"]
+    assert observed[1]["content"] == "exclude target A"
+
+
+@pytest.mark.parametrize("status", ["failed", "crashed", "stopped"])
+def test_budget_pause_preserves_root_gate(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    assert seen["bundle"]
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": status},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+                "budget_paused": True,
+                "operator_paused": True,
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "child", "content": "finished"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    _scan(None, interactive=True, cleanup_on_exit=False)
+    coordinator = loop["coordinator"]
+    assert loop["start_parked"]
+    assert coordinator.statuses["root"] == status
+    assert coordinator.pending_counts["root"] == 1
+    asyncio.run(coordinator.resume_budget())
+    assert coordinator.statuses["root"] == status
 
 
 @pytest.mark.parametrize("sender, wakes", [("child", False), ("user", True)])
@@ -425,11 +584,12 @@ def test_failed_resume_instruction_blocks_agent_and_coverage(
     async def fail_delivery(*_args: Any) -> None:
         raise RuntimeError("instruction write failed")
 
-    monkeypatch.setattr(runner, "_stage_resume_instruction", fail_delivery)
+    monkeypatch.setattr(AgentCoordinator, "queue_resume_instruction", fail_delivery)
     with pytest.raises(RuntimeError, match="instruction write failed"):
         _scan(hook, run_coverage_worker_on_exit=True)
     assert "agent_ran" not in seen
     assert "coverage_ran" not in seen
+    assert seen["traffic_captured"]
 
 
 def test_failed_saved_message_delivery_blocks_agent_and_coverage(

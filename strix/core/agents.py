@@ -485,10 +485,34 @@ class AgentCoordinator:
         async with self._lock:
             if self.statuses.get(agent_id) != expected:
                 raise RuntimeError("Root status changed while preparing resume")
-            if self._budget_paused:
+            if self._budget_paused and (run or expected not in TERMINAL_STATUSES):
                 self._set_status_locked(agent_id, "budget_paused")
             elif run:
                 self._set_running_locked(agent_id)
+
+    async def queue_resume_instruction(self, agent_id: str, instruction: str) -> None:
+        async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if (
+                runtime.mailbox
+                and runtime.mailbox[-1].get("from") == "user"
+                and (runtime.mailbox[-1].get("content") == instruction)
+            ):
+                return
+            previous_count = self.pending_counts.get(agent_id, 0)
+            runtime.mailbox.append(
+                _queued_message(
+                    {"from": "user", "type": "resume_instruction", "content": instruction},
+                    self._snapshot_protected,
+                )
+            )
+            self.pending_counts[agent_id] = previous_count + 1
+            try:
+                self._write_snapshot(self._snapshot_locked())
+            except BaseException:
+                runtime.mailbox.pop()
+                self.pending_counts[agent_id] = previous_count
+                raise
 
     async def prepare_child_resume(self, agent_id: str) -> None:
         async with self._lock:
@@ -1227,7 +1251,7 @@ class AgentCoordinator:
                         redaction.redact_literals_in_structure(dict(m))
                         if self._snapshot_protected
                         and m.get("from") == "user"
-                        and m.get("type") == "chat"
+                        and m.get("type") in {"chat", "resume_instruction"}
                         else redaction.redact_structure(dict(m)),
                     )
                     for m in runtime.mailbox

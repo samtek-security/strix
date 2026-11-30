@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from strix.core.agents import AgentCoordinator
 from strix.core.sealed_state import protect_state, read_snapshot
 from strix.core.sessions import _PooledConnectionSession, open_agent_session, replace_session_items
+from strix.llm import redaction
 from strix.report.coverage import read_agent_graph
 
 
@@ -352,6 +353,35 @@ async def test_inflight_mailbox_survives_concurrent_snapshot(tmp_path, monkeypat
         await delivery
         assert (await session.get_items())[0]["content"] == "x"
         session.close()
+
+
+async def test_resume_instruction_queue_is_sealed_and_delivered(tmp_path):
+    instruction = "exclude sk-ant-api03-LEAK0123456789abcdef.example"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        graph = tmp_path / "agents.json"
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "agent", parent_id=None)
+        await coordinator.queue_resume_instruction("root", instruction)
+        assert instruction.encode() not in graph.read_bytes()
+        assert json.loads(read_snapshot(graph))["mailboxes"]["root"][0]["content"] == instruction
+        session = open_agent_session("root", tmp_path / "agents.db")
+        await coordinator.attach_runtime("root", session=session)
+        await coordinator.consume_pending("root", strict=True)
+        assert (await session.get_items())[0]["content"] == instruction
+        session.close()
+
+
+async def test_sealed_resume_instruction_redacts_registered_secrets(tmp_path, monkeypatch):
+    monkeypatch.setattr(redaction, "_literal_secrets", {"internal-secret-value"})
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        graph = tmp_path / "agents.json"
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "agent", parent_id=None)
+        await coordinator.queue_resume_instruction("root", "exclude internal-secret-value")
+        message = json.loads(read_snapshot(graph))["mailboxes"]["root"][0]
+        assert message["content"] == "exclude [redacted]"
 
 
 async def test_retry_after_session_commit_does_not_duplicate_chat(tmp_path):
