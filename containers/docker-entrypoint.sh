@@ -55,17 +55,24 @@ echo "Caido is up — host bootstraps the guest token + project via the Python S
 # system proxy AND the browser at the gateway instead of the in-container Caido (which would dial the
 # target directly and has no route on a sealed network). Capture happens at the gateway (mitmproxy,
 # A2). Unset => stock behaviour (proxy through the in-container Caido).
+# The agent has no root and the system trust stores stay root-owned, so the agent's tools trust the
+# runtime copies here instead, through the variables proxy.sh exports. Rebuilt from the system
+# stores on every start, so a restart does not stack copies.
+RUNTIME_DIR=/var/lib/recon-sandbox
+CA_BUNDLE="$RUNTIME_DIR/ca-certificates.crt"
+JAVA_TRUST="$RUNTIME_DIR/cacerts"
+cp /etc/ssl/certs/ca-certificates.crt "$CA_BUNDLE"
+cp /etc/ssl/certs/java/cacerts "$JAVA_TRUST"
+chmod 0644 "$CA_BUNDLE" "$JAVA_TRUST"
+
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   GATEWAY_CA=/recon-ca/recon-egress-ca.pem
   if [ ! -s "$GATEWAY_CA" ]; then
     echo "ERROR: contained egress gateway CA is missing; refusing to start."
     exit 1
   fi
-  # The agent has no root, so trust the gateway CA by rebuilding the bundle the image hands to
-  # pentester from its pristine system copy (a restart does not stack copies), and Java's store.
-  cat /usr/local/share/recon/system-ca-certificates.crt "$GATEWAY_CA" > /etc/ssl/certs/ca-certificates.crt
-  keytool -delete -noprompt -cacerts -storepass changeit -alias recon-egress-ca >/dev/null 2>&1 || true
-  keytool -importcert -noprompt -cacerts -storepass changeit -alias recon-egress-ca \
+  cat "$GATEWAY_CA" >> "$CA_BUNDLE"
+  keytool -importcert -noprompt -keystore "$JAVA_TRUST" -storepass changeit -alias recon-egress-ca \
     -file "$GATEWAY_CA" >/dev/null
   PROXY_URL="${RECON_EGRESS_UPSTREAM}"
   echo "recon: CONTAINED egress -> routing the sandbox through the gateway ${PROXY_URL} (Caido bypassed)"
@@ -77,7 +84,6 @@ echo "Configuring system-wide proxy settings..."
 
 # Root never reads what the agent user writes: /etc/profile.d/proxy.sh is a root-owned stub that
 # loads this file only for a non-root shell, and wget finds its settings through WGETRC.
-RUNTIME_DIR=/var/lib/recon-sandbox
 cat << EOF | tee "$RUNTIME_DIR/proxy.sh"
 export http_proxy=${PROXY_URL}
 export https_proxy=${PROXY_URL}
@@ -85,8 +91,11 @@ export HTTP_PROXY=${PROXY_URL}
 export HTTPS_PROXY=${PROXY_URL}
 export ALL_PROXY=${PROXY_URL}
 export NO_PROXY=localhost,127.0.0.1
-export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
-export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+export REQUESTS_CA_BUNDLE=${CA_BUNDLE}
+export SSL_CERT_FILE=${CA_BUNDLE}
+export CURL_CA_BUNDLE=${CA_BUNDLE}
+export NODE_EXTRA_CA_CERTS=${CA_BUNDLE}
+export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=${JAVA_TRUST} -Djavax.net.ssl.trustStorePassword=changeit"
 export WGETRC=${RUNTIME_DIR}/wgetrc
 EOF
 
@@ -94,6 +103,7 @@ cat << EOF | tee "$RUNTIME_DIR/wgetrc"
 use_proxy=yes
 http_proxy=${PROXY_URL}
 https_proxy=${PROXY_URL}
+ca_certificate=${CA_BUNDLE}
 EOF
 
 # agent-browser (Chromium) ignores http_proxy env, so in contained mode pass the gateway explicitly
