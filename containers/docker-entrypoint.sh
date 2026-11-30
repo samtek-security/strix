@@ -61,8 +61,12 @@ if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
     echo "ERROR: contained egress gateway CA is missing; refusing to start."
     exit 1
   fi
-  sudo cp "$GATEWAY_CA" /usr/local/share/ca-certificates/recon-egress-ca.crt
-  sudo update-ca-certificates >/dev/null
+  # The agent has no root, so trust the gateway CA by rebuilding the bundle the image hands to
+  # pentester from its pristine system copy (a restart does not stack copies), and Java's store.
+  cat /usr/local/share/recon/system-ca-certificates.crt "$GATEWAY_CA" > /etc/ssl/certs/ca-certificates.crt
+  keytool -delete -noprompt -cacerts -storepass changeit -alias recon-egress-ca >/dev/null 2>&1 || true
+  keytool -importcert -noprompt -cacerts -storepass changeit -alias recon-egress-ca \
+    -file "$GATEWAY_CA" >/dev/null
   PROXY_URL="${RECON_EGRESS_UPSTREAM}"
   echo "recon: CONTAINED egress -> routing the sandbox through the gateway ${PROXY_URL} (Caido bypassed)"
 else
@@ -71,7 +75,7 @@ fi
 
 echo "Configuring system-wide proxy settings..."
 
-cat << EOF | sudo tee /etc/profile.d/proxy.sh
+cat << EOF | tee /etc/profile.d/proxy.sh
 export http_proxy=${PROXY_URL}
 export https_proxy=${PROXY_URL}
 export HTTP_PROXY=${PROXY_URL}
@@ -82,7 +86,7 @@ export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EOF
 
-cat << EOF | sudo tee /etc/environment
+cat << EOF | tee /etc/environment
 http_proxy=${PROXY_URL}
 https_proxy=${PROXY_URL}
 HTTP_PROXY=${PROXY_URL}
@@ -91,7 +95,7 @@ ALL_PROXY=${PROXY_URL}
 NO_PROXY=localhost,127.0.0.1
 EOF
 
-cat << EOF | sudo tee /etc/wgetrc
+cat << EOF | tee /etc/wgetrc
 use_proxy=yes
 http_proxy=${PROXY_URL}
 https_proxy=${PROXY_URL}
@@ -102,8 +106,8 @@ EOF
 # profile.d so it reaches the browser however it is launched.
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   BROWSER_ARGS="${AGENT_BROWSER_ARGS:+${AGENT_BROWSER_ARGS},}--proxy-server=${PROXY_URL}"
-  echo "export AGENT_BROWSER_ARGS=\"${BROWSER_ARGS}\"" | sudo tee -a /etc/profile.d/proxy.sh >/dev/null
-  echo "AGENT_BROWSER_ARGS=${BROWSER_ARGS}" | sudo tee -a /etc/environment >/dev/null
+  echo "export AGENT_BROWSER_ARGS=\"${BROWSER_ARGS}\"" | tee -a /etc/profile.d/proxy.sh >/dev/null
+  echo "AGENT_BROWSER_ARGS=${BROWSER_ARGS}" | tee -a /etc/environment >/dev/null
   export AGENT_BROWSER_ARGS="${BROWSER_ARGS}"
   echo "recon: browser proxy-server -> ${PROXY_URL}"
 fi
@@ -116,11 +120,11 @@ source /etc/profile.d/proxy.sh
 echo "✅ System-wide proxy configuration complete"
 
 echo "Adding CA to browser trust store..."
-sudo -u pentester mkdir -p /home/pentester/.pki/nssdb
-sudo -u pentester certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
-sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
+mkdir -p /home/pentester/.pki/nssdb
+certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
+certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
-  sudo -u pentester certutil -A -n "Recon Egress Gateway CA" -t "C,," \
+  certutil -A -n "Recon Egress Gateway CA" -t "C,," \
     -i /recon-ca/recon-egress-ca.pem -d sql:/home/pentester/.pki/nssdb
 fi
 echo "✅ CA added to browser trust store"

@@ -20,6 +20,10 @@ Material classes of change (not an exhaustive git path list):
 - Sandbox image: Chromium background services are turned off through
   containers/chromium-background and containers/chromium-policy.json (a JSON
   file, so it carries no inline banner; this entry marks it).
+- Sandbox privileges: the image grants the agent user no sudo and no file
+  capabilities, nmap runs unprivileged, and the Docker sandbox drops every
+  capability with no-new-privileges. The entrypoint writes proxy settings and
+  the egress CA trust as the agent user.
 - Product rebrand: operator-visible strings say "Recon"; CLI entry is `recon`;
   sandbox image is `recon-sandbox`. The internal Python package stays `strix`
   (matches upstream, easier merges).

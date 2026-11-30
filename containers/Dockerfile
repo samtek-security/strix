@@ -6,15 +6,15 @@ FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
 
 RUN apt-get update && \
-    apt-get install -y kali-archive-keyring sudo && \
+    apt-get install -y kali-archive-keyring && \
     apt-get update && \
     apt-get upgrade -y && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
+# The agent user gets no sudo: the sandbox runs with no capabilities and no-new-privileges, and
+# nothing in it may become root.
 RUN useradd -m -s /bin/bash pentester && \
-    usermod -aG sudo pentester && \
-    echo "pentester ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers && \
     touch /home/pentester/.hushlogin
 
 RUN mkdir -p /home/pentester/tools /app/certs && \
@@ -42,8 +42,6 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-
-RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
 
 USER pentester
 RUN openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \
@@ -347,6 +345,23 @@ COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background
 COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
+# makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a
+# non-root user; run nmap directly so it falls back to connect scans.
+# The entrypoint runs as pentester and writes the proxy settings and the egress CA trust itself, so
+# those files belong to pentester; the pristine system bundle stays root-owned to rebuild from.
+RUN getcap -r / 2>/dev/null | awk '{print $1}' | xargs -r -n1 setcap -r && \
+    test -z "$(getcap -r / 2>/dev/null)" && \
+    rm -f /etc/profile.d/nmap.sh && \
+    printf '#!/bin/sh\nexec /usr/lib/nmap/nmap "$@"\n' > /usr/local/bin/nmap && \
+    chmod 0755 /usr/local/bin/nmap && \
+    mkdir -p /usr/local/share/recon && \
+    cp /etc/ssl/certs/ca-certificates.crt /usr/local/share/recon/system-ca-certificates.crt && \
+    touch /etc/profile.d/proxy.sh && \
+    chown pentester:pentester /etc/profile.d/proxy.sh /etc/environment /etc/wgetrc \
+      /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/java/cacerts && \
+    if getent group sudo | grep -qw pentester || command -v sudo >/dev/null; then exit 1; fi
 
 USER pentester
 WORKDIR /workspace

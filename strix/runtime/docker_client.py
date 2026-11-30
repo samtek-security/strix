@@ -1,6 +1,6 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
-"""StrixDockerSandboxClient — preserves the image's ENTRYPOINT and adds
-NET_ADMIN/NET_RAW capabilities + host-gateway.
+"""StrixDockerSandboxClient — preserves the image's ENTRYPOINT, drops every
+capability and adds host-gateway.
 
 The SDK's ``DockerSandboxClient._create_container`` does not expose a hook for
 extending ``create_kwargs`` before ``containers.create`` is called. We subclass
@@ -12,14 +12,13 @@ deltas:
    ``docker-entrypoint.sh`` actually run — without it, ``caido-cli`` never
    starts inside the container and ``bootstrap_caido`` retries against a
    dead port.
-2. Append NET_ADMIN/NET_RAW to ``cap_add`` (required by ``nmap -sS`` and
-   other raw-socket tools).
+2. Drop every capability, add none back, and set no-new-privileges. A
+   manifest that needs an in-container FUSE or SYS_ADMIN mount is refused.
 3. Add ``host.docker.internal`` → host-gateway to ``extra_hosts`` so the
    agent can reach host-served apps.
 
-Recon's contained-egress mode replaces deltas 2 and 3: the agent joins an
-internal-only network, drops the network and escape capabilities, and gets no
-host route.
+Recon's contained-egress mode replaces delta 3: the agent joins an
+internal-only network and gets no host route.
 
 Pinned to ``openai-agents==0.14.6``. Bumping the SDK requires
 re-merging the parent body. Track upstream for an injection hook.
@@ -114,6 +113,19 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
         if spec not in existing and path not in existing:
             existing.append(spec)
     create_kwargs["devices"] = existing
+
+
+def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
+    """Run the agent with no capabilities and no way to gain any.
+
+    The agent user has no sudo and no file capabilities in the image, and
+    no-new-privileges stops any setuid binary or file capability from raising
+    it at exec, so a process in the sandbox stays an unprivileged user. Nothing
+    is added back: SYN scans fall back to connect scans.
+    """
+    create_kwargs.pop("cap_add", None)
+    create_kwargs["cap_drop"] = ["ALL"]
+    create_kwargs["security_opt"] = ["no-new-privileges"]
 
 
 def _apply_resource_limits(create_kwargs: dict[str, Any]) -> None:
@@ -216,8 +228,8 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     strix_bind_mounts: list[dict[str, Any]] | None = None
     # Contained-egress mode (P0-2): when True, the agent container joins recon_network (internal
-    # only), drops the network and escape caps, and gets no host-gateway route. Set per-instance
-    # by the contained docker backend. Default False keeps the uncontained path unchanged.
+    # only) and gets no host-gateway route. Set per-instance by the contained docker backend.
+    # Both modes drop every capability.
     recon_contained: bool = False
     recon_network: str = ""
     recon_gateway_container: Any | None = None
@@ -262,16 +274,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             )
             if docker_mounts:
                 create_kwargs["mounts"] = docker_mounts
-            if _manifest_requires_fuse(manifest):
-                create_kwargs.update(
-                    devices=["/dev/fuse"],
-                    cap_add=["SYS_ADMIN"],
-                    security_opt=["apparmor:unconfined"],
-                )
-            elif _manifest_requires_sys_admin(manifest):
-                create_kwargs.update(
-                    cap_add=["SYS_ADMIN"],
-                    security_opt=["apparmor:unconfined"],
+            # Delta from the SDK body: an in-container FUSE or NFS/S3 mount needs SYS_ADMIN and
+            # an unconfined AppArmor profile, a container-escape primitive the hardened sandbox
+            # never grants. Refuse the manifest instead of silently starting it without the mount.
+            if _manifest_requires_fuse(manifest) or _manifest_requires_sys_admin(manifest):
+                raise RuntimeError(
+                    "sandbox manifest needs an in-container FUSE or SYS_ADMIN mount, "
+                    "which the hardened sandbox does not grant"
                 )
         if exposed_ports:
             create_kwargs["ports"] = {
@@ -285,13 +294,9 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             # INTERNAL-only Docker network whose only reachable peer is the egress-gateway
             # container; it has no egress NIC of its own. Drop the network and escape capability
             # vectors (NET_ADMIN reconfigures routes, NET_RAW crafts packets that ignore the
-            # proxy, SYS_ADMIN is an escape primitive) and any add-back such as FUSE's SYS_ADMIN.
-            # cap_drop=ALL and no-new-privileges would break the image entrypoint's sudo; the real
-            # boundary is the own-netns, the caps are defense in depth.
+            # proxy, SYS_ADMIN is an escape primitive) along with every other capability below.
             if getattr(self, "recon_network", ""):
                 create_kwargs["network"] = self.recon_network
-            create_kwargs.pop("cap_add", None)
-            create_kwargs["cap_drop"] = ["NET_ADMIN", "NET_RAW", "SYS_ADMIN"]
             # No host.docker.internal: the agent gets no route to the host.
             # The operator network and device overrides would both widen the
             # boundary, so the contained path never honours them.
@@ -299,21 +304,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
                 if os.environ.get(env_name, "").strip():
                     logger.warning("%s is ignored for a contained sandbox", env_name)
         else:
-            # Append, don't overwrite, so FUSE/SYS_ADMIN survives.
-            cap_add = create_kwargs.setdefault("cap_add", [])
-            if not isinstance(cap_add, list):
-                cap_add = list(cap_add)
-                create_kwargs["cap_add"] = cap_add
-            for cap in ("NET_ADMIN", "NET_RAW"):
-                if cap not in cap_add:
-                    cap_add.append(cap)
-
             extra_hosts = create_kwargs.setdefault("extra_hosts", {})
             extra_hosts["host.docker.internal"] = "host-gateway"
 
             _apply_sandbox_network(create_kwargs)
             _apply_sandbox_devices(create_kwargs)
 
+        _apply_privilege_limits(create_kwargs)
         _apply_resource_limits(create_kwargs)
         _apply_log_limits(create_kwargs)
         _apply_run_labels(create_kwargs)

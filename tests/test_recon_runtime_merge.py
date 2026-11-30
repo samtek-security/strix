@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from agents import ModelSettings, function_tool
 from agents.sandbox.entries import LocalDir
+from agents.sandbox.manifest import Manifest
 from agents.tool_context import ToolContext
 
 import strix.tools.notes.tools as notes_tools
@@ -353,7 +354,8 @@ async def test_contained_container_ignores_network_and_device_overrides(
     assert kwargs["network"] == "recon-net-s1"
     assert "devices" not in kwargs
     assert "cap_add" not in kwargs
-    assert kwargs["cap_drop"] == ["NET_ADMIN", "NET_RAW", "SYS_ADMIN"]
+    assert kwargs["cap_drop"] == ["ALL"]
+    assert kwargs["security_opt"] == ["no-new-privileges"]
     assert "extra_hosts" not in kwargs
     assert kwargs["log_config"]["Config"] == {"max-size": "50m", "max-file": "3"}
     assert kwargs["labels"]["recon.role"] == "agent"
@@ -374,7 +376,9 @@ async def test_uncontained_container_takes_the_upstream_overrides(
 
     kwargs = containers.kwargs
     assert kwargs["devices"] == ["/dev/net/tun:/dev/net/tun:rwm"]
-    assert set(kwargs["cap_add"]) >= {"NET_ADMIN", "NET_RAW"}
+    assert "cap_add" not in kwargs
+    assert kwargs["cap_drop"] == ["ALL"]
+    assert kwargs["security_opt"] == ["no-new-privileges"]
     assert kwargs["extra_hosts"] == {"host.docker.internal": "host-gateway"}
     assert [m["Target"] for m in kwargs["mounts"]] == ["/workspace/repo", "/workspace/repo/sub"]
     assert all(m["ReadOnly"] for m in kwargs["mounts"])
@@ -636,3 +640,18 @@ async def test_an_unreachable_gateway_keeps_evidence_with_a_warning() -> None:
     assert ids == [_GW_ID]
     assert errors == []
     assert warning is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("contained", [True, False])
+@pytest.mark.parametrize("needs", ["_manifest_requires_fuse", "_manifest_requires_sys_admin"])
+async def test_sandbox_refuses_a_manifest_that_needs_sys_admin(
+    monkeypatch: pytest.MonkeyPatch, contained: bool, needs: str
+) -> None:
+    monkeypatch.setattr(docker_client, needs, lambda _manifest: True)
+    client, containers = _docker_client(contained=contained)
+
+    with pytest.raises(RuntimeError, match="FUSE or SYS_ADMIN"):
+        await client._create_container("img", manifest=Manifest(), exposed_ports=())
+
+    assert containers.kwargs == {}
