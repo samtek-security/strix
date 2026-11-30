@@ -111,7 +111,7 @@ async def test_interrupted_first_initialization_can_retry(tmp_path, monkeypatch)
     def interrupted(source, _destination):
         with sqlite3.connect(source) as conn:
             assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-            assert conn.execute("SELECT version FROM sealed_state").fetchone() == (1,)
+            assert conn.execute("SELECT version FROM sealed_state").fetchone() == (2,)
         raise OSError("interrupted before publication")
 
     with protect_state(tmp_path, key, run_id="run-1"):
@@ -464,3 +464,55 @@ async def test_invalid_chat_id_is_rejected_at_enqueue(tmp_path):
         with pytest.raises(ValueError, match="requires an ID"):
             await coordinator.send("root", {"from": "user", "type": "chat", "content": "x"})
         assert not coordinator.runtimes["root"].mailbox
+
+
+async def test_legacy_protected_database_requires_fresh_run(tmp_path):
+    key = Sealer()
+    db = tmp_path / "agents.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)")
+        conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (b"legacy",))
+    with (
+        protect_state(tmp_path, key, run_id="run-1"),
+        pytest.raises(ValueError, match="legacy protected session requires a fresh run"),
+    ):
+        open_agent_session("root", db)
+
+
+async def test_missing_both_protection_tables_still_refuses_sealed_history(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private"}])
+        session.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE sealed_state")
+        conn.execute("DROP TABLE sealed_chat_delivery")
+    with pytest.raises(ValueError, match="database marker"):
+        open_agent_session("root", db)
+
+
+async def test_unprotected_database_marks_clean_history_once(tmp_path, monkeypatch):
+    db = tmp_path / "agents.db"
+    session = open_agent_session("root", db)
+    await session.add_items([{"role": "user", "content": "plaintext"}])
+    session.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE unsealed_session_format")
+    session = open_agent_session("root", db)
+    session.close()
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT version FROM unsealed_session_format").fetchone() == (1,)
+    statements = []
+    original_connect = sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        conn = original_connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    session = open_agent_session("root", db)
+    assert not any("message_data LIKE" in sql for sql in statements)
+    assert (await session.get_items())[0]["content"] == "plaintext"
+    session.close()
