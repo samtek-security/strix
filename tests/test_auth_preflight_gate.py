@@ -745,6 +745,12 @@ def test_redirect_through_unknown_provider_host_is_refused(provider: str) -> Non
     assert _run(ProviderHop(), "element_present:Sign out")["authenticated"] is False
 
 
+def test_incidental_sign_in_text_in_target_host_is_not_a_sign_in_view() -> None:
+    target = "https://logistics-login-tools.example.test/home"
+    assert ap._sign_in_view(target, "https://logistics-login-tools.example.test/login") is False
+    assert ap._sign_in_view("https://sso-2.partner.test/", LOGIN) is True
+
+
 def test_protected_target_refuses_different_hash_route() -> None:
     target = TARGET + "/#/settings"
     browser = FakeBrowser(redirects={target: TARGET + "/#/home"})

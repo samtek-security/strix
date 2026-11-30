@@ -76,6 +76,7 @@ _CODE_FIELD = (
     'input[type="number"], input:not([type])'
 )
 _LOGIN_PAGE_RE = re.compile(r"(login|signin|sign-in|/auth\b|/sso\b|/oauth)", re.I)
+_SIGN_IN_HOST_LABEL_RE = re.compile(r"(login|signin|sign-in|auth|sso|oauth)([-0-9].*)?", re.I)
 # Fixed, single-tenant identity-provider HOSTNAMES ONLY - Microsoft and Google serve every tenant
 # from these exact hosts (a "tenant" there is a path segment, e.g. /common/ or a tenant GUID, not
 # a subdomain), so there is no attacker-controlled tenant that could qualify by hostname alone.
@@ -390,7 +391,14 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
 def _sign_in_view(url: str, login_url: str) -> bool:
     """The login page, or any URL that names sign-in: an identity provider's host
     (``login.idp.test``), or a view a query selects (``/?view=login``, ``/#/?view=login``)."""
-    return _on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(url or ""))
+    try:
+        parts = urlsplit(url or "")
+        host = parts.hostname or ""
+    except ValueError:
+        return True
+    rest = url.split(parts.netloc, 1)[-1] if parts.netloc else (url or "")
+    return (_on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(rest))
+            or any(_SIGN_IN_HOST_LABEL_RE.fullmatch(label) for label in host.split(".")))
 
 
 def _redirected_to_login(log: str, login_url: str) -> bool:
