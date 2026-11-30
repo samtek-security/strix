@@ -941,13 +941,26 @@ def _cited_ids(report_id: str) -> list[str]:
     return list(_report_by_id(report_id).get("http_exchange_ids") or [])
 
 
-async def _capture_added_proof(ctx: RunContextWrapper, report_id: str, added: list[str]) -> None:
-    """A proven report can gain an exchange by update, usually the control. Its pair is kept
-    only if it passes the same check a filing does."""
+async def _capture_added_proof(
+    ctx: RunContextWrapper, report_id: str, added: list[str], revision: int
+) -> None:
+    """Retain verified captures only while their scheduling citation remains current."""
     from strix.tools.exploitation.tool import keep_proof_captures
 
-    if added and _report_by_id(report_id).get("proof_status") == "exploited":
-        await keep_proof_captures(ctx, report_id, added, check=True)
+    def valid(exchange_id: str) -> bool:
+        report = _report_by_id(report_id)
+        history = report.get("update_history") or []
+        return bool(
+            report.get("proof_status") == "exploited"
+            and exchange_id in (report.get("http_exchange_ids") or [])
+            and not any(
+                not isinstance(entry, dict) or "http_exchange_ids" in entry.get("fields", [])
+                for entry in history[revision:]
+            )
+        )
+
+    if added:
+        await keep_proof_captures(ctx, report_id, added, check=True, valid=valid)
 
 
 def _do_update(
@@ -2286,9 +2299,11 @@ async def update_vulnerability_report(
             agent_id=agent_id,
             agent_name=agent_name,
         )
-    if result.get("success") and http_exchange_ids:
-        added = [i for i in http_exchange_ids if i not in cited_before]
-        await _capture_added_proof(ctx, report_id, added)
+        cited_after = _cited_ids(report_id)
+        report_after = _report_by_id(report_id)
+        retention_revision = len(report_after.get("update_history") or [])
+    if result.get("success") and cited_after != cited_before and cited_after:
+        await _capture_added_proof(ctx, report_id, cited_after, retention_revision)
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
 

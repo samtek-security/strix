@@ -1145,6 +1145,7 @@ class ReportState:
             }
         )
 
+    @_one_writer
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
         if mark_complete:
             self.end_time = datetime.now(UTC).isoformat()
@@ -1214,6 +1215,7 @@ class ReportState:
         except (OSError, RuntimeError):
             logger.exception("Failed to save scan data")
 
+    @_one_writer
     def _write_artifacts(self, reports: list[dict[str, Any]] | None = None) -> None:
         """Write scan artifacts under ``run_dir``, raising when the index or
         run record cannot be written."""

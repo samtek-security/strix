@@ -934,7 +934,7 @@ async def test_capture_retention_does_not_hold_report_lock(
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def retain(_ctx: Any, _report_id: str, _added: list[str]) -> None:
+    async def retain(_ctx: Any, _report_id: str, _added: list[str], _revision: int) -> None:
         entered.set()
         await release.wait()
 
@@ -1178,6 +1178,122 @@ async def test_later_lookup_can_use_unused_deadline(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
     monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.12)
     ctx = ToolContext(context={}, tool_name="test", tool_call_id="c", tool_arguments="{}")
+    ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
+    assert ids is None
+    assert "not found" in reason
+
+async def test_concurrent_save_waits_for_staged_demotion(state: ReportState) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    entered = threading.Event()
+    release = threading.Event()
+
+    def callback(_report: dict[str, Any]) -> None:
+        entered.set()
+        assert release.wait(3)
+
+    state.vulnerability_updated_callback = callback
+    revision = asyncio.create_task(asyncio.to_thread(
+        state.update_vulnerability_report, report["id"], {"proof_status": "lead"}
+    ))
+    save = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        save = asyncio.create_task(asyncio.to_thread(state.save_run_data))
+        await asyncio.sleep(0.05)
+        assert not save.done()
+    finally:
+        release.set()
+        await revision
+        if save is not None:
+            await save
+    saved = json.loads((state.get_run_dir() / "vulnerabilities.json").read_text())
+    assert saved[0]["proof_status"] == report["proof_status"] == "lead"
+
+
+async def test_direct_lookup_timeout_allows_later_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [_GOOD]:
+            await asyncio.Event().wait()
+        return set(ids)
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    monkeypatch.setattr(exploitation, "_DIRECT_LOOKUP_DEADLINE_SECONDS", 0.05)
+    ctx = ToolContext(
+        context={"caido_client": _Capture({_OTHER})},
+        tool_name="test", tool_call_id="c", tool_arguments="{}",
+    )
+    ids, status, _, _, _, _ = await exploitation.assess_proof_with_integrity(
+        ctx, [_GOOD, _OTHER], require_all=False
+    )
+    assert status == "exploited"
+    assert ids == [_OTHER]
+
+
+async def test_gateway_required_lookup_has_full_shared_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [_GOOD]:
+            await asyncio.sleep(0.09)
+            return set()
+        return set(ids)
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.12)
+    ctx = ToolContext(
+        context={"caido_client": _Capture({_GOOD, _OTHER})},
+        tool_name="test", tool_call_id="c", tool_arguments="{}",
+    )
+    ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
+    assert ids is None
+    assert "not found" in reason
+
+
+async def test_stale_capture_result_cannot_overwrite_readded_capture(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fetch(_ctx: Any, request_id: str, *, require_integrity: bool = False) -> Any:
+        nonlocal calls
+        assert require_integrity
+        if request_id == _OTHER:
+            calls += 1
+            if calls == 1:
+                entered.set()
+                await release.wait()
+                return None, None
+        return "GET /new", "HTTP/1.1 200 OK"
+
+    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
+    first = asyncio.create_task(_update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD]))["success"]
+        assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))["success"]
+        assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "GET /new"
+    finally:
+        release.set()
+        await first
+    assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "GET /new"
+
+async def test_gateway_missing_lookup_runs_while_another_stalls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Stalled(_Capture):
+        async def capture_exists(self, request_id: str) -> bool:
+            if request_id == _GOOD:
+                await asyncio.Event().wait()
+            return False
+
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.1)
+    ctx = ToolContext(
+        context={"caido_client": Stalled(set())},
+        tool_name="test", tool_call_id="c", tool_arguments="{}",
+    )
     ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
     assert ids is None
     assert "not found" in reason
