@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -106,6 +107,71 @@ def canonical_tool_input(value: object) -> str:
 # and never with a process-wide name table that another scan's same-named tool could
 # share.
 EVALUATED_CALLS_KEY = "strix_interception_evaluated_calls"
+DEFERRED_REPLAYS_KEY = "strix_interception_deferred_replays"
+
+
+def replay_arguments(arguments: object) -> str | None:
+    if not isinstance(arguments, dict) or set(arguments) - {"request_id", "modifications"}:
+        return None
+    request_id = arguments.get("request_id")
+    modifications = arguments.get("modifications")
+    if (
+        not isinstance(request_id, str)
+        or not request_id
+        or (modifications is not None and not isinstance(modifications, dict))
+    ):
+        return None
+    return canonical_tool_input({"request_id": request_id, "modifications": modifications or {}})
+
+
+def remember_deferred_replay(
+    context: dict[str, Any],
+    agent_id: str,
+    call_id: str,
+    arguments: object,
+    client: object,
+    ticket: str,
+    deadline: float,
+) -> bool:
+    normalized = replay_arguments(arguments)
+    if (
+        normalized is None
+        or not isinstance(ticket, str)
+        or not ticket
+        or len(ticket) > 8192
+        or deadline <= time.monotonic()
+    ):
+        return False
+    context.setdefault(DEFERRED_REPLAYS_KEY, {})[(agent_id, call_id)] = (
+        normalized,
+        client,
+        ticket,
+        deadline,
+    )
+    return True
+
+
+def consume_deferred_replay(
+    context: object, call_id: object, arguments: object, client: object
+) -> str | None:
+    if not isinstance(context, dict) or not isinstance(call_id, str) or not call_id:
+        return None
+    agent_id = context.get("agent_id")
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    entry = (context.get(DEFERRED_REPLAYS_KEY) or {}).pop((agent_id, call_id), None)
+    if not isinstance(entry, tuple) or len(entry) != 4:
+        return None
+    normalized, recorded_client, ticket, deadline = entry
+    if (
+        recorded_client is not client
+        or normalized != replay_arguments(arguments)
+        or not isinstance(ticket, str)
+        or not isinstance(deadline, float)
+        or deadline <= time.monotonic()
+    ):
+        return None
+    return ticket
 
 
 def _evaluated_key(context: dict[str, Any], call_id: str) -> tuple[str, str]:

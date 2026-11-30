@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
 
+from strix.core.interception import consume_deferred_replay
 from strix.runtime.caido_handle import CaidoBootstrapHandle
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy import caido_api
@@ -472,7 +473,32 @@ async def repeat_request(
     if client is None:
         return _no_client()
     if caido_api.is_gateway_client(client):
-        return _caido_only("repeat_request")
+        replay = getattr(client, "replay_deferred", None)
+        if not callable(replay):
+            return _caido_only("repeat_request")
+        call_id = getattr(ctx, "tool_call_id", None)
+        context = ctx.context if isinstance(ctx.context, dict) else {}
+        ticket = consume_deferred_replay(
+            context,
+            call_id,
+            {"request_id": request_id, "modifications": modifications},
+            client,
+        )
+        if ticket is None:
+            return json.dumps(
+                {"success": False, "error": "Gateway replay authorization unavailable"}
+            )
+        try:
+            result = await replay(
+                request_id=request_id,
+                modifications=modifications or {},
+                ticket=ticket,
+                agent_id=context.get("agent_id"),
+                call_id=call_id,
+            )
+            return _format_replay_tool_result(result)
+        except Exception as exc:  # noqa: BLE001
+            return _err("repeat_request", exc)
     mods = modifications or {}
 
     async def _do(client: Client) -> dict[str, Any] | None:
