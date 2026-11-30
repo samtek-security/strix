@@ -385,3 +385,36 @@ async def test_retry_after_session_commit_does_not_duplicate_chat(tmp_path):
         await resumed.consume_pending("root")
         assert len(await session.get_items()) == 1
         session.close()
+
+
+async def test_stop_during_failed_protected_delivery_settles_and_preserves_mail(
+    tmp_path, monkeypatch
+):
+    graph = tmp_path / "agents.json"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "root", None)
+        await coordinator.register("child", "child", "root")
+        session = open_agent_session("child", tmp_path / "agents.db")
+        await session.add_items([{"role": "assistant", "content": "evidence"}])
+        await coordinator.attach_runtime(
+            "child", session=session, resumable=True, guard_stopped_start=True
+        )
+        await coordinator.send("child", {"from": "root", "content": "queued"})
+
+        async def fail_after_stop(*_args):
+            await coordinator.request_stop("child")
+            raise OSError("write failed")
+
+        monkeypatch.setattr(session, "add_protected_messages", fail_after_stop)
+        with pytest.raises(OSError, match="write failed"):
+            await coordinator.consume_pending("child")
+        assert coordinator.statuses["child"] == "stopped"
+        assert await coordinator.join_stopped("child", timeout=0.1)
+        assert coordinator.runtimes["child"].mailbox[0]["content"] == "queued"
+        assert (await session.get_items())[0]["content"] == "evidence"
+        saved = json.loads(read_snapshot(graph))
+        assert saved["statuses"]["child"] == "stopped"
+        assert saved["mailbox_stop_cutoffs"]["child"] == 1
+        session.close()
