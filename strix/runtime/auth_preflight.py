@@ -761,6 +761,8 @@ async def _verify(
         if target_ok and kind == "element_present" and val:
             fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
             target_ok = fresh and val.lower() in snapshot.lower()
+        if target_ok and kind == "url_contains" and val:
+            target_ok = _url_contains(url.strip(), val, _text(flow, "login_url"))
         if login_route and same_route and success_ok is True and form_absent:
             if kind == "element_present":
                 fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")

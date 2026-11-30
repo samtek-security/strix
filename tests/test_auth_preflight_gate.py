@@ -316,7 +316,7 @@ def test_missing_or_invalid_state_does_not_trigger_a_second_reset(
     monkeypatch.setattr(
         ap.os.path, "getmtime", lambda _path: (_ for _ in ()).throw(FileNotFoundError())
     )
-    browser = NoSecondClose()
+    browser = NoSecondClose(redirects={TARGET: TARGET + "/dashboard"})
     result = _run(
         browser, "url_contains:/dashboard", external_state="bad" if invalid_host_state else None
     )
@@ -361,7 +361,7 @@ def test_url_contains_reads_the_path_off_the_login_page(
 
 
 def test_roles_get_isolated_sessions_with_the_engines_names() -> None:
-    browser = FakeBrowser()
+    browser = FakeBrowser(redirects={TARGET: TARGET + "/dashboard"})
     flows = [
         {"role": role, "login_url": LOGIN, "success_condition": "url_contains:/dashboard"}
         for role in ("Team  Lead", "user")
@@ -428,7 +428,7 @@ def test_reverify_never_opens_an_excluded_url() -> None:
 
 def test_totp_uses_the_seed_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ap.time, "time", lambda: 59.0)
-    browser = FakeBrowser(counts={ap._CODE_FIELD: 1})
+    browser = FakeBrowser(counts={ap._CODE_FIELD: 1}, redirects={TARGET: TARGET + "/dashboard"})
     flow = {
         "role": "admin",
         "login_url": LOGIN,
@@ -682,6 +682,20 @@ def test_passwordless_login_probe_does_not_reuse_url_proof() -> None:
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
     assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False
+
+
+def test_passwordless_public_probe_cannot_reuse_previous_url() -> None:
+    browser = FakeBrowser(after_login=TARGET + "/dashboard")
+    result = _run(browser, "url_contains:/dashboard")
+    assert result["checks"]["success_condition"] is True
+    assert result["checks"]["protected_probe"] is False
+    assert result["authenticated"] is False
+
+
+def test_visible_password_outside_form_refuses_login() -> None:
+    browser = FakeBrowser(counts={"login_form": 1})
+    result = _run(browser, "element_present:Sign out")
     assert result["authenticated"] is False
 
 
