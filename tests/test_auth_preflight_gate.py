@@ -705,6 +705,25 @@ def test_protected_target_requires_success_status(status: int) -> None:
     assert result["authenticated"] is False
 
 
+def test_protected_target_accepts_trailing_slash_redirect() -> None:
+    target = TARGET + "/settings"
+    browser = FakeBrowser(redirects={target: target + "/"})
+    flow = {"role": "admin", "login_url": LOGIN, "success_condition": "url_contains:/dashboard",
+            "username": "a"}
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
+    assert result["checks"]["protected_probe"] is True
+    assert result["authenticated"] is True
+
+
+def test_protected_target_refuses_different_hash_route() -> None:
+    target = TARGET + "/#/settings"
+    browser = FakeBrowser(redirects={target: TARGET + "/#/home"})
+    flow = {"role": "admin", "login_url": LOGIN, "success_condition": "url_contains:/dashboard",
+            "username": "a"}
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
+    assert result["checks"]["protected_probe"] is False
+    assert result["authenticated"] is False
+
 
 def test_visible_password_outside_form_refuses_login() -> None:
     browser = FakeBrowser(counts={"login_form": 1})
