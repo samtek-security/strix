@@ -752,6 +752,7 @@ def test_incidental_sign_in_text_in_target_host_is_not_a_sign_in_view() -> None:
     console = "https://auth-console.example.test/settings"
     assert ap._sign_in_view(console, "https://auth-console.example.test/login", console) is False
     assert ap._sign_in_view("https://auth.partner.test/", LOGIN, console) is True
+    assert ap._sign_in_view("https://auth-console.example.test:8443/", LOGIN, console) is True
 
 
 def test_protected_target_refuses_different_hash_route() -> None:
