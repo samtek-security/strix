@@ -191,6 +191,40 @@ async def test_replay_deferral_refuses_failed_ticket_preparation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_expired_replay_deferral_records_timeout() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        async def replay_deferred(self, **_kwargs: Any) -> None:
+            raise AssertionError("must not invoke")
+
+    class Gateway(_ScriptedGateway):
+        async def prepare_deferred_replay(self, **_kwargs: Any) -> str:
+            raise AssertionError("must not prepare")
+
+    gateway = Gateway([])
+    context = {
+        "agent_id": "agent-a",
+        "caido_client": Client(),
+        INTERCEPTION_RULES_KEY: [_ask_rule("repeat_request")],
+        APPROVAL_GATEWAY_KEY: gateway,
+        ASK_TIMEOUT_SECONDS_KEY: 0,
+    }
+    item = _FakeApprovalItem(
+        tool_name="repeat_request",
+        raw_item={
+            "call_id": "one",
+            "arguments": '{"request_id":"cap-1"}',
+        },
+    )
+    state = await _resolve_interruptions(
+        _FakeInterruptedStream([item]), context=context, report=None
+    )
+    assert not state.approved and len(state.rejected) == 1
+    assert len(gateway.expired) == 1 and gateway.expired[0]["tool_name"] == "repeat_request"
+
+
+@pytest.mark.asyncio
 async def test_gateway_tool_uses_only_its_bound_one_shot_ticket() -> None:
     class Client:
         _is_gateway_capture = True

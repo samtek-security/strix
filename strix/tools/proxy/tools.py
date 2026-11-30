@@ -473,6 +473,9 @@ async def repeat_request(
     if client is None:
         return _no_client()
     if caido_api.is_gateway_client(client):
+        replay = getattr(client, "replay_deferred", None)
+        if not callable(replay):
+            return _caido_only("repeat_request")
         call_id = getattr(ctx, "tool_call_id", None)
         context = ctx.context if isinstance(ctx.context, dict) else {}
         ticket = consume_deferred_replay(
@@ -481,8 +484,7 @@ async def repeat_request(
             {"request_id": request_id, "modifications": modifications},
             client,
         )
-        replay = getattr(client, "replay_deferred", None)
-        if ticket is None or not callable(replay):
+        if ticket is None:
             return json.dumps(
                 {"success": False, "error": "Gateway replay authorization unavailable"}
             )

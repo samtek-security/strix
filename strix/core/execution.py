@@ -495,7 +495,10 @@ async def _prepare_gateway_replay(
     input_text: str,
     timeout: float,
 ) -> bool:
-    if timeout <= 0 or replay_arguments(details["arguments"]) is None:
+    if timeout <= 0:
+        _record_expired_ask(gateway, decision, "repeat_request", input_text)
+        return False
+    if replay_arguments(details["arguments"]) is None:
         return False
     deadline = time.monotonic() + timeout
     try:
