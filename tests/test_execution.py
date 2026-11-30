@@ -1956,8 +1956,17 @@ async def test_audit_failure_survives_swallowed_stream_cancellation(
     monkeypatch.setattr(execution.Runner, "run_streamed", lambda *_a, **_kw: Stream())
     cycle = asyncio.create_task(
         execution._run_cycle(
-            MagicMock(), coordinator, "root", input_data="task", run_config=MagicMock(),
-            context={}, max_turns=5, session=None, interactive=True, event_sink=None, hooks=None,
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=None,
+            interactive=True,
+            event_sink=None,
+            hooks=None,
         )
     )
     await coordinator.attach_runtime("root", task=cycle)
