@@ -486,6 +486,67 @@ async def test_a_capture_waits_for_a_revision_in_progress(report_state: ReportSt
     assert report_state.proof_captures == {}
 
 
+def test_report_reads_use_published_snapshot(report_state: ReportState) -> None:
+    report_state.vulnerability_reports.append({"title": "before"})
+    report_state._publish_reports()
+    with report_state._report_data_lock:
+        report_state.vulnerability_reports[0]["title"] = "after"
+        assert report_state.get_existing_vulnerabilities() == [{"title": "before"}]
+        report_state._publish_reports()
+    results = report_state.get_existing_vulnerabilities()
+    assert results == [{"title": "after"}]
+    results[0]["title"] = "changed"
+    assert report_state.vulnerability_reports[0]["title"] == "after"
+
+
+def test_new_report_does_not_publish_a_partial_host_update(report_state: ReportState) -> None:
+    report = {
+        "id": "vuln-0001", "title": "existing", "severity": "low",
+        "timestamp": "2026-01-01 00:00:00 UTC", "recon_evidence_captures": {},
+    }
+    report_state.vulnerability_reports.append(report)
+    report_state.publish_report_changes()
+    writer = threading.Thread(target=report_state.add_vulnerability_report, args=("new", "low"))
+    with report_state._revision_lock:
+        report["recon_evidence_captures"]["exchange"] = "capture"
+        writer.start()
+        writer.join(0.2)
+        assert writer.is_alive()
+        assert report_state.get_existing_vulnerabilities()[0]["recon_evidence_captures"] == {}
+        report_state.publish_report_changes()
+    writer.join(5)
+    assert not writer.is_alive()
+    reports = report_state.get_existing_vulnerabilities()
+    assert len(reports) == 2
+    assert reports[0]["recon_evidence_captures"] == {
+        "exchange": "capture"
+    }
+
+
+def test_report_telemetry_does_not_block_revisions(
+    report_state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_telemetry(*_args: Any, **_kwargs: Any) -> None:
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr("strix.report.state.posthog.finding", slow_telemetry)
+    monkeypatch.setattr("strix.report.state.scarf.finding", lambda *_args, **_kwargs: None)
+    writer = threading.Thread(target=report_state.add_vulnerability_report, args=("new", "low"))
+    writer.start()
+    try:
+        assert entered.wait(2)
+        assert report_state._revision_lock.acquire(timeout=1)
+        report_state._revision_lock.release()
+    finally:
+        release.set()
+        writer.join(5)
+    assert not writer.is_alive()
+
+
 @pytest.mark.asyncio
 async def test_a_hung_capture_fetch_hits_the_deadline_and_the_report_still_files(
     report_state: ReportState, monkeypatch: pytest.MonkeyPatch

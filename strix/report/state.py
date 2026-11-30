@@ -294,6 +294,9 @@ class ReportState:
 
         self.vulnerability_reports: list[dict[str, Any]] = []
         self._revision_lock = threading.RLock()
+        # Readers cannot take the revision lock: callbacks may wait for a reader.
+        self._report_data_lock = threading.RLock()
+        self._report_snapshot: list[dict[str, Any]] = []
         # Captured exchanges behind a report's proof, by report id then exchange id, for an
         # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
         # so a resumed run starts empty.
@@ -353,6 +356,7 @@ class ReportState:
 
         return self._run_dir
 
+    @_one_writer
     def hydrate_from_run_dir(self) -> None:
         """Reload prior-scan state from ``{run_dir}/`` for resume.
 
@@ -402,8 +406,8 @@ class ReportState:
                 raise RuntimeError(
                     f"vulnerabilities.json at {json_path} is not a list",
                 )
-            self.vulnerability_reports = [r for r in data if isinstance(r, dict)]
-            for r in self.vulnerability_reports:
+            reports = [r for r in data if isinstance(r, dict)]
+            for r in reports:
                 # A finding written before the class was persisted still carries the
                 # metadata of its class, so name the class it always had.
                 if not r.get("finding_class"):
@@ -420,6 +424,9 @@ class ReportState:
                 # changed the title: the heading on disk then needs a rewrite.
                 if isinstance(rid, str) and not stale_md:
                     self._saved_vuln_ids.add(rid)
+            with self._report_data_lock:
+                self.vulnerability_reports = reports
+                self._publish_reports()
             logger.info(
                 "report state hydrated %d vulnerability report(s)",
                 len(self.vulnerability_reports),
@@ -470,103 +477,106 @@ class ReportState:
         agent_id: str | None = None,
         agent_name: str | None = None,
     ) -> str:
-        report_id = self._next_report_id()
+        with self._revision_lock:
+            report_id = self._next_report_id()
 
-        report: dict[str, Any] = {
-            "id": report_id,
-            "title": _clean_title(title),
-            "severity": severity.lower().strip(),
-            "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        }
+            report: dict[str, Any] = {
+                "id": report_id,
+                "title": _clean_title(title),
+                "severity": severity.lower().strip(),
+                "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            }
 
-        if description:
-            report["description"] = description.strip()
-        if impact:
-            report["impact"] = impact.strip()
-        if target:
-            report["target"] = target.strip()
-        if technical_analysis:
-            report["technical_analysis"] = technical_analysis.strip()
-        if poc_description:
-            report["poc_description"] = poc_description.strip()
-        if poc_script_code:
-            report["poc_script_code"] = poc_script_code.strip()
-        if remediation_steps:
-            report["remediation_steps"] = remediation_steps.strip()
-        if evidence:
-            report["evidence"] = evidence.strip()
-        if assumptions:
-            report["assumptions"] = assumptions.strip()
-        if counterevidence:
-            report["counterevidence"] = counterevidence.strip()
-        if confidence:
-            report["confidence"] = confidence.strip().lower()
-        if confidence_rationale:
-            report["confidence_rationale"] = confidence_rationale.strip()
-        if severity_change_conditions:
-            report["severity_change_conditions"] = severity_change_conditions.strip()
-        if fix_effort:
-            report["fix_effort"] = fix_effort.strip().lower()
-        if cvss is not None:
-            report["cvss"] = cvss
-        if cvss_breakdown:
-            report["cvss_breakdown"] = cvss_breakdown
-        if endpoint:
-            report["endpoint"] = endpoint.strip()
-        if method:
-            report["method"] = method.strip()
-        if cve:
-            report["cve"] = cve.strip()
-        if cwe:
-            report["cwe"] = cwe.strip()
-        if no_cwe_reason:
-            report["no_cwe_reason"] = no_cwe_reason.strip()
-        if code_locations:
-            report["code_locations"] = code_locations
-        if http_exchange_ids:
-            report["http_exchange_ids"] = http_exchange_ids
-        if fix_verification:
-            report["fix_verification"] = fix_verification.strip()
-        if fix_pr_body:
-            report["fix_pr_body"] = fix_pr_body.strip()
-        if proof_signal:
-            report["proof_signal"] = proof_signal
-        if auth_role:
-            report["auth_role"] = auth_role
-        if authz_bypass:
-            report["authz_bypass"] = True
-        report["finding_class"] = (finding_class or "dynamic").strip().lower()
-        if dependency_metadata:
-            report["dependency_metadata"] = dependency_metadata
-        if proof_status:
-            report["proof_status"] = proof_status.strip().lower()
-        if proof_status_reason:
-            report["proof_status_reason"] = proof_status_reason.strip()
-        if proof_source:
-            report["proof_source"] = proof_source
-        if capture_integrity_sha256:
-            report["capture_integrity_sha256"] = capture_integrity_sha256
-        if captured_at:
-            report["captured_at"] = captured_at
-        if queue_item_id:
-            report["queue_item_id"] = queue_item_id
-            report["proof_origin"] = "promotion"
-            report["promotion_exchange_ids"] = list(promotion_exchange_ids or http_exchange_ids or [])
-        elif proof_status:
-            report["proof_origin"] = "direct"
-        if suspected_duplicate_of:
-            report["suspected_duplicate_of"] = suspected_duplicate_of
-        if agent_id:
-            report["agent_id"] = agent_id
-        if agent_name:
-            report["agent_name"] = agent_name
-        if agent_id and (class_key := self.agent_class_keys.get(agent_id)):
-            report["class_key"] = class_key
+            if description:
+                report["description"] = description.strip()
+            if impact:
+                report["impact"] = impact.strip()
+            if target:
+                report["target"] = target.strip()
+            if technical_analysis:
+                report["technical_analysis"] = technical_analysis.strip()
+            if poc_description:
+                report["poc_description"] = poc_description.strip()
+            if poc_script_code:
+                report["poc_script_code"] = poc_script_code.strip()
+            if remediation_steps:
+                report["remediation_steps"] = remediation_steps.strip()
+            if evidence:
+                report["evidence"] = evidence.strip()
+            if assumptions:
+                report["assumptions"] = assumptions.strip()
+            if counterevidence:
+                report["counterevidence"] = counterevidence.strip()
+            if confidence:
+                report["confidence"] = confidence.strip().lower()
+            if confidence_rationale:
+                report["confidence_rationale"] = confidence_rationale.strip()
+            if severity_change_conditions:
+                report["severity_change_conditions"] = severity_change_conditions.strip()
+            if fix_effort:
+                report["fix_effort"] = fix_effort.strip().lower()
+            if cvss is not None:
+                report["cvss"] = cvss
+            if cvss_breakdown:
+                report["cvss_breakdown"] = cvss_breakdown
+            if endpoint:
+                report["endpoint"] = endpoint.strip()
+            if method:
+                report["method"] = method.strip()
+            if cve:
+                report["cve"] = cve.strip()
+            if cwe:
+                report["cwe"] = cwe.strip()
+            if no_cwe_reason:
+                report["no_cwe_reason"] = no_cwe_reason.strip()
+            if code_locations:
+                report["code_locations"] = code_locations
+            if http_exchange_ids:
+                report["http_exchange_ids"] = http_exchange_ids
+            if fix_verification:
+                report["fix_verification"] = fix_verification.strip()
+            if fix_pr_body:
+                report["fix_pr_body"] = fix_pr_body.strip()
+            if proof_signal:
+                report["proof_signal"] = proof_signal
+            if auth_role:
+                report["auth_role"] = auth_role
+            if authz_bypass:
+                report["authz_bypass"] = True
+            report["finding_class"] = (finding_class or "dynamic").strip().lower()
+            if dependency_metadata:
+                report["dependency_metadata"] = dependency_metadata
+            if proof_status:
+                report["proof_status"] = proof_status.strip().lower()
+            if proof_status_reason:
+                report["proof_status_reason"] = proof_status_reason.strip()
+            if proof_source:
+                report["proof_source"] = proof_source
+            if capture_integrity_sha256:
+                report["capture_integrity_sha256"] = capture_integrity_sha256
+            if captured_at:
+                report["captured_at"] = captured_at
+            if queue_item_id:
+                report["queue_item_id"] = queue_item_id
+                report["proof_origin"] = "promotion"
+                report["promotion_exchange_ids"] = list(promotion_exchange_ids or http_exchange_ids or [])
+            elif proof_status:
+                report["proof_origin"] = "direct"
+            if suspected_duplicate_of:
+                report["suspected_duplicate_of"] = suspected_duplicate_of
+            if agent_id:
+                report["agent_id"] = agent_id
+            if agent_name:
+                report["agent_name"] = agent_name
+            if agent_id and (class_key := self.agent_class_keys.get(agent_id)):
+                report["class_key"] = class_key
 
-        if self.vulnerability_found_callback:
-            self.vulnerability_found_callback(report)
+            if self.vulnerability_found_callback:
+                self.vulnerability_found_callback(report)
 
-        self.vulnerability_reports.append(report)
+            with self._report_data_lock:
+                self.vulnerability_reports.append(report)
+                self._publish_reports()
         logger.info(f"Added vulnerability report: {report_id} - {title}")
         posthog.finding(severity, cwe=cwe, is_cve=bool(cve))
         scarf.finding(severity, cwe=cwe, is_cve=bool(cve))
@@ -740,8 +750,10 @@ class ReportState:
         old_ids = set(report.get("http_exchange_ids") or [])
         new_ids = set(revised.get("http_exchange_ids") or [])
         self._advance_citation_versions(report_id, old_ids ^ new_ids)
-        report.clear()
-        report.update(revised)
+        with self._report_data_lock:
+            report.clear()
+            report.update(revised)
+            self._publish_reports()
         if not demoting:
             self.save_run_data()
         logger.info(
@@ -766,7 +778,9 @@ class ReportState:
                 # Callers are part-way through resolving a queue item. The run's own record still
                 # takes the class, so the finding is not lost from it.
                 logger.exception("could not announce the class of report %s", report_id)
-        report["class_key"] = class_key
+        with self._report_data_lock:
+            report["class_key"] = class_key
+            self._publish_reports()
         self.save_run_data()
 
     @_one_writer
@@ -909,8 +923,10 @@ class ReportState:
         old_ids = set(report.get("http_exchange_ids") or [])
         new_ids = set(revised.get("http_exchange_ids") or [])
         self._advance_citation_versions(report_id, old_ids ^ new_ids)
-        report.clear()
-        report.update(revised)
+        with self._report_data_lock:
+            report.clear()
+            report.update(revised)
+            self._publish_reports()
         if "http_exchange_ids" in changed:
             self._prune_captures(report_id, changed["http_exchange_ids"])
         self._saved_vuln_ids.discard(report_id)
@@ -966,7 +982,9 @@ class ReportState:
         was_saved = report_id in self._saved_vuln_ids
         history = self._deleted_vulnerability_reports()
 
-        self.vulnerability_reports.remove(report)
+        with self._report_data_lock:
+            self.vulnerability_reports.remove(report)
+            self._publish_reports()
         self._saved_vuln_ids.discard(report_id)
         self.run_record["deleted_vulnerability_reports"] = [*history, entry]
         try:
@@ -977,7 +995,9 @@ class ReportState:
             if self.vulnerability_deleted_callback:
                 self.vulnerability_deleted_callback({**report, "deletion": entry})
         except Exception as exc:
-            self.vulnerability_reports.insert(position, report)
+            with self._report_data_lock:
+                self.vulnerability_reports.insert(position, report)
+                self._publish_reports()
             if was_saved:
                 self._saved_vuln_ids.add(report_id)
             if history:
@@ -1003,8 +1023,16 @@ class ReportState:
         logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
         return report
 
+    def _publish_reports(self) -> None:
+        self._report_snapshot = copy.deepcopy(self.vulnerability_reports)
+
+    def publish_report_changes(self) -> None:
+        """Publish report mutations made by an embedding host under the revision lock."""
+        with self._report_data_lock:
+            self._publish_reports()
+
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
-        return copy.deepcopy(self.vulnerability_reports)
+        return copy.deepcopy(self._report_snapshot)
 
     def record_sdk_usage(
         self,
