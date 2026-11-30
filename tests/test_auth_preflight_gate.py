@@ -703,15 +703,16 @@ def test_redirect_through_login_and_back_to_target_is_refused() -> None:
         def _browser(self, args: tuple[str, ...]) -> _Result:
             result = super()._browser(args)
             if args[:2] == ("open", TARGET):
-                self.requests.insert(0, {"url": LOGIN, "requestId": "0", "status": 302})
+                request = self.requests[-1]["requestId"]
+                self.requests.insert(-1, {"url": LOGIN, "requestId": request, "status": 302})
             return result
 
-    assert _run(LoginHop(), "url_contains:/dashboard")["authenticated"] is False
+    assert _run(LoginHop(), "element_present:Sign out")["authenticated"] is False
 
 
 @pytest.mark.parametrize("status", [300, 302, 401, 403, 500])
 def test_protected_target_requires_success_status(status: int) -> None:
-    result = _run(FakeBrowser(statuses={TARGET: status}), "url_contains:/dashboard")
+    result = _run(FakeBrowser(statuses={TARGET: status}), "element_present:Sign out")
     assert result["authenticated"] is False
 
 
