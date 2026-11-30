@@ -12,6 +12,7 @@ import pytest
 from openai import RateLimitError
 
 from strix.core import runner
+from strix.core.agents import AgentCoordinator
 from strix.core.hooks import BudgetExceededError
 from strix.runtime import session_manager
 
@@ -127,6 +128,50 @@ def test_saved_operator_message_wakes_resumed_interactive_root(
     assert loop["start_parked"] is False
     assert loop["coordinator"].statuses["root"] == "running"
     assert sessions["root"].items == [{"role": "user", "content": "Do not use the network"}]
+
+
+def test_resume_after_exit_at_delivery_snapshot(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    path = tmp_path / "agents.json"
+    path.write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "user", "content": "Continue"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    original = AgentCoordinator.consume_pending
+    saved: dict[str, Any] = {}
+
+    async def exit_after_delivery(self: Any, agent_id: str, **kwargs: Any) -> Any:
+        result = await original(self, agent_id, **kwargs)
+        saved.update(json.loads(path.read_text()))
+        return result
+
+    monkeypatch.setattr(AgentCoordinator, "consume_pending", exit_after_delivery)
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert saved["statuses"]["root"] == "running"
+    assert not saved["mailboxes"].get("root")
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(AgentCoordinator, "consume_pending", original)
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    _scan(None, interactive=True, cleanup_on_exit=False)
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
 
 
 def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_path: Any) -> None:

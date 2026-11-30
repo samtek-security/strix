@@ -925,6 +925,9 @@ async def _run_scan(
             child_instruction = str(scan_config.get("resume_child_instruction") or "").strip()
             async with coordinator._lock:
                 expected_root_status = coordinator.statuses.get(root_id)
+                root_has_pending = coordinator.pending_counts.get(root_id, 0) > 0 or bool(
+                    coordinator.runtimes[root_id].mailbox
+                )
                 root_has_user_message = any(
                     message.get("from") == "user"
                     for message in coordinator.runtimes[root_id].mailbox
@@ -951,6 +954,10 @@ async def _run_scan(
             )
             root_pending = 0
             if not gated_root:
+                if root_has_pending and expected_root_status == "waiting":
+                    await coordinator.prepare_root_resume(root_id, expected_root_status, run=True)
+                    async with coordinator._lock:
+                        expected_root_status = coordinator.statuses.get(root_id)
                 root_pending, _ = await coordinator.consume_pending(root_id, strict=True)
             await _stage_resume_instruction(root_session, resume_instruction)
             for child_id in child_ids:
