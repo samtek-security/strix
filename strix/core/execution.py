@@ -39,6 +39,7 @@ from strix.core.inputs import child_initial_input
 from strix.core.interception import (
     DENY_FIRST_KEY,
     ApprovalGateway,
+    AuditUnavailableError,
     InterceptionDecision,
     ask_deadline_at_from_context,
     ask_timeout_from_context,
@@ -372,23 +373,22 @@ def _approval_request(
     return gateway.request(**kwargs)
 
 
-def _record_expired_ask(
+async def _record_expired_ask(
     gateway: ApprovalGateway, decision: InterceptionDecision, tool_name: str, input_text: str
 ) -> None:
     record_expired = getattr(gateway, "record_expired_ask", None)
     if not callable(record_expired):
-        logger.warning("interception ask: gateway cannot record timeout for %s", tool_name)
-        return
+        raise AuditUnavailableError("interception ask: gateway cannot durably record timeout")
     try:
-        record_expired(
+        await record_expired(
             dedup_key=_dedup_key(tool_name, input_text),
             tool_name=tool_name,
             tool_input_summary=_bounded_summary(input_text),
             rule_id=decision.rule.id,
             rule_description=decision.rule.description,
         )
-    except Exception:
-        logger.exception("interception ask: could not enqueue timeout for %s", tool_name)
+    except Exception as exc:
+        raise AuditUnavailableError("interception ask: timeout audit unavailable") from exc
 
 
 async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct outcome
@@ -418,7 +418,7 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     """
     if timeout <= 0:
         logger.warning("interception ask for %s denied at once: no time left to wait", tool_name)
-        _record_expired_ask(gateway, decision, tool_name, input_text)
+        await _record_expired_ask(gateway, decision, tool_name, input_text)
         return "denied"
     deadline = time.monotonic() + timeout
     try:

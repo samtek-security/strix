@@ -271,6 +271,10 @@ def evaluate(
 ApprovalStatus = Literal["pending", "approved", "denied"]
 
 
+class AuditUnavailableError(RuntimeError):
+    """An interception decision could not be durably handed off for audit."""
+
+
 class ApprovalGateway(Protocol):
     """Recon-specific transport for an "ask" rule's human round trip.
 
@@ -307,7 +311,7 @@ class ApprovalGateway(Protocol):
 
     async def close_timeout(self, approval_id: str) -> None: ...
 
-    def record_expired_ask(
+    async def record_expired_ask(
         self,
         *,
         dedup_key: str,
@@ -316,7 +320,7 @@ class ApprovalGateway(Protocol):
         rule_id: str,
         rule_description: str,
     ) -> None:
-        """Enqueue a system timeout without blocking or opening an approval."""
+        """Durably hand off a system timeout, or raise if the handoff fails."""
         ...
 
 
