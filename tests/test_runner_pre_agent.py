@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 from typing import Any
 
 import httpx
@@ -80,6 +81,52 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     monkeypatch.setattr(runner, "run_agent_loop", _loop)
     monkeypatch.setattr(runner, "_run_coverage_on_exit", _coverage)
     return record
+
+
+def test_saved_operator_message_wakes_resumed_interactive_root(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Session:
+        def __init__(self) -> None:
+            self.items: list[Any] = []
+
+        async def add_items(self, items: list[Any]) -> None:
+            self.items.extend(items)
+
+        def close(self) -> None:
+            pass
+
+    sessions: dict[str, Session] = {}
+    monkeypatch.setattr(
+        runner, "open_agent_session", lambda aid, _path: sessions.setdefault(aid, Session())
+    )
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "user", "content": "Do not use the network"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
+    assert sessions["root"].items == [{"role": "user", "content": "Do not use the network"}]
 
 
 def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(

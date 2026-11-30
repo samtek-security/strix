@@ -685,12 +685,15 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
         return result
 
     while True:
-        await coordinator.wait_for_restored_budget(agent_id)
-        timeout, wait_generation = await _waiting_timer(coordinator, agent_id)
-        try:
-            woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
-        except asyncio.CancelledError:
-            return result
+        resumed_budget = await coordinator.wait_for_restored_budget(agent_id)
+        if resumed_budget:
+            woke = True
+        else:
+            timeout, wait_generation = await _waiting_timer(coordinator, agent_id)
+            try:
+                woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
+            except asyncio.CancelledError:
+                return result
 
         if coordinator.budget_stopped:
             await coordinator.set_status(agent_id, "stopped")
@@ -705,7 +708,7 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
             # auto-resume is not: it must not hand a wedged agent a fresh budget.
             await coordinator.reset_recovery(agent_id)
             await coordinator.reset_idle_resumes(agent_id)
-        else:
+        elif not resumed_budget:
             expiry = await coordinator.expire_wait(
                 agent_id, wait_generation, _MAX_IDLE_AUTO_RESUMES
             )
@@ -1672,6 +1675,9 @@ async def _start_child_runner(
             logger.info("child %s stopped after reaching the scan budget limit", child_id)
         except SubagentBudgetReservedError:
             logger.info("child %s stopped at the sub-agent budget reserve", child_id)
+        except Exception as exc:
+            if await coordinator.fail_active(child_id, error=request_log.failure_text(exc)):
+                logger.exception("child %s loop failed before reaching a terminal state", child_id)
         finally:
             if not coordinator.is_shutting_down:
                 await _notify_parent_on_exit(coordinator, child_id)

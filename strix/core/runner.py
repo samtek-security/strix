@@ -931,7 +931,7 @@ async def _run_scan(
                     if coordinator.parent_of.get(aid) is not None
                     and (interactive or status in {"running", "waiting", "budget_paused"})
                 ]
-            await coordinator.consume_pending(root_id, strict=True)
+            root_pending, _ = await coordinator.consume_pending(root_id, strict=True)
             await _stage_resume_instruction(root_session, resume_instruction)
             for child_id in child_ids:
                 child_session = open_agent_session(child_id, agents_db)
@@ -941,7 +941,9 @@ async def _run_scan(
                 if child_instruction:
                     await _stage_resume_instruction(child_session, child_instruction)
             await coordinator.prepare_root_resume(
-                root_id, expected_root_status, run=bool(not interactive or resume_instruction)
+                root_id,
+                expected_root_status,
+                run=bool(not interactive or resume_instruction or root_pending),
             )
             resume_ready = True
             await respawn_subagents(

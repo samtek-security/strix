@@ -485,8 +485,12 @@ class AgentCoordinator:
             elif run:
                 self._set_running_locked(agent_id)
 
-    async def wait_for_restored_budget(self, agent_id: str) -> None:
-        """Wait for an explicit budget resume without consuming queued messages."""
+    async def wait_for_restored_budget(self, agent_id: str) -> bool:
+        """Wait for an explicit budget resume without consuming queued messages.
+
+        Returns True when this call moved the agent back to running, so its
+        driver can resume the parked turn instead of waiting for unrelated mail.
+        """
         while True:
             async with self._lock:
                 if (
@@ -494,13 +498,24 @@ class AgentCoordinator:
                     or self._budget_stopped
                     or (self._reserve_stopped and self.parent_of.get(agent_id) is not None)
                 ):
-                    return
+                    return False
                 if not self._budget_paused:
                     self._set_running_locked(agent_id)
-                    return
+                    return True
                 wake = self.runtimes.setdefault(agent_id, AgentRuntime()).wake
                 wake.clear()
             await wake.wait()
+
+    async def fail_active(self, agent_id: str, *, error: str) -> bool:
+        """Settle an active agent as failed without overwriting a concurrent stop."""
+        async with self._lock:
+            if self.statuses.get(agent_id) not in ACTIVE_STATUSES:
+                return False
+            self._set_status_locked(agent_id, "failed", error=error)
+            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.set()
+        logger.info("agent.status %s=failed", agent_id)
+        await self._maybe_snapshot()
+        return True
 
     async def resume_silent_user_wait(self, agent_id: str) -> bool:
         """Undo a park on the user, unless the agent's state has moved on since.
