@@ -961,7 +961,7 @@ async def _run_scan(
                 await coordinator.reset_idle_resumes(root_id)
             if (
                 interactive
-                and resume_instruction
+                and (resume_instruction or root_has_user_message)
                 and coordinator.budget_paused
                 and not coordinator.operator_paused
                 and budget_policy != "pause"
