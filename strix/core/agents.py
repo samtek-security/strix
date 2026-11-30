@@ -458,6 +458,7 @@ class AgentCoordinator:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if guard_stopped_start and self.statuses.get(agent_id) == "stopped":
                 runtime.resumable = False
+                runtime.turn_settled.set()
                 if session is not None:
                     runtime.session = session
                 return False
@@ -949,11 +950,21 @@ class AgentCoordinator:
             return count, []
         return count, items
 
+    def _awaiting_stopped_runner_locked(self, agent_id: str, runtime: AgentRuntime) -> bool:
+        return (
+            runtime.guard_stopped_start
+            and self.statuses.get(agent_id) == "stopped"
+            and runtime.task is None
+        )
+
     async def _consume_strict(self, agent_id: str, *, include_items: bool) -> tuple[int, list[Any]]:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if agent_id in self._protected_inflight:
                 raise RuntimeError("Agent mailbox delivery is already in progress")
+            if self._awaiting_stopped_runner_locked(agent_id, runtime):
+                return 0, []
+            stop_epoch = runtime.stop_epoch
             queued = list(runtime.mailbox)
             count = max(self.pending_counts.get(agent_id, 0), len(queued))
             if not count:
@@ -980,17 +991,7 @@ class AgentCoordinator:
                     else:
                         await session.add_items(items)
             async with self._lock:
-                if runtime.mailbox[: len(queued)] != queued:
-                    raise RuntimeError("Agent mailbox changed during delivery")
-                before_count = self.pending_counts.get(agent_id, 0)
-                del runtime.mailbox[: len(queued)]
-                self.pending_counts[agent_id] = max(0, before_count - count)
-                try:
-                    self._write_snapshot(self._snapshot_locked())
-                except BaseException:
-                    runtime.mailbox = queued + runtime.mailbox
-                    self.pending_counts[agent_id] = before_count
-                    raise
+                self._finish_mailbox_delivery_locked(agent_id, runtime, queued, count, stop_epoch)
         finally:
             async with self._lock:
                 self._protected_inflight.discard(agent_id)
@@ -1001,7 +1002,9 @@ class AgentCoordinator:
     ) -> tuple[int, list[Any]]:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            if agent_id in self._protected_inflight:
+            if agent_id in self._protected_inflight or self._awaiting_stopped_runner_locked(
+                agent_id, runtime
+            ):
                 return 0, []
             queued = list(runtime.mailbox)
             count = max(self.pending_counts.get(agent_id, 0), len(queued))
@@ -1034,7 +1037,7 @@ class AgentCoordinator:
             async with session_write_lock(session):
                 inserted = await session.add_protected_messages(items, ids)
             async with self._lock:
-                self._finish_protected_delivery_locked(agent_id, runtime, queued, count, stop_epoch)
+                self._finish_mailbox_delivery_locked(agent_id, runtime, queued, count, stop_epoch)
         except BaseException:
             async with self._lock:
                 if self.statuses.get(agent_id) == "stopped":
@@ -1045,7 +1048,7 @@ class AgentCoordinator:
                 self._protected_inflight.discard(agent_id)
         return count, inserted if include_items else []
 
-    def _finish_protected_delivery_locked(
+    def _finish_mailbox_delivery_locked(
         self,
         agent_id: str,
         runtime: AgentRuntime,
@@ -1054,7 +1057,7 @@ class AgentCoordinator:
         stop_epoch: int,
     ) -> None:
         if runtime.mailbox[: len(queued)] != queued:
-            raise RuntimeError("protected mailbox changed during delivery")
+            raise RuntimeError("Agent mailbox changed during delivery")
         before_count = self.pending_counts.get(agent_id, 0)
         before_cutoff = runtime.stop_pending_count
         before_status = self.statuses.get(agent_id)

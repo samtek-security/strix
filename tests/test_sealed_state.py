@@ -564,3 +564,31 @@ async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
         conn.execute("INSERT INTO unsealed_session_format VALUES (1)")
     with pytest.raises(ValueError, match="database marker"):
         open_agent_session("root", db)
+
+
+async def test_restored_startup_stop_keeps_followup_until_child_runs(tmp_path):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        graph = tmp_path / "agents.json"
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "root", None)
+        await coordinator.register("child", "child", "root")
+        await coordinator.attach_runtime(
+            "child", task=asyncio.current_task(), resumable=True, guard_stopped_start=True
+        )
+        await coordinator.request_stop("child")
+        assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+        restored = AgentCoordinator()
+        restored.set_snapshot_path(graph)
+        await restored.restore(json.loads(read_snapshot(graph)))
+        session = open_agent_session("child", tmp_path / "agents.db")
+        await restored.attach_runtime("child", session=session)
+        await restored.prepare_child_resume("child")
+        assert await restored.consume_pending("child", strict=True) == (0, [])
+        assert restored.pending_counts["child"] == 1
+        await restored.attach_runtime("child", task=asyncio.current_task(), resumable=True)
+        assert await restored.wait_for_message("child", timeout=0.1)
+        assert await restored.start_cycle("child")
+        assert await restored.consume_pending("child", strict=True) == (1, [])
+        assert (await session.get_items())[-1]["content"].endswith("Continue")
+        session.close()

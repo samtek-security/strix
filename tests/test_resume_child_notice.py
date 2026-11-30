@@ -389,3 +389,50 @@ async def test_interactive_startup_stop_processes_accepted_followup(tmp_path, mo
         await task
     assert (await session.get_items())[-1]["content"].endswith("Continue")
     session.close()
+
+
+@pytest.mark.asyncio
+async def test_strict_delivery_advances_startup_stop_cutoff(tmp_path):
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    session = execution.open_agent_session("child", tmp_path / "agents.db")
+    await coordinator.attach_runtime(
+        "child",
+        session=session,
+        task=asyncio.current_task(),
+        resumable=True,
+        guard_stopped_start=True,
+    )
+    assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
+    await coordinator.request_stop("child")
+    assert await coordinator.consume_pending("child", strict=True) == (1, [])
+    assert coordinator.runtimes["child"].stop_pending_count == 0
+    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+    assert await coordinator.wait_for_message("child", timeout=0.1)
+    assert await coordinator.start_cycle("child")
+    await coordinator.consume_pending("child", strict=True)
+    assert (await session.get_items())[-1]["content"].endswith("Continue")
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_before_specialist_attachment_releases_slot(monkeypatch):
+    monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", "1")
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    assert (
+        await coordinator.register_specialist(
+            "child", "child", "root", task="test", skills=[], class_key=None
+        )
+        is None
+    )
+    await coordinator.request_stop("child")
+    assert not await coordinator.attach_runtime("child", guard_stopped_start=True)
+    assert await coordinator.join_stopped("child", timeout=0.01)
+    assert (
+        await coordinator.register_specialist(
+            "next", "next", "root", task="test", skills=[], class_key=None
+        )
+        is None
+    )
