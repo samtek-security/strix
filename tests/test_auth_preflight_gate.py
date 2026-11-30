@@ -879,3 +879,27 @@ def test_pending_landing_rejects_stale_url_proof() -> None:
     result = _run(PendingLanding(), "url_contains:/dashboard")
     assert result["checks"]["success_condition"] is True
     assert result["authenticated"] is False
+
+
+@pytest.mark.parametrize("kind", ["matching_iframe", "pending_elsewhere"])
+def test_ambiguous_document_log_rejects_stale_url_proof(kind: str) -> None:
+    class AmbiguousLanding(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                if kind == "matching_iframe":
+                    log["data"]["requests"] = [
+                        {"url": TARGET + "/initial", "requestId": "top", "status": 200},
+                        {"url": self.url, "requestId": "frame", "status": 200},
+                    ]
+                else:
+                    log["data"]["requests"].append(
+                        {"url": TARGET + "/next", "requestId": "pending"}
+                    )
+                return _Result(json.dumps(log))
+            return result
+
+    result = _run(AmbiguousLanding(), "url_contains:/dashboard")
+    assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False

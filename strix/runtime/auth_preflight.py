@@ -365,10 +365,20 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
         denied = next((status for status in statuses if not 200 <= status < 400), None)
         if denied is not None:
             return denied, True
-        matches = [d for d in documents if _page_of(d.get("url", "")) == page]
-        if not matches or "status" not in matches[-1]:
+        if not documents:
             return None, False
-        return int(matches[-1]["status"]), True
+        if len(documents) > 1:
+            request_id = documents[0].get("requestId")
+            if not isinstance(request_id, str) or not request_id:
+                return None, False
+            if any(d.get("requestId") != request_id for d in documents[1:]):
+                return None, False
+        document = documents[-1]
+        if "status" not in document:
+            return None, False
+        if _page_of(document.get("url", "")) != page:
+            return None, False
+        return int(document["status"]), True
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, False
 
