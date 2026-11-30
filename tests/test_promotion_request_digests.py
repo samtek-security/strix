@@ -301,3 +301,57 @@ async def test_a_direct_report_with_agent_evidence_never_carries_a_claim(
     report = rs.vulnerability_reports[0]
     assert "evidence_source" not in report and "request_digests" not in report
     assert host == []
+
+
+@pytest.mark.parametrize(
+    ("verified", "captured", "source"),
+    [
+        (True, True, "proxy_history"),
+        (True, False, "gateway_capture"),
+        (False, True, "gateway_capture"),
+    ],
+)
+def test_only_a_verified_gateway_capture_claims(
+    verified: bool, captured: bool, source: str, host: list[str]
+) -> None:
+    claim = ex._capture_claim(
+        verified=verified, captured=captured, source=source, endpoint=_SECRET_ENDPOINT
+    )
+    assert claim == {"request_digests": None, "evidence_source": None}
+    assert host == []
+
+
+def test_without_an_endpoint_argument_nothing_redacted_is_stated(host: list[str]) -> None:
+    claim = ex._capture_claim(verified=True, captured=True, source="gateway_capture", endpoint=None)
+    assert claim == {"request_digests": None, "evidence_source": "gateway_capture"}
+    assert host == [], "a queued item's stored endpoint is already redacted"
+
+
+def _claimed_report(rs: ReportState) -> str:
+    return rs.add_vulnerability_report(
+        title="SQLi",
+        severity="high",
+        endpoint="/x",
+        method="POST",
+        evidence="E",
+        proof_status="exploited",
+        http_exchange_ids=["trigger"],
+        request_digests={"path": "1" * 64, "query": "2" * 64},
+        evidence_source="gateway_capture",
+    )
+
+
+def test_an_appended_baseline_keeps_the_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rs = ReportState("run")
+    report_id = _claimed_report(rs)
+    revised = rs.update_vulnerability_report(
+        report_id, {"http_exchange_ids": ["trigger", "baseline"]}
+    )
+    assert revised is not None
+    assert revised["evidence_source"] == "gateway_capture" and "request_digests" in revised
+    swapped = rs.update_vulnerability_report(report_id, {"http_exchange_ids": ["other"]})
+    assert swapped is not None
+    assert "evidence_source" not in swapped and "request_digests" not in swapped

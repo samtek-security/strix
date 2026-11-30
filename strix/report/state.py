@@ -670,6 +670,8 @@ class ReportState:
         new_ids = changed.get("http_exchange_ids")
         if new_ids is not None and new_ids[: len(cited)] != cited:
             replaced_primaries.add("target")
+        # A baseline appended after the cited trigger leaves the proof, and so its claim, intact.
+        appended = bool(cited) and new_ids is not None and new_ids[: len(cited)] == cited
         superseded = {
             dependent
             for primary, dependents in _DEPENDENT_REPORT_FIELDS.items()
@@ -677,6 +679,7 @@ class ReportState:
             for dependent in dependents
             if dependent not in changed
             and not (dependent in _CAPTURE_FIELDS and fields.get(dependent))
+            and not (dependent in _CAPTURE_CLAIM and primary == "http_exchange_ids" and appended)
             # Restating the signal says it still describes the new proof.
             and not (dependent in _PROOF_BOUND_FIELDS and fields.get("proof_signal"))
             and report.get(dependent) not in (None, "", [], {})
