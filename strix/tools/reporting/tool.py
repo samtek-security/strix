@@ -9,6 +9,7 @@ review what's been filed so far across the whole scan.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -942,25 +943,27 @@ def _cited_ids(report_id: str) -> list[str]:
 
 
 async def _capture_added_proof(
-    ctx: RunContextWrapper, report_id: str, added: list[str], revision: int
+    ctx: RunContextWrapper, report_id: str, added: list[str], versions: dict[str, int]
 ) -> None:
     """Retain verified captures only while their scheduling citation remains current."""
+    from strix.report.state import get_global_report_state
     from strix.tools.exploitation.tool import keep_proof_captures
+
+    state = get_global_report_state()
+    if state is None:
+        return
 
     def valid(exchange_id: str) -> bool:
         report = _report_by_id(report_id)
-        history = report.get("update_history") or []
         return bool(
             report.get("proof_status") == "exploited"
             and exchange_id in (report.get("http_exchange_ids") or [])
-            and not any(
-                not isinstance(entry, dict) or "http_exchange_ids" in entry.get("fields", [])
-                for entry in history[revision:]
-            )
+            and state._citation_versions.get((report_id, exchange_id), 0) == versions[exchange_id]
         )
 
     if added:
         await keep_proof_captures(ctx, report_id, added, check=True, valid=valid)
+
 
 
 def _do_update(
@@ -1189,23 +1192,28 @@ def _merge_stronger_proof(
     matched = next((r for r in existing if r.get("id") == duplicate_id), None)
     if matched is None or not _proof_is_stronger(proof.get("proof_status"), matched):
         return None, None
-    # A gateway capture proves nothing until its hash verified, so it cannot promote a lead.
     if proof.get("proof_source") == "gateway_capture" and not (
         proof.get("capture_integrity_sha256") and proof.get("captured_at")
     ):
         return None, None
-    if not _same_identity(report_fields, report_fields.get("cwe"), matched):
-        return None, duplicate_id
-    merged = report_state.merge_proof_into_report(
-        duplicate_id,
-        proof,
-        merged_from_queue_item=queue_item_id,
-        merged_by_agent_id=agent_id,
-        merged_by_agent_name=agent_name,
-        expected_revision=len(matched.get("update_history") or []),
-    )
+    with report_state._revision_lock:
+        current = next(
+            (r for r in report_state.vulnerability_reports if r.get("id") == duplicate_id), None
+        )
+        if current is None or not _proof_is_stronger(proof.get("proof_status"), current):
+            return {"success": False, "retriable": True, "error": "Report changed; retry."}, None
+        if not _same_identity(report_fields, report_fields.get("cwe"), current):
+            return None, duplicate_id
+        merged = report_state.merge_proof_into_report(
+            duplicate_id,
+            proof,
+            merged_from_queue_item=queue_item_id,
+            merged_by_agent_id=agent_id,
+            merged_by_agent_name=agent_name,
+            expected_revision=len(current.get("update_history") or []),
+        )
     if merged is None:
-        return None, None
+        return {"success": False, "retriable": True, "error": "Report changed; retry filing."}, None
     return {
         "success": True,
         "message": f"Stronger proof merged into existing report '{duplicate_id}'",
@@ -2299,11 +2307,22 @@ async def update_vulnerability_report(
             agent_id=agent_id,
             agent_name=agent_name,
         )
-        cited_after = _cited_ids(report_id)
-        report_after = _report_by_id(report_id)
-        retention_revision = len(report_after.get("update_history") or [])
-    if result.get("success") and cited_after != cited_before and cited_after:
-        await _capture_added_proof(ctx, report_id, cited_after, retention_revision)
+        with state._revision_lock if state is not None else contextlib.nullcontext():
+            cited_after = _cited_ids(report_id)
+            pending = []
+            versions: dict[str, int] = {}
+            if state is not None and result.get("success"):
+                saved = state.proof_captures.get(report_id, {})
+                if cited_after != cited_before:
+                    pending = [item for item in cited_after if item not in cited_before]
+                elif proof:
+                    pending = [
+                        item for item in cited_after if not saved.get(item, {}).get("request")
+                    ]
+                versions = {item: state._citation_versions.get((report_id, item), 0)
+                            for item in pending}
+    if pending:
+        await _capture_added_proof(ctx, report_id, pending, versions)
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
 

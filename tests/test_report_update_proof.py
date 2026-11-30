@@ -934,7 +934,9 @@ async def test_capture_retention_does_not_hold_report_lock(
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def retain(_ctx: Any, _report_id: str, _added: list[str], _revision: int) -> None:
+    async def retain(
+        _ctx: Any, _report_id: str, _added: list[str], _revision: dict[str, int]
+    ) -> None:
         entered.set()
         await release.wait()
 
@@ -1297,3 +1299,76 @@ async def test_gateway_missing_lookup_runs_while_another_stalls(
     ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
     assert ids is None
     assert "not found" in reason
+
+async def test_appending_capture_does_not_refetch_existing_pair(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state.proof_captures["vuln-0001"] = {
+        _GOOD: {"request": "old request", "response": "old response"},
+    }
+    fetched = []
+
+    async def fetch(_ctx: Any, request_id: str, *, require_integrity: bool = False) -> Any:
+        assert require_integrity
+        fetched.append(request_id)
+        return "new request", "new response"
+
+    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
+    assert result["success"] is True
+    assert fetched == [_OTHER]
+    assert state.proof_captures["vuln-0001"][_GOOD]["request"] == "old request"
+
+
+async def test_same_ids_revalidation_reschedules_pending_capture(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fetch(_ctx: Any, request_id: str, *, require_integrity: bool = False) -> Any:
+        nonlocal calls
+        assert require_integrity
+        if request_id == _OTHER:
+            calls += 1
+            if calls == 1:
+                entered.set()
+                await release.wait()
+                return None, None
+        return "request", "response"
+
+    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
+    first = asyncio.create_task(_update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        result = await _update({_GOOD, _OTHER}, poc_description="Revalidated steps")
+        assert result["success"] is True
+        assert calls == 2
+    finally:
+        release.set()
+        await first
+    assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "request"
+
+
+async def test_merge_rechecks_changed_report_and_keeps_new_proof(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    report["cwe"] = "CWE-89"
+    snapshot = state.get_existing_vulnerabilities()
+    state.update_vulnerability_report(report["id"], {"impact": "New impact"})
+    result, _ = reporting_tool._merge_stronger_proof(
+        state,
+        snapshot,
+        report["id"],
+        {"target": report["target"], "endpoint": report["endpoint"], "method": report["method"],
+         "cwe": "CWE-89"},
+        proof={"proof_status": "exploited", "proof_source": "proxy_history",
+               "http_exchange_ids": ["1"], "evidence": "New proof"},
+        queue_item_id=None,
+        agent_id=None,
+        agent_name=None,
+    )
+    assert result and result["success"] is True
+    assert report["impact"] == "New impact"
+    assert report["evidence"] == "New proof"

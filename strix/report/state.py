@@ -1,4 +1,5 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+import copy
 import functools
 import json
 import logging
@@ -297,6 +298,7 @@ class ReportState:
         # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
         # so a resumed run starts empty.
         self.proof_captures: dict[str, dict[str, dict[str, str]]] = {}
+        self._citation_versions: dict[tuple[str, str], int] = {}
         self.final_scan_result: str | None = None
         # agent id -> the vulnerability class its parent spawned it to work on
         self.agent_class_keys: dict[str, str] = {}
@@ -735,6 +737,9 @@ class ReportState:
                 raise
         elif self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
+        old_ids = set(report.get("http_exchange_ids") or [])
+        new_ids = set(revised.get("http_exchange_ids") or [])
+        self._advance_citation_versions(report_id, old_ids ^ new_ids)
         report.clear()
         report.update(revised)
         if not demoting:
@@ -770,6 +775,11 @@ class ReportState:
         report = next((r for r in self.vulnerability_reports if r.get("id") == report_id), {})
         if exchange_id in (report.get("http_exchange_ids") or []):
             self.proof_captures.setdefault(report_id, {})[exchange_id] = entry
+
+    def _advance_citation_versions(self, report_id: str, changed: set[str]) -> None:
+        for exchange_id in changed:
+            key = (report_id, exchange_id)
+            self._citation_versions[key] = self._citation_versions.get(key, 0) + 1
 
     def _prune_captures(self, report_id: str, exchange_ids: list[str]) -> None:
         pairs = self.proof_captures.get(report_id, {})
@@ -896,6 +906,9 @@ class ReportState:
 
         if self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
+        old_ids = set(report.get("http_exchange_ids") or [])
+        new_ids = set(revised.get("http_exchange_ids") or [])
+        self._advance_citation_versions(report_id, old_ids ^ new_ids)
         report.clear()
         report.update(revised)
         if "http_exchange_ids" in changed:
@@ -991,7 +1004,7 @@ class ReportState:
         return report
 
     def get_existing_vulnerabilities(self) -> list[dict[str, Any]]:
-        return list(self.vulnerability_reports)
+        return copy.deepcopy(self.vulnerability_reports)
 
     def record_sdk_usage(
         self,
