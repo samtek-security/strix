@@ -484,8 +484,18 @@ def test_no_code_is_typed_without_exactly_one_code_page(counts: dict[str, int]) 
 
 def test_in_place_login_accepts_a_success_element_without_a_visible_login_form() -> None:
     browser = FakeBrowser(after_login=LOGIN)
-    result = asyncio.run(ap.preflight_role(browser, {"role": "admin", "login_url": LOGIN,
-        "success_condition": "element_present:Sign out", "username": "a"}, target_url=LOGIN))
+    result = asyncio.run(
+        ap.preflight_role(
+            browser,
+            {
+                "role": "admin",
+                "login_url": LOGIN,
+                "success_condition": "element_present:Sign out",
+                "username": "a",
+            },
+            target_url=LOGIN,
+        )
+    )
     assert result["authenticated"] is True
 
 
@@ -515,3 +525,67 @@ def test_redirect_to_login_route_stays_unconfirmed() -> None:
 
 def test_login_route_comparison_includes_origin() -> None:
     assert not ap._on_login_page(TARGET + "/", "https://idp.example.test/")
+
+
+def test_in_place_login_rejects_redirect_to_another_fragment() -> None:
+    target = TARGET + "/#/dashboard"
+    login = TARGET + "/#/login"
+    browser = FakeBrowser(after_login=target, redirects={target: login})
+    flow = {
+        "role": "admin",
+        "login_url": login,
+        "success_condition": "element_present:Sign out",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
+    assert result["authenticated"] is False
+
+
+@pytest.mark.parametrize(
+    ("actual", "configured"),
+    [
+        ("https://example.test/custom", "https://example.test:443/custom"),
+        ("http://example.test/custom", "http://example.test:80/custom"),
+    ],
+)
+def test_login_origin_normalizes_default_ports(actual: str, configured: str) -> None:
+    assert ap._on_login_page(actual, configured)
+    assert not ap._url_contains(actual, "custom", configured)
+
+
+def test_visible_form_query_includes_form_associated_passwords() -> None:
+    assert 'document.querySelectorAll("input[type=password]")' in ap._LOGIN_FORM_JS
+    assert "x.form &&" in ap._LOGIN_FORM_JS
+
+
+def test_in_place_login_accepts_fresh_api_proof() -> None:
+    browser = FakeBrowser(after_login=LOGIN)
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "api_ok:/api/me",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
+    assert result["authenticated"] is True
+    assert len([c for c in browser.sent("open") if c[1] == LOGIN + "/api/me"]) == 2
+
+
+def test_in_place_login_rejects_api_proof_that_turns_stale() -> None:
+    class StaleAPI(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            if args[:2] == ("open", LOGIN + "/api/me"):
+                count = sum(c[3:5] == args[:2] for c in self.calls)
+                if count > 1:
+                    self.statuses[LOGIN + "/api/me"] = 401
+            return super()._browser(args)
+
+    browser = StaleAPI(after_login=LOGIN)
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "api_ok:/api/me",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
+    assert result["authenticated"] is False
