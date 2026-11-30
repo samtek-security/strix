@@ -2393,3 +2393,23 @@ async def test_failed_inflight_handoff_overrides_root_success() -> None:
     release.set()
     with pytest.raises(AuditUnavailableError, match="timeout audit unavailable"):
         await asyncio.wait_for(run, 5)
+
+
+@pytest.mark.asyncio
+async def test_completed_root_signals_shutdown_before_joining_descendants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator = AgentCoordinator()
+    joined = False
+
+    async def join(_root_id: str) -> None:
+        nonlocal joined
+        assert coordinator.shutdown_requested
+        joined = True
+
+    async def root() -> None:
+        return None
+
+    monkeypatch.setattr(coordinator, "cancel_descendants", join)
+    await runner._run_root_until_fatal(coordinator, root(), "root")
+    assert joined

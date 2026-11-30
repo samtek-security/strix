@@ -1204,6 +1204,13 @@ class ReportState:
         self._sync_llm_usage_record()
         self._save_artifacts()
 
+    @_one_writer
+    def record_audit_failure(self) -> None:
+        self.end_time = datetime.now(UTC).isoformat()
+        self.run_record["end_time"] = self.end_time
+        self.run_record["status"] = "failed"
+        self.save_run_data()
+
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)
 

@@ -463,8 +463,7 @@ async def _run_root_until_fatal(
         if isinstance(exc, AuditUnavailableError):
             coordinator.fail_scan(exc)
     finally:
-        if not root.done():
-            coordinator.request_shutdown()
+        coordinator.request_shutdown()
         for task in (root, fatal):
             if not task.done() and not task.cancelling():
                 task.cancel()
@@ -1241,6 +1240,11 @@ async def _run_scan(
             if cleanup_on_exit:
                 logger.info("Tearing down sandbox session for scan %s", scan_id)
                 await session_manager.cleanup(scan_id)
+            if audit_failed:
+                report_state = get_global_report_state()
+                if report_state is not None:
+                    with contextlib.suppress(Exception):
+                        report_state.record_audit_failure()
             if not scan_cancelled:
                 _save_stop_artifacts()
             # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase

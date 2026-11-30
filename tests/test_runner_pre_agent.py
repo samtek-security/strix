@@ -17,6 +17,7 @@ from strix.core import runner
 from strix.core.agents import AgentCoordinator
 from strix.core.hooks import BudgetExceededError
 from strix.core.interception import AuditUnavailableError
+from strix.report.state import ReportState
 from strix.runtime import session_manager
 
 
@@ -683,3 +684,26 @@ def test_cancellation_during_passive_capture_preserves_audit_failure(
         _scan(None, run_coverage_worker_on_exit=True)
     assert seen["traffic_captured"]
     assert not seen.get("coverage_ran")
+
+
+@pytest.mark.parametrize("initial_status", ["running", "completed"])
+def test_audit_failure_persists_failed_status(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, initial_status: str
+) -> None:
+    assert seen["bundle"]
+    state = ReportState("pre-agent")
+    state._run_dir = tmp_path
+    state.run_record["status"] = initial_status
+    state.vulnerability_reports = []
+    monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    with pytest.raises(AuditUnavailableError):
+        _scan(None)
+
+    record = json.loads((tmp_path / "run.json").read_text())
+    assert record["status"] == "failed"
+    assert record["end_time"] is not None
