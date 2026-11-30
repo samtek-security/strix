@@ -937,9 +937,16 @@ async def _run_scan(
                 child_session = open_agent_session(child_id, agents_db)
                 sessions_to_close.append(child_session)
                 await coordinator.attach_runtime(child_id, session=child_session)
-                await coordinator.consume_pending(child_id, strict=True)
                 if child_instruction:
                     await _stage_resume_instruction(child_session, child_instruction)
+                if interactive and (
+                    child_instruction or coordinator.pending_counts.get(child_id, 0) > 0
+                ):
+                    await coordinator.prepare_child_resume(child_id)
+                await coordinator.consume_pending(child_id, strict=True)
+            if resume_instruction or root_pending:
+                await coordinator.reset_recovery(root_id)
+                await coordinator.reset_idle_resumes(root_id)
             if (
                 interactive
                 and resume_instruction

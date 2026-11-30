@@ -485,6 +485,14 @@ class AgentCoordinator:
             elif run:
                 self._set_running_locked(agent_id)
 
+    async def prepare_child_resume(self, agent_id: str) -> None:
+        async with self._lock:
+            if self.statuses.get(agent_id) == "waiting" and not self._budget_paused:
+                self._set_running_locked(agent_id)
+                self.recovery_counts.pop(agent_id, None)
+                self.idle_resume_counts.pop(agent_id, None)
+        await self._maybe_snapshot()
+
     async def wait_for_restored_budget(self, agent_id: str) -> bool:
         """Wait for an explicit budget resume without consuming queued messages.
 

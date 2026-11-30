@@ -149,6 +149,47 @@ def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_p
     assert "coverage_ran" not in seen
 
 
+def test_saved_messages_wake_children_and_reset_root_recovery(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    observed: dict[str, Any] = {}
+
+    async def capture_children(**kwargs: Any) -> None:
+        coordinator = kwargs["coordinator"]
+        observed["status"] = coordinator.statuses["child"]
+        observed["mail"] = coordinator.runtimes["child"].session.items[:]
+        observed["recovery"] = dict(coordinator.recovery_counts)
+        observed["idle"] = dict(coordinator.idle_resume_counts)
+
+    monkeypatch.setattr(runner, "respawn_subagents", capture_children)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting", "child": "waiting"},
+                "parent_of": {"root": None, "child": "root"},
+                "names": {"root": "root", "child": "child"},
+                "metadata": {"root": {}, "child": {}},
+                "pending_counts": {"root": 1, "child": 1},
+                "mailboxes": {
+                    "root": [{"from": "user", "content": "continue"}],
+                    "child": [{"from": "root", "content": "check again"}],
+                },
+                "recovery_counts": {"root": 3},
+                "idle_resume_counts": {"root": 3},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert observed["status"] == "running"
+    assert "check again" in observed["mail"][0]["content"]
+    assert "root" not in observed["recovery"]
+    assert "root" not in observed["idle"]
+
+
 def test_resume_instruction_extends_legacy_budget_pause(
     seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
