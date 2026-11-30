@@ -275,6 +275,10 @@ def _route(url: str) -> tuple[str, str]:
             quote(parts.fragment.split("?", 1)[0], safe=_PATH_AS_IS).rstrip("/"))
 
 
+def _fragment(url: str) -> str:
+    return quote(urlsplit(url or "").fragment, safe=_QUERY_AS_IS)
+
+
 def _on_login_page(url: str, login_url: str) -> bool:
     try:
         path, fragment = _route(url)
@@ -686,8 +690,8 @@ async def _verify(
         # Fragment navigation may not fetch a document. Reload the settled route so its
         # status is fresh, and reject a reload that changes the requested route.
         if (had_url and got and status is None and _page_of(before) == _page_of(target_url)
-                and _route(before) != _route(target_url) and _page_of(url) == _page_of(target_url)
-                and _route(url) == _route(target_url)):
+                and _fragment(before) != _fragment(target_url) and _page_of(url) == _page_of(target_url)
+                and _fragment(url) == _fragment(target_url)):
             cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
             reloaded, _ = await _run(session, *browser, "reload")
             await _settle(session, session_name)
@@ -699,7 +703,8 @@ async def _verify(
             )
             ok = bool(ok and reloaded and got and status is not None and status_matches
                       and 200 <= status < 400 and _page_of(url) == _page_of(target_url)
-                      and _route(url) == _route(target_url))
+                      and _fragment(url) == _fragment(target_url)
+                      and kind == "element_present" and success_ok is True)
         target_ok = status is not None and 200 <= status < 400 and status_matches
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
         route_allowed = not login_route

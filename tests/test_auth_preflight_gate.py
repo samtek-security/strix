@@ -717,7 +717,8 @@ def test_protected_probe_refuses_redirect_to_denied_page() -> None:
     ("status", "landing", "form", "expected"),
     [(200, "#/dashboard", 0, True), (401, "#/dashboard", 0, False),
      (403, "#/dashboard", 0, False), (200, "#/login", 0, False),
-     (200, "#/dashboard", 1, False), (200, "https://outside.test/", 0, False)],
+     (200, "#/dashboard", 1, False), (200, "https://outside.test/", 0, False),
+     (200, "#/dashboard?workspace=other", 0, False)],
 )
 def test_fragment_only_probe_requires_fresh_document_and_final_route(
     status: int, landing: str, form: int, expected: bool
@@ -738,10 +739,32 @@ def test_fragment_only_probe_requires_fresh_document_and_final_route(
 
     browser = FragmentBrowser(after_login=TARGET + "/#/home")
     flow = {"role": "admin", "login_url": LOGIN, "username": "a",
-            "scope_hosts": ["app.example.test"]}
+            "scope_hosts": ["app.example.test"], "success_condition": "element_present:Sign out"}
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
 
     assert result["authenticated"] is expected
+    assert len(browser.sent("reload")) == 1
+
+
+def test_fragment_only_probe_rejects_public_shell_with_url_proof() -> None:
+    target = TARGET + "/#/dashboard"
+
+    class PublicShell(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            if args[:2] == ("open", target) and ap._page_of(self.url) == ap._page_of(target):
+                self.url = target
+                return _Result()
+            if args[:1] == ("reload",):
+                self.requests.append({"url": self.url, "requestId": "reload", "status": 200})
+                return _Result()
+            return super()._browser(args)
+
+    browser = PublicShell(after_login=TARGET + "/#/home")
+    flow = {"role": "admin", "login_url": LOGIN, "username": "a",
+            "success_condition": "url_contains:/home"}
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
+
+    assert result["authenticated"] is False
     assert len(browser.sent("reload")) == 1
 
 
