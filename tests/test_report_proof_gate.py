@@ -523,6 +523,30 @@ def test_new_report_does_not_publish_a_partial_host_update(report_state: ReportS
     }
 
 
+def test_report_telemetry_does_not_block_revisions(
+    report_state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_telemetry(*_args: Any, **_kwargs: Any) -> None:
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr("strix.report.state.posthog.finding", slow_telemetry)
+    monkeypatch.setattr("strix.report.state.scarf.finding", lambda *_args, **_kwargs: None)
+    writer = threading.Thread(target=report_state.add_vulnerability_report, args=("new", "low"))
+    writer.start()
+    try:
+        assert entered.wait(2)
+        assert report_state._revision_lock.acquire(timeout=1)
+        report_state._revision_lock.release()
+    finally:
+        release.set()
+        writer.join(5)
+    assert not writer.is_alive()
+
+
 @pytest.mark.asyncio
 async def test_a_hung_capture_fetch_hits_the_deadline_and_the_report_still_files(
     report_state: ReportState, monkeypatch: pytest.MonkeyPatch

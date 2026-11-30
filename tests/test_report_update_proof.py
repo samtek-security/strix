@@ -820,6 +820,7 @@ async def test_only_original_promotion_ids_are_required(state: ReportState) -> N
     report["promotion_exchange_ids"] = [_GOOD, _OTHER]
     third = "gw-0123456789ab-" + "c" * 32
     report["http_exchange_ids"].append(third)
+    state.publish_report_changes()
     result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
     assert result["success"] is True
     assert report["proof_status"] == "exploited"
