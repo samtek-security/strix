@@ -243,9 +243,15 @@ async def send_message_to_agent(
         },
     )
     if not delivered:
-        _, status = await coordinator.reachability(target_agent_id)
+        reachable, status = await coordinator.reachability(target_agent_id)
         if status is None:
             error = f"Target agent '{target_agent_id}' not found"
+        elif reachable:
+            error = (
+                f"Target agent '{target_agent_id}' cannot accept this message now. "
+                "It may require a user message or specialist capacity. Wait for capacity "
+                "or ask the user, then retry."
+            )
         else:
             error = (
                 f"Target agent '{target_agent_id}' is '{status}' and cannot be woken in "
@@ -813,14 +819,15 @@ async def create_agent(
             default=str,
         )
 
-    logger.info(
-        "create_agent: spawned %s (%s) parent=%s skills=%d task_len=%d",
-        result.get("agent_id"),
-        name,
-        parent_id or "-",
-        len(skill_list),
-        len(task or ""),
-    )
+    if result.get("success"):
+        logger.info(
+            "create_agent: spawned %s (%s) parent=%s skills=%d task_len=%d",
+            result.get("agent_id"),
+            name,
+            parent_id or "-",
+            len(skill_list),
+            len(task or ""),
+        )
 
     return json.dumps(
         result,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ import pytest
 from openai import RateLimitError
 
 from strix.core import runner
+from strix.core.agents import AgentCoordinator
 from strix.core.hooks import BudgetExceededError
 from strix.runtime import session_manager
 
@@ -44,6 +46,24 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     bundle = {"client": object(), "session": "box", "caido_client": None}
     record: dict[str, Any] = {"bundle": bundle}
 
+    class Session:
+        def __init__(self) -> None:
+            self.items: list[Any] = []
+
+        async def get_items(self, limit: int | None = None) -> list[Any]:
+            return self.items[-limit:] if limit else list(self.items)
+
+        async def add_items(self, items: list[Any]) -> None:
+            self.items.extend(items)
+
+        def close(self) -> None:
+            pass
+
+    sessions: dict[str, Session] = {}
+    monkeypatch.setattr(
+        runner, "open_agent_session", lambda aid, _path: sessions.setdefault(aid, Session())
+    )
+
     async def _create(*_a: Any, **_k: Any) -> dict[str, Any]:
         return record["bundle"]
 
@@ -64,6 +84,315 @@ def seen(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> dict[str, Any]:
     return record
 
 
+def test_saved_operator_message_wakes_resumed_interactive_root(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Session:
+        def __init__(self) -> None:
+            self.items: list[Any] = []
+
+        async def add_items(self, items: list[Any]) -> None:
+            self.items.extend(items)
+
+        def close(self) -> None:
+            pass
+
+    sessions: dict[str, Session] = {}
+    monkeypatch.setattr(
+        runner, "open_agent_session", lambda aid, _path: sessions.setdefault(aid, Session())
+    )
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "user", "content": "Do not use the network"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
+    assert sessions["root"].items == [{"role": "user", "content": "Do not use the network"}]
+
+
+def test_resume_after_exit_at_delivery_snapshot(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    path = tmp_path / "agents.json"
+    path.write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "user", "content": "Continue"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+    original = AgentCoordinator.consume_pending
+    saved: dict[str, Any] = {}
+
+    async def exit_after_delivery(self: Any, agent_id: str, **kwargs: Any) -> Any:
+        result = await original(self, agent_id, **kwargs)
+        saved.update(json.loads(path.read_text()))
+        return result
+
+    monkeypatch.setattr(AgentCoordinator, "consume_pending", exit_after_delivery)
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert saved["statuses"]["root"] == "running"
+    assert not saved["mailboxes"].get("root")
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(AgentCoordinator, "consume_pending", original)
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    _scan(None, interactive=True, cleanup_on_exit=False)
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
+
+
+def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_path: Any) -> None:
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "budget_paused": True,
+                "operator_paused": True,
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
+
+    assert "coverage_ran" not in seen
+
+
+def test_saved_messages_wake_children_and_reset_root_recovery(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    observed: dict[str, Any] = {}
+
+    async def capture_children(**kwargs: Any) -> None:
+        coordinator = kwargs["coordinator"]
+        observed["status"] = coordinator.statuses["child"]
+        observed["mail"] = coordinator.runtimes["child"].session.items[:]
+        observed["recovery"] = dict(coordinator.recovery_counts)
+        observed["idle"] = dict(coordinator.idle_resume_counts)
+
+    monkeypatch.setattr(runner, "respawn_subagents", capture_children)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "waiting", "child": "waiting"},
+                "parent_of": {"root": None, "child": "root"},
+                "names": {"root": "root", "child": "child"},
+                "metadata": {"root": {}, "child": {}},
+                "pending_counts": {"root": 1, "child": 1},
+                "mailboxes": {
+                    "root": [{"from": "user", "content": "continue"}],
+                    "child": [{"from": "root", "content": "check again"}],
+                },
+                "recovery_counts": {"root": 3},
+                "idle_resume_counts": {"root": 3},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert observed["status"] == "running"
+    assert "check again" in observed["mail"][0]["content"]
+    assert "root" not in observed["recovery"]
+    assert "root" not in observed["idle"]
+
+
+@pytest.mark.parametrize("sender, wakes", [("child", False), ("user", True)])
+def test_failed_root_waits_for_user_on_restore(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch, sender: str, wakes: bool
+) -> None:
+    assert seen["bundle"]
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "failed"},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": sender, "content": "new information"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    coordinator = loop["coordinator"]
+    assert loop["start_parked"] is not wakes
+    assert coordinator.statuses["root"] == ("running" if wakes else "failed")
+    assert coordinator.pending_counts["root"] == (0 if wakes else 1)
+
+
+def test_resume_instruction_extends_legacy_budget_pause(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Report:
+        scan_ended_exit_reason = None
+
+        def get_total_llm_cost(self) -> float:
+            return 1.0
+
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    async def instruction(_session: Any, _new_sandbox: bool) -> str:
+        return "continue"
+
+    monkeypatch.setattr(runner, "get_global_report_state", Report)
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused"},
+                "parent_of": {"root": None},
+                "names": {"root": "Root Agent"},
+                "metadata": {"root": {"task": "task", "skills": []}},
+                "budget_paused": True,
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(instruction, interactive=True, cleanup_on_exit=False)
+
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
+    assert not loop["coordinator"].budget_paused
+    assert loop["session"].items[-1]["content"] == "continue"
+
+
+def test_saved_user_message_extends_legacy_budget_pause(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Report:
+        scan_ended_exit_reason = None
+
+        def get_total_llm_cost(self) -> float:
+            return 1.0
+
+    loop: dict[str, Any] = {}
+
+    async def capture_loop(**kwargs: Any) -> None:
+        loop.update(kwargs)
+
+    monkeypatch.setattr(runner, "get_global_report_state", Report)
+    monkeypatch.setattr(runner, "run_agent_loop", capture_loop)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused"},
+                "parent_of": {"root": None},
+                "names": {"root": "root"},
+                "metadata": {"root": {}},
+                "budget_paused": True,
+                "pending_counts": {"root": 1},
+                "mailboxes": {"root": [{"from": "user", "content": "continue"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert loop["start_parked"] is False
+    assert loop["coordinator"].statuses["root"] == "running"
+    assert not loop["coordinator"].budget_paused
+    assert loop["session"].items[-1]["content"] == "continue"
+
+
+def test_saved_child_user_message_extends_legacy_budget_pause(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+
+    class Report:
+        scan_ended_exit_reason = None
+
+        def get_total_llm_cost(self) -> float:
+            return 1.0
+
+    observed: dict[str, Any] = {}
+
+    async def capture_children(**kwargs: Any) -> None:
+        coordinator = kwargs["coordinator"]
+        observed["coordinator"] = coordinator
+        observed["items"] = coordinator.runtimes["child"].session.items[:]
+
+    monkeypatch.setattr(runner, "get_global_report_state", Report)
+    monkeypatch.setattr(runner, "respawn_subagents", capture_children)
+    (tmp_path / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"root": "budget_paused", "child": "waiting"},
+                "parent_of": {"root": None, "child": "root"},
+                "names": {"root": "root", "child": "child"},
+                "metadata": {"root": {}, "child": {}},
+                "budget_paused": True,
+                "pending_counts": {"child": 1},
+                "mailboxes": {"child": [{"from": "user", "content": "continue child"}]},
+            }
+        )
+    )
+    (tmp_path / "agents.db").touch()
+
+    _scan(None, interactive=True, cleanup_on_exit=False)
+
+    assert not observed["coordinator"].budget_paused
+    assert observed["coordinator"].statuses["child"] == "running"
+    assert observed["items"][-1]["content"] == "continue child"
+
+
 def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
     seen: dict[str, Any], tmp_path: Any
 ) -> None:
@@ -81,6 +410,46 @@ def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
     _scan(hook, cleanup_on_exit=False)
     assert calls == [("box", True), ("box", False)]
     assert seen["config"]["resume_instruction"] == "signed in as admin"
+
+
+def test_failed_resume_instruction_blocks_agent_and_coverage(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hook(_session: Any, _new_sandbox: bool) -> str:
+        return "restrict scope"
+
+    _scan(hook, cleanup_on_exit=False)
+    (tmp_path / "agents.db").touch()
+    seen.pop("agent_ran")
+
+    async def fail_delivery(*_args: Any) -> None:
+        raise RuntimeError("instruction write failed")
+
+    monkeypatch.setattr(runner, "_stage_resume_instruction", fail_delivery)
+    with pytest.raises(RuntimeError, match="instruction write failed"):
+        _scan(hook, run_coverage_worker_on_exit=True)
+    assert "agent_ran" not in seen
+    assert "coverage_ran" not in seen
+
+
+def test_failed_saved_message_delivery_blocks_agent_and_coverage(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hook(_session: Any, _new_sandbox: bool) -> str:
+        return "restrict scope"
+
+    _scan(hook, cleanup_on_exit=False)
+    (tmp_path / "agents.db").touch()
+    seen.pop("agent_ran")
+
+    async def fail_delivery(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("mailbox write failed")
+
+    monkeypatch.setattr(runner.AgentCoordinator, "consume_pending", fail_delivery)
+    with pytest.raises(RuntimeError, match="mailbox write failed"):
+        _scan(hook, run_coverage_worker_on_exit=True)
+    assert "agent_ran" not in seen
+    assert "coverage_ran" not in seen
 
 
 def test_a_refusal_leaves_unchanged_and_nothing_else_runs(seen: dict[str, Any]) -> None:

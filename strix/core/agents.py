@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import tempfile
 import uuid
 from dataclasses import dataclass, field
@@ -65,6 +66,7 @@ class AgentRuntime:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
+    wait_generation: int = 0
     # Cleared by mark_turn_unsettled/attach_stream before each point in
     # execution.py that writes to this agent's session (a cycle starting,
     # the initial seed, a recovery nudge, a post-pause mailbox drain), set
@@ -80,6 +82,14 @@ class AgentCoordinator:
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
     def __init__(self) -> None:
+        raw_limit = os.environ.get("STRIX_MAX_DIRECT_SPECIALISTS", "4")
+        try:
+            self.specialist_limit = int(raw_limit)
+        except ValueError as exc:
+            raise ValueError("STRIX_MAX_DIRECT_SPECIALISTS must be an integer from 1 to 8") from exc
+        if not 1 <= self.specialist_limit <= 8:
+            raise ValueError("STRIX_MAX_DIRECT_SPECIALISTS must be an integer from 1 to 8")
+        logger.info("Direct specialist limit: %d", self.specialist_limit)
         self.statuses: dict[str, Status] = {}
         self.parent_of: dict[str, str | None] = {}
         self.names: dict[str, str] = {}
@@ -332,6 +342,104 @@ class AgentCoordinator:
         logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
         await self._maybe_snapshot()
 
+    def _occupied_locked(self, agent_id: str) -> bool:
+        runtime = self.runtimes.get(agent_id)
+        return (
+            self.statuses.get(agent_id) in ACTIVE_STATUSES
+            or (runtime is not None and not runtime.turn_settled.is_set())
+            or any(
+                self._occupied_locked(child)
+                for child, parent in self.parent_of.items()
+                if parent == agent_id
+            )
+        )
+
+    def _admission_error_locked(
+        self, parent_id: str, exclude: str | None = None, *, allow_completed_parent: bool = False
+    ) -> str | None:
+        parent_status = self.statuses.get(parent_id)
+        if parent_status not in ACTIVE_STATUSES and not (
+            allow_completed_parent and parent_status == "completed"
+        ):
+            return "Parent agent is not active."
+        grandparent = self.parent_of.get(parent_id)
+        limit = self.specialist_limit if grandparent is None else 1
+        if grandparent is not None and self.parent_of.get(grandparent) is not None:
+            return "Specialist depth limit reached. Do this task locally."
+        count = sum(
+            self._occupied_locked(child)
+            for child, parent in self.parent_of.items()
+            if parent == parent_id and child != exclude
+        )
+        if count >= limit:
+            return f"Specialist limit reached ({limit}). Wait for a child to finish, then retry."
+        return None
+
+    async def register_specialist(
+        self,
+        agent_id: str,
+        name: str,
+        parent_id: str,
+        *,
+        task: str,
+        skills: list[str],
+        class_key: str | None,
+    ) -> str | None:
+        async with self._lock:
+            error = self._admission_error_locked(parent_id)
+            if error:
+                return error
+            self.statuses[agent_id] = "running"
+            self.parent_of[agent_id] = parent_id
+            self.names[agent_id] = name
+            self.pending_counts[agent_id] = 0
+            self.metadata[agent_id] = {"task": task, "skills": list(skills)}
+            key = class_key or self.metadata.get(parent_id, {}).get("class_key")
+            if key:
+                self.metadata[agent_id]["class_key"] = key
+            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
+        return None
+
+    async def validate_restored_specialists(self, root_id: str) -> None:
+        """Reject a restored live graph that cannot satisfy this run's limits."""
+        async with self._lock:
+            if (
+                set(self.parent_of) != set(self.statuses)
+                or self.parent_of.get(root_id, "missing") is not None
+            ):
+                raise ValueError("Invalid restored agent graph")
+            for agent_id in self.statuses:
+                seen: set[str] = set()
+                node = agent_id
+                while node != root_id:
+                    if node in seen or node not in self.parent_of:
+                        raise ValueError("Invalid restored agent graph")
+                    seen.add(node)
+                    parent = self.parent_of[node]
+                    if parent is None:
+                        raise ValueError("Invalid restored agent graph")
+                    node = parent
+            direct = [
+                aid
+                for aid, parent in self.parent_of.items()
+                if parent == root_id and self._occupied_locked(aid)
+            ]
+            if len(direct) > self.specialist_limit:
+                raise ValueError("Restored graph exceeds direct specialist limit")
+            for aid in direct:
+                children = [
+                    child
+                    for child, parent in self.parent_of.items()
+                    if parent == aid and self._occupied_locked(child)
+                ]
+                if len(children) > 1:
+                    raise ValueError("Restored graph exceeds nested specialist limit")
+                if any(
+                    parent in children and self._occupied_locked(child)
+                    for child, parent in self.parent_of.items()
+                ):
+                    raise ValueError("Restored graph exceeds specialist depth limit")
+
     async def attach_runtime(
         self,
         agent_id: str,
@@ -357,9 +465,70 @@ class AgentCoordinator:
 
     async def mark_running(self, agent_id: str) -> None:
         async with self._lock:
-            if agent_id in self.statuses:
+            if self.statuses.get(agent_id) in ACTIVE_STATUSES:
                 self._set_running_locked(agent_id)
         await self._maybe_snapshot()
+
+    async def start_cycle(self, agent_id: str) -> bool:
+        """Claim a cycle without reviving an agent stopped during setup."""
+        async with self._lock:
+            if self.statuses.get(agent_id) not in {"running", "waiting"}:
+                return False
+            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
+            self._set_running_locked(agent_id)
+        await self._maybe_snapshot()
+        return True
+
+    async def prepare_root_resume(
+        self, agent_id: str, expected: Status | None, *, run: bool
+    ) -> None:
+        async with self._lock:
+            if self.statuses.get(agent_id) != expected:
+                raise RuntimeError("Root status changed while preparing resume")
+            if self._budget_paused:
+                self._set_status_locked(agent_id, "budget_paused")
+            elif run:
+                self._set_running_locked(agent_id)
+
+    async def prepare_child_resume(self, agent_id: str) -> None:
+        async with self._lock:
+            if self.statuses.get(agent_id) == "waiting" and not self._budget_paused:
+                self._set_running_locked(agent_id)
+                self.recovery_counts.pop(agent_id, None)
+                self.idle_resume_counts.pop(agent_id, None)
+        await self._maybe_snapshot()
+
+    async def wait_for_restored_budget(self, agent_id: str) -> bool:
+        """Wait for an explicit budget resume without consuming queued messages.
+
+        Returns True when this call moved the agent back to running, so its
+        driver can resume the parked turn instead of waiting for unrelated mail.
+        """
+        while True:
+            async with self._lock:
+                if (
+                    self.statuses.get(agent_id) != "budget_paused"
+                    or self._budget_stopped
+                    or (self._reserve_stopped and self.parent_of.get(agent_id) is not None)
+                ):
+                    return False
+                if not self._budget_paused:
+                    self._set_running_locked(agent_id)
+                    return True
+                wake = self.runtimes.setdefault(agent_id, AgentRuntime()).wake
+                wake.clear()
+            await wake.wait()
+
+    async def fail_active(self, agent_id: str, *, error: str) -> bool:
+        """Settle an active agent as failed without overwriting a concurrent stop."""
+        async with self._lock:
+            if self.statuses.get(agent_id) not in ACTIVE_STATUSES:
+                return False
+            self._set_status_locked(agent_id, "failed", error=error)
+            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.set()
+        logger.info("agent.status %s=failed", agent_id)
+        await self._maybe_snapshot()
+        return True
 
     async def resume_silent_user_wait(self, agent_id: str) -> bool:
         """Undo a park on the user, unless the agent's state has moved on since.
@@ -378,15 +547,51 @@ class AgentCoordinator:
         self.statuses[agent_id] = "running"
         self.errors.pop(agent_id, None)
         self.wait_kinds.pop(agent_id, None)
-        self.runtimes.setdefault(agent_id, AgentRuntime()).user_wake_required = False
+        runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+        runtime.user_wake_required = False
+        runtime.wait_generation += 1
         self._parent_notified.discard(agent_id)
 
     async def park_waiting(self, agent_id: str, *, wait_kind: WaitKind) -> None:
         """Park an agent, recording what it is waiting on so the driver can time it."""
         async with self._lock:
-            if agent_id in self.statuses:
+            if self.statuses.get(agent_id) in {"running", "waiting"}:
                 self.wait_kinds[agent_id] = wait_kind
-        await self.set_status(agent_id, "waiting")
+                self._set_status_locked(agent_id, "waiting")
+                self.runtimes[agent_id].wait_generation += 1
+        await self._maybe_snapshot()
+
+    async def waiting_generation(self, agent_id: str) -> int:
+        async with self._lock:
+            return self.runtimes.setdefault(agent_id, AgentRuntime()).wait_generation
+
+    async def expire_wait(self, agent_id: str, generation: int, limit: int) -> str:
+        """Expire the exact wait that armed a timer, or ignore a stale timer."""
+        async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if self.statuses.get(agent_id) != "waiting" or runtime.wait_generation != generation:
+                return "stale"
+            count = self.idle_resume_counts.get(agent_id, 0) + 1
+            self.idle_resume_counts[agent_id] = count
+            runtime.wait_generation += 1
+            if count >= limit:
+                self.wait_kinds[agent_id] = "stalled"
+                result = "stalled"
+            else:
+                runtime.mailbox.append(
+                    _queued_message(
+                        {
+                            "from": "system",
+                            "type": "auto_resume",
+                            "content": "Waiting timeout reached. Resuming execution.",
+                        },
+                        self._snapshot_protected,
+                    )
+                )
+                self.pending_counts[agent_id] = self.pending_counts.get(agent_id, 0) + 1
+                result = "resume"
+        await self._maybe_snapshot()
+        return result
 
     async def wait_kind_of(self, agent_id: str) -> WaitKind | None:
         async with self._lock:
@@ -451,6 +656,7 @@ class AgentCoordinator:
             # Running again means a fresh stint that owes its parent its own notice.
             self._parent_notified.discard(agent_id)
         runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+        runtime.wait_generation += 1
         runtime.user_wake_required = status in {"failed", "crashed"}
         runtime.wake.set()
 
@@ -481,7 +687,7 @@ class AgentCoordinator:
                 return False, None
             return not self._unreachable_locked(agent_id), status
 
-    async def send(
+    async def send(  # noqa: PLR0912
         self, target_agent_id: str, message: dict[str, Any], *, interrupt: bool = True
     ) -> bool:
         """Queue a user/peer message in the target's mailbox and wake it.
@@ -490,13 +696,6 @@ class AgentCoordinator:
         unknown, or it is terminal and its loop does not park for wake-ups.
         """
         from_user = message.get("from") == "user"
-        if (
-            from_user
-            and self._budget_paused
-            and not self._operator_paused
-            and self._budget_policy != "pause"
-        ):
-            await self.resume_from_budget_pause(exclude=target_agent_id)
         async with self._lock:
             if target_agent_id not in self.statuses:
                 logger.debug("agent.send dropped unknown target=%s", target_agent_id)
@@ -509,6 +708,29 @@ class AgentCoordinator:
                 )
                 return False
             runtime = self.runtimes.setdefault(target_agent_id, AgentRuntime())
+            parent = self.parent_of.get(target_agent_id)
+            if self.statuses[target_agent_id] in TERMINAL_STATUSES and parent is not None:
+                if (
+                    not runtime.resumable
+                    or runtime.task is None
+                    or runtime.task.done()
+                    or message.get("type") == "auto_resume"
+                    or (runtime.user_wake_required and not from_user)
+                ):
+                    return False
+                if self._admission_error_locked(
+                    parent, exclude=target_agent_id, allow_completed_parent=from_user
+                ):
+                    return False
+                grandparent = self.parent_of.get(parent)
+                if (
+                    grandparent is not None
+                    and not self._occupied_locked(parent)
+                    and self._admission_error_locked(
+                        grandparent, exclude=parent, allow_completed_parent=from_user
+                    )
+                ):
+                    return False
             before = None
             if self._snapshot_protected:
                 before = (
@@ -522,7 +744,13 @@ class AgentCoordinator:
                     dict(self.idle_resume_counts),
                     set(self._parent_notified),
                 )
-            runtime.mailbox.append(_queued_message(message, self._snapshot_protected))
+            queued_message = _queued_message(message, self._snapshot_protected)
+            if (parent is not None and self.statuses[target_agent_id] in TERMINAL_STATUSES) or (
+                parent is None and self.statuses[target_agent_id] == "completed"
+            ):
+                self.statuses[target_agent_id] = "waiting"
+                runtime.wait_generation += 1
+            runtime.mailbox.append(queued_message)
             self.pending_counts[target_agent_id] = self.pending_counts.get(target_agent_id, 0) + 1
             if from_user:
                 runtime.user_wake_required = False
@@ -550,9 +778,17 @@ class AgentCoordinator:
                         self._parent_notified,
                     ) = before
                     raise
+            runtime.wait_generation += 1
             runtime.wake.set()
             stream = runtime.stream
             interrupt_on_message = runtime.interrupt_on_message
+        if (
+            from_user
+            and self._budget_paused
+            and not self._operator_paused
+            and self._budget_policy != "pause"
+        ):
+            await self.resume_from_budget_pause(exclude=target_agent_id)
         if stream is not None and interrupt and interrupt_on_message:
             stream.cancel(mode="immediate")
         if not self._snapshot_protected:
@@ -566,9 +802,14 @@ class AgentCoordinator:
                 runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
                 reserve_exit = self._reserve_stopped and self.parent_of.get(agent_id) is not None
                 pending_ready = (
-                    self.pending_counts.get(agent_id, 0) > 0 and not runtime.user_wake_required
+                    self.pending_counts.get(agent_id, 0) > 0
+                    and not runtime.user_wake_required
+                    and self.statuses.get(agent_id) in {"running", "waiting"}
                 )
-                if self._budget_stopped or reserve_exit or pending_ready:
+                stopped_headless = (
+                    not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
+                )
+                if self._budget_stopped or reserve_exit or pending_ready or stopped_headless:
                     return True
                 wake = runtime.wake
                 wake.clear()
@@ -585,10 +826,13 @@ class AgentCoordinator:
         agent_id: str,
         *,
         include_items: bool = False,
+        strict: bool = False,
     ) -> tuple[int, list[Any]]:
         """Drain the agent's mailbox into its own SDK session."""
         if self._snapshot_protected:
             return await self._consume_protected(agent_id, include_items=include_items)
+        if strict:
+            return await self._consume_strict(agent_id, include_items=include_items)
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             queued = list(runtime.mailbox)
@@ -620,6 +864,41 @@ class AgentCoordinator:
         if not include_items:
             return count, []
         return count, items
+
+    async def _consume_strict(self, agent_id: str, *, include_items: bool) -> tuple[int, list[Any]]:
+        async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if agent_id in self._protected_inflight:
+                raise RuntimeError("Agent mailbox delivery is already in progress")
+            queued = list(runtime.mailbox)
+            count = max(self.pending_counts.get(agent_id, 0), len(queued))
+            if not count:
+                return 0, []
+            session = runtime.session
+            if session is None:
+                raise RuntimeError("Agent mailbox has no session")
+            self._protected_inflight.add(agent_id)
+        items = [self._message_to_session_item(message) for message in queued]
+        try:
+            async with session_write_lock(session):
+                if items:
+                    await session.add_items(items)
+            async with self._lock:
+                if runtime.mailbox[: len(queued)] != queued:
+                    raise RuntimeError("Agent mailbox changed during delivery")
+                before_count = self.pending_counts.get(agent_id, 0)
+                del runtime.mailbox[: len(queued)]
+                self.pending_counts[agent_id] = max(0, before_count - count)
+                try:
+                    self._write_snapshot(self._snapshot_locked())
+                except BaseException:
+                    runtime.mailbox = queued + runtime.mailbox
+                    self.pending_counts[agent_id] = before_count
+                    raise
+        finally:
+            async with self._lock:
+                self._protected_inflight.discard(agent_id)
+        return count, items if include_items else []
 
     async def _consume_protected(
         self, agent_id: str, *, include_items: bool
@@ -678,6 +957,7 @@ class AgentCoordinator:
                 return
             self.statuses[agent_id] = "stopped"
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            runtime.wait_generation += 1
             runtime.wake.set()
             stream = runtime.stream
         if stream is not None:
@@ -779,6 +1059,9 @@ class AgentCoordinator:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             runtime.stream = stream
             runtime.turn_settled.clear()
+            stopped = self.statuses.get(agent_id) == "stopped"
+        if stopped:
+            stream.cancel(mode="immediate")
 
     async def detach_stream(
         self,

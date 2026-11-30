@@ -419,6 +419,22 @@ async def test_retry_after_commit_does_not_duplicate_peer_message(tmp_path):
         session.close()
 
 
+async def test_protected_wait_timeout_delivers_auto_resume(tmp_path):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(tmp_path / "agents.json")
+        await coordinator.register("root", "agent", parent_id=None)
+        session = open_agent_session("root", tmp_path / "agents.db")
+        await coordinator.attach_runtime("root", session=session)
+        await coordinator.park_waiting("root", wait_kind="agents")
+        generation = await coordinator.waiting_generation("root")
+
+        assert await coordinator.expire_wait("root", generation, 3) == "resume"
+        assert await coordinator.consume_pending("root") == (1, [])
+        assert "Waiting timeout reached" in (await session.get_items())[0]["content"]
+        session.close()
+
+
 async def test_legacy_protected_mailbox_entry_is_refused(tmp_path):
     with protect_state(tmp_path, Sealer(), run_id="run-1"):
         coordinator = AgentCoordinator()

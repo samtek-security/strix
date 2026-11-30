@@ -27,6 +27,7 @@ from openai import (
 )
 
 from strix.config import codex
+from strix.core.agents import AgentRuntime
 from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
@@ -612,7 +613,7 @@ async def run_agent_loop(
         request_log.reset_call_context(token)
 
 
-async def _run_agent_loop(  # noqa: PLR0912
+async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     *,
     agent: Any,
     initial_input: Any,
@@ -664,6 +665,7 @@ async def _run_agent_loop(  # noqa: PLR0912
         await coordinator.send(agent_id, _reserve_notice(coordinator.root_finish_tool))
 
     if not (start_parked and interactive):
+        await coordinator.consume_pending(agent_id, strict=True)
         with contextlib.suppress(BudgetPausedError):
             result = await _run_until_lifecycle(
                 agent,
@@ -683,11 +685,15 @@ async def _run_agent_loop(  # noqa: PLR0912
         return result
 
     while True:
-        timeout = await _plain_waiting_timeout(coordinator, agent_id)
-        try:
-            woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
-        except asyncio.CancelledError:
-            return result
+        resumed_budget = await coordinator.wait_for_restored_budget(agent_id)
+        if resumed_budget:
+            woke = True
+        else:
+            timeout, wait_generation = await _waiting_timer(coordinator, agent_id)
+            try:
+                woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
+            except asyncio.CancelledError:
+                return result
 
         if coordinator.budget_stopped:
             await coordinator.set_status(agent_id, "stopped")
@@ -702,30 +708,26 @@ async def _run_agent_loop(  # noqa: PLR0912
             # auto-resume is not: it must not hand a wedged agent a fresh budget.
             await coordinator.reset_recovery(agent_id)
             await coordinator.reset_idle_resumes(agent_id)
-        else:
-            idle_resumes = await coordinator.record_idle_resume(agent_id)
-            if idle_resumes >= _MAX_IDLE_AUTO_RESUMES:
+        elif not resumed_budget:
+            expiry = await coordinator.expire_wait(
+                agent_id, wait_generation, _MAX_IDLE_AUTO_RESUMES
+            )
+            if expiry == "stale":
+                continue
+            if expiry == "stalled":
                 logger.warning(
                     "agent %s auto-resumed %d times without hearing from anyone; "
                     "leaving it parked until a real message arrives",
                     agent_id,
-                    idle_resumes,
+                    _MAX_IDLE_AUTO_RESUMES,
                 )
-                await coordinator.park_waiting(agent_id, wait_kind="stalled")
                 await _notify_parent_on_stall(coordinator, agent_id)
                 continue
             logger.info("agent %s reached its waiting timeout; auto-resuming", agent_id)
-            await coordinator.send(
-                agent_id,
-                {
-                    "from": "system",
-                    "type": "auto_resume",
-                    "content": "Waiting timeout reached. Resuming execution.",
-                },
-                interrupt=False,
-            )
 
-        await coordinator.consume_pending(agent_id)
+        if not await coordinator.start_cycle(agent_id):
+            continue
+        await coordinator.consume_pending(agent_id, strict=True)
         with contextlib.suppress(BudgetPausedError):
             result = await _run_until_lifecycle(
                 agent,
@@ -765,40 +767,52 @@ async def spawn_child_agent(
         raise TypeError("Parent agent_id missing from context")
 
     child_id = uuid.uuid4().hex[:8]
-    child_agent = factory(name=name, skills=skills)
-    await coordinator.register(
+    error = await coordinator.register_specialist(
         child_id,
         name,
         parent_id,
         task=task,
         skills=skills,
-        class_key=class_key or coordinator.metadata.get(parent_id, {}).get("class_key"),
+        class_key=class_key,
     )
+    if error:
+        return {"success": False, "agent_id": None, "error": error}
 
-    await _start_child_runner(
-        parent_ctx=parent_ctx,
-        coordinator=coordinator,
-        agents_db_path=agents_db_path,
-        sessions_to_close=sessions_to_close,
-        run_config=run_config,
-        max_turns=max_turns,
-        interactive=interactive,
-        child_agent=child_agent,
-        child_id=child_id,
-        name=name,
-        parent_id=parent_id,
-        task=task,
-        skills=skills,
-        initial_input=child_initial_input(
-            name=name,
+    try:
+        await coordinator._maybe_snapshot()
+        child_agent = factory(name=name, skills=skills)
+
+        await _start_child_runner(
+            parent_ctx=parent_ctx,
+            coordinator=coordinator,
+            agents_db_path=agents_db_path,
+            sessions_to_close=sessions_to_close,
+            run_config=run_config,
+            max_turns=max_turns,
+            interactive=interactive,
+            child_agent=child_agent,
             child_id=child_id,
+            name=name,
             parent_id=parent_id,
             task=task,
-            parent_history=parent_history,
-        ),
-        event_sink=event_sink,
-        hooks=hooks,
-    )
+            skills=skills,
+            initial_input=child_initial_input(
+                name=name,
+                child_id=child_id,
+                parent_id=parent_id,
+                task=task,
+                parent_history=parent_history,
+            ),
+            event_sink=event_sink,
+            hooks=hooks,
+        )
+    except BaseException:
+        await coordinator.attach_runtime(child_id, resumable=False)
+        try:
+            await coordinator.set_status(child_id, "failed")
+        finally:
+            await coordinator.mark_turn_settled(child_id)
+        raise
 
     return {
         "success": True,
@@ -831,10 +845,12 @@ async def respawn_subagents(
         ]
         candidates: list[tuple[str, str, str | None, dict[str, Any]]] = []
         for aid, status, md in agents_snapshot:
-            if not interactive and status not in {"running", "waiting"}:
-                continue
             if coordinator.parent_of.get(aid) is None or aid == root_id:
                 continue
+            if not interactive:
+                coordinator.runtimes.setdefault(aid, AgentRuntime()).resumable = False
+                if status not in {"running", "waiting", "budget_paused"}:
+                    continue
             md["_restored_status"] = status
             candidates.append(
                 (
@@ -1091,18 +1107,24 @@ async def _plain_waiting_timeout(
     agents is re-checked on a timer, and only until it has spent its idle
     budget re-parking without hearing anything.
     """
+    timeout, _ = await _waiting_timer(coordinator, agent_id)
+    return timeout
+
+
+async def _waiting_timer(coordinator: AgentCoordinator, agent_id: str) -> tuple[float | None, int]:
     async with coordinator._lock:
         status = coordinator.statuses.get(agent_id)
         has_error = agent_id in coordinator.errors
-        runtime = coordinator.runtimes.get(agent_id)
-        gated = runtime.user_wake_required if runtime is not None else False
+        runtime = coordinator.runtimes.setdefault(agent_id, AgentRuntime())
+        gated = runtime.user_wake_required
+        generation = runtime.wait_generation
         wait_kind = coordinator.wait_kinds.get(agent_id)
         idle_resumes = coordinator.idle_resume_counts.get(agent_id, 0)
     if status != "waiting" or has_error or gated:
-        return None
+        return None, generation
     if wait_kind != "agents" or idle_resumes >= _MAX_IDLE_AUTO_RESUMES:
-        return None
-    return _WAITING_AUTO_RESUME_TIMEOUT_S
+        return None, generation
+    return _WAITING_AUTO_RESUME_TIMEOUT_S, generation
 
 
 async def _run_cycle_parked(
@@ -1166,9 +1188,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
         # Before any pre-stream work (which can itself write to the session via
         # compaction) touches this cycle, so a stop landing right here is never
         # read back as "settled" from the previous cycle's signal.
-        await coordinator.mark_turn_unsettled(agent_id)
+        if not await coordinator.start_cycle(agent_id):
+            await coordinator.mark_turn_settled(agent_id)
+            return None
         try:
-            await coordinator.mark_running(agent_id)
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):
@@ -1652,9 +1675,17 @@ async def _start_child_runner(
             logger.info("child %s stopped after reaching the scan budget limit", child_id)
         except SubagentBudgetReservedError:
             logger.info("child %s stopped at the sub-agent budget reserve", child_id)
+        except Exception as exc:
+            if await coordinator.fail_active(child_id, error=request_log.failure_text(exc)):
+                logger.exception("child %s loop failed before reaching a terminal state", child_id)
         finally:
             if not coordinator.is_shutting_down:
                 await _notify_parent_on_exit(coordinator, child_id)
 
     task_handle = asyncio.create_task(_child_loop(), name=f"agent-{name}-{child_id}")
-    await coordinator.attach_runtime(child_id, task=task_handle)
+    try:
+        await coordinator.attach_runtime(child_id, task=task_handle)
+    except BaseException:
+        task_handle.cancel()
+        await asyncio.gather(task_handle, return_exceptions=True)
+        raise

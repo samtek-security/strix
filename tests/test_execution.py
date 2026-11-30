@@ -488,6 +488,8 @@ async def test_user_send_starts_fresh_resume_attempt_after_failure() -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     await coordinator.register("child", "recon", parent_id="root")
+    task = asyncio.create_task(asyncio.Event().wait())
+    await coordinator.attach_runtime("child", task=task)
     await coordinator.park_waiting("child", wait_kind="stalled")
     await coordinator.record_recovery("child")
     await coordinator.record_idle_resume("child")
@@ -504,6 +506,8 @@ async def test_user_send_starts_fresh_resume_attempt_after_failure() -> None:
     assert "child" not in coordinator.recovery_counts
     assert "child" not in coordinator.idle_resume_counts
     assert await coordinator.claim_parent_notice("child") is True
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -511,6 +515,8 @@ async def test_non_user_send_preserves_failed_resume_state() -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     await coordinator.register("child", "recon", parent_id="root")
+    task = asyncio.create_task(asyncio.Event().wait())
+    await coordinator.attach_runtime("child", task=task)
     await coordinator.park_waiting("child", wait_kind="stalled")
     await coordinator.record_recovery("child")
     await coordinator.record_idle_resume("child")
@@ -518,12 +524,14 @@ async def test_non_user_send_preserves_failed_resume_state() -> None:
 
     delivered = await coordinator.send("child", {"from": "root", "content": "status"})
 
-    assert delivered is True
+    assert delivered is False
     assert coordinator.statuses["child"] == "failed"
     assert coordinator.errors["child"] == "provider rejected request"
     assert coordinator.wait_kinds["child"] == "stalled"
     assert coordinator.recovery_counts["child"] == 1
     assert coordinator.idle_resume_counts["child"] == 1
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -731,21 +739,23 @@ async def test_error_parked_agent_only_released_by_user_message(tmp_path: Any) -
     await coordinator.register("root", "strix", parent_id=None)
     await coordinator.register("child", "recon", parent_id="root")
     session = SQLiteSession("child", tmp_path / "agents.db")
-    await coordinator.attach_runtime("child", session=session)
+    task = asyncio.create_task(asyncio.Event().wait())
+    await coordinator.attach_runtime("child", session=session, task=task)
     await coordinator.set_status("child", "crashed", error="boom")
 
-    await coordinator.send("child", {"from": "root", "content": "peer nudge"})
+    assert not await coordinator.send("child", {"from": "root", "content": "peer nudge"})
     waiter = asyncio.create_task(coordinator.wait_for_message("child"))
     await asyncio.sleep(0.05)
     assert not waiter.done()
 
-    await coordinator.send("child", {"from": "user", "content": "wake up"})
+    assert await coordinator.send("child", {"from": "user", "content": "wake up"})
     assert await asyncio.wait_for(waiter, timeout=1.0) is True
 
     count, items = await coordinator.consume_pending("child", include_items=True)
-    assert count == 2
-    assert items[0]["content"].endswith("peer nudge")
-    assert items[1]["content"] == "wake up"
+    assert count == 1
+    assert items[0]["content"] == "wake up"
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
     session.close()
 
 

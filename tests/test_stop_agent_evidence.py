@@ -733,11 +733,10 @@ async def test_unsettled_non_interactive_target_is_not_final(
 
 
 @pytest.mark.asyncio
-async def test_non_interactive_target_restored_to_running_is_not_final(
+async def test_non_interactive_target_cannot_be_restored_after_stop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stop can land while a cycle starts and mark_running flips the status
-    back; the settled turn then proves nothing about later writes."""
+    """A late cycle transition cannot undo a stop."""
     coordinator = await _graph()
     await coordinator.attach_runtime("child", session=FakeSession([{"role": "assistant"}]))
     original = coordinator.join_stopped
@@ -755,7 +754,8 @@ async def test_non_interactive_target_restored_to_running_is_not_final(
 
     entry = result["stopped_agents"][0]
     assert entry["evidence_settled"] is True
-    assert entry["evidence_writes_final"] is False
+    assert entry["evidence_writes_final"] is True
+    assert coordinator.statuses["child"] == "stopped"
 
 
 @pytest.mark.asyncio

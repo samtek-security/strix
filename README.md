@@ -235,7 +235,13 @@ export LLM_API_KEY="your-api-key"
 export LLM_API_BASE="your-api-base-url"  # if using a local model, e.g. Ollama, LMStudio
 export PERPLEXITY_API_KEY="your-api-key"  # for search capabilities
 export STRIX_REASONING_EFFORT="high"  # control thinking effort (default: high, quick scan: medium)
+export STRIX_MAX_DIRECT_SPECIALISTS="4"  # 1-8 direct specialists per scan
 ```
+
+Each direct specialist may start one child. Waiting and budget-paused specialists count toward
+the limit. A refused spawn must be retried after capacity becomes available. The limit controls
+specialist branches, not the number of model requests. A resume fails if its saved active graph
+exceeds the configured limit; raise the limit before resuming it.
 
 > [!NOTE]
 > Strix automatically saves your configuration to `~/.strix/cli-config.json`, so you don't have to re-enter it on every run.
