@@ -856,3 +856,26 @@ def test_earlier_denial_refuses_ambiguous_reload() -> None:
         {"url": TARGET, "requestId": "reload", "status": 200},
     ]}})
     assert ap._landing_status(log, TARGET) == (403, True)
+
+
+def test_pending_latest_navigation_does_not_reuse_earlier_success() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "previous", "status": 200},
+        {"url": TARGET, "requestId": "pending"},
+    ]}})
+    assert ap._landing_status(log, TARGET) == (None, False)
+
+
+def test_pending_landing_rejects_stale_url_proof() -> None:
+    class PendingLanding(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append({"url": self.url, "requestId": "pending"})
+                return _Result(json.dumps(log))
+            return result
+
+    result = _run(PendingLanding(), "url_contains:/dashboard")
+    assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False
