@@ -28,8 +28,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import os
+import posixpath
+import tarfile
 import time
 import uuid
 from typing import Any, cast
@@ -143,6 +146,39 @@ def _require_unprivileged_image(client: Any, image: str) -> str:
             "browser hardening layer over containers/Dockerfile."
         )
     return str(found.id)
+
+
+_SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+
+
+def _install_gateway_trust(container: Any, gateway: Any) -> None:
+    """Add the gateway CA to the created, not yet started, agent's system CA bundle.
+
+    The agent cannot write the system bundle, so every process trusts the gateway whether or not it
+    runs from a login shell, and nothing the agent writes can add a CA that root then trusts. The
+    archive is written as root before the container starts, as Kubernetes mounts its bundle.
+    """
+    result = gateway.exec_run(["cat", "/ca/recon-egress-ca.pem"])
+    code, gateway_ca = result[0], result[1]
+    if code != 0 or b"-----BEGIN CERTIFICATE-----" not in (gateway_ca or b""):
+        raise RuntimeError("egress gateway did not publish its CA")
+    chunks, _ = container.get_archive(_SYSTEM_CA_BUNDLE)
+    with tarfile.open(fileobj=io.BytesIO(b"".join(chunks))) as tar:
+        member = tar.next()
+        source = tar.extractfile(member) if member is not None else None
+        if source is None:
+            raise RuntimeError(f"sandbox image has no {_SYSTEM_CA_BUNDLE}")
+        system = source.read()
+    bundle = system.rstrip(b"\n") + b"\n" + gateway_ca.rstrip(b"\n") + b"\n"
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo(posixpath.basename(_SYSTEM_CA_BUNDLE))
+        info.size = len(bundle)
+        info.mode = 0o644
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(bundle))
+    if not container.put_archive(posixpath.dirname(_SYSTEM_CA_BUNDLE), out.getvalue()):
+        raise RuntimeError("could not install the gateway CA in the sandbox")
 
 
 def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
@@ -422,6 +458,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             list(exposed_ports),
         )
         container = self.docker_client.containers.create(**create_kwargs)
+        if contained:
+            try:
+                _install_gateway_trust(container, self.recon_gateway_container)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    container.remove(force=True)
+                raise
         logger.info(
             "Sandbox container created: id=%s image=%s",
             container.short_id if hasattr(container, "short_id") else "?",

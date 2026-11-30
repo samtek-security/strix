@@ -55,15 +55,13 @@ echo "Caido is up — host bootstraps the guest token + project via the Python S
 # system proxy AND the browser at the gateway instead of the in-container Caido (which would dial the
 # target directly and has no route on a sealed network). Capture happens at the gateway (mitmproxy,
 # A2). Unset => stock behaviour (proxy through the in-container Caido).
-# The agent has no root and the system trust stores stay root-owned, so the agent's tools trust the
-# runtime copies here instead, through the variables proxy.sh exports. Rebuilt from the system
-# stores on every start, so a restart does not stack copies.
+# The system stores stay root-owned. In contained mode the engine adds the gateway CA to the system
+# bundle before the container starts; Java gets a runtime copy of its store, loaded by proxy.sh.
+# Rebuilt from the system store on every start, so a restart does not stack copies.
 RUNTIME_DIR=/var/lib/recon-sandbox
-CA_BUNDLE="$RUNTIME_DIR/ca-certificates.crt"
 JAVA_TRUST="$RUNTIME_DIR/cacerts"
-cp /etc/ssl/certs/ca-certificates.crt "$CA_BUNDLE"
 cp /etc/ssl/certs/java/cacerts "$JAVA_TRUST"
-chmod 0644 "$CA_BUNDLE" "$JAVA_TRUST"
+chmod 0644 "$JAVA_TRUST"
 
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   GATEWAY_CA=/recon-ca/recon-egress-ca.pem
@@ -71,7 +69,10 @@ if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
     echo "ERROR: contained egress gateway CA is missing; refusing to start."
     exit 1
   fi
-  cat "$GATEWAY_CA" >> "$CA_BUNDLE"
+  if ! openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt "$GATEWAY_CA" >/dev/null 2>&1; then
+    echo "ERROR: the system CA bundle does not trust the egress gateway CA; refusing to start."
+    exit 1
+  fi
   keytool -importcert -noprompt -keystore "$JAVA_TRUST" -storepass changeit -alias recon-egress-ca \
     -file "$GATEWAY_CA" >/dev/null
   PROXY_URL="${RECON_EGRESS_UPSTREAM}"
@@ -91,11 +92,9 @@ export HTTP_PROXY=${PROXY_URL}
 export HTTPS_PROXY=${PROXY_URL}
 export ALL_PROXY=${PROXY_URL}
 export NO_PROXY=localhost,127.0.0.1
-export REQUESTS_CA_BUNDLE=${CA_BUNDLE}
-export SSL_CERT_FILE=${CA_BUNDLE}
-export GIT_SSL_CAINFO=${CA_BUNDLE}
-export CURL_CA_BUNDLE=${CA_BUNDLE}
-export NODE_EXTRA_CA_CERTS=${CA_BUNDLE}
+export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=${JAVA_TRUST} -Djavax.net.ssl.trustStorePassword=changeit"
 export WGETRC=${RUNTIME_DIR}/wgetrc
 EOF
@@ -104,7 +103,6 @@ cat << EOF | tee "$RUNTIME_DIR/wgetrc"
 use_proxy=yes
 http_proxy=${PROXY_URL}
 https_proxy=${PROXY_URL}
-ca_certificate=${CA_BUNDLE}
 EOF
 
 # agent-browser (Chromium) ignores http_proxy env, so in contained mode pass the gateway explicitly

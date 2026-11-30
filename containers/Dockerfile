@@ -350,7 +350,7 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 # The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
 # makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a
 # non-root user; run nmap directly so it falls back to connect scans.
-# The entrypoint runs as pentester and writes the proxy settings and its trust store copies to
+# The entrypoint runs as pentester and writes the proxy settings and a Java trust store copy to
 # /var/lib/recon-sandbox, which root shells never load. The system stores stay root-owned.
 # System paths only, and any getcap diagnostic or failure fails the audit rather than reading as clean.
 RUN /usr/sbin/getcap -r / | /usr/bin/awk '{print $1}' | /usr/bin/xargs -r -n1 /usr/sbin/setcap -r && \

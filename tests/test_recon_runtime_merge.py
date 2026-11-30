@@ -319,13 +319,41 @@ async def test_a_failing_gateway_capture_client_degrades_to_none(
         session_manager._SESSION_CACHE.pop("cap-fail", None)
 
 
+_SYSTEM_PEM = b"-----BEGIN CERTIFICATE-----\nsystem\n-----END CERTIFICATE-----\n"
+_GATEWAY_PEM = b"-----BEGIN CERTIFICATE-----\ngateway\n-----END CERTIFICATE-----\n"
+
+
+class _FakeAgentContainer:
+    short_id = "abc"
+
+    def __init__(self) -> None:
+        self.archives: dict[str, bytes] = {}
+        self.removed = False
+
+    def get_archive(self, path: str) -> tuple[list[bytes], dict[str, Any]]:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            info = tarfile.TarInfo(Path(path).name)
+            info.size = len(_SYSTEM_PEM)
+            tar.addfile(info, io.BytesIO(_SYSTEM_PEM))
+        return [out.getvalue()], {}
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        self.archives[path] = data
+        return True
+
+    def remove(self, force: bool = False) -> None:
+        self.removed = force
+
+
 class _FakeContainers:
     def __init__(self) -> None:
         self.kwargs: dict[str, Any] = {}
+        self.created = _FakeAgentContainer()
 
     def create(self, **kwargs: Any) -> Any:
         self.kwargs = kwargs
-        return types.SimpleNamespace(short_id="abc")
+        return self.created
 
 
 def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
@@ -341,6 +369,7 @@ def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     client.recon_contained = contained
     client.recon_network = "recon-net-s1" if contained else ""
     client.recon_gateway_ca_volume = types.SimpleNamespace(name="recon-ca-s1")
+    client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (0, _GATEWAY_PEM))
     client.recon_scan_id = "s1"
     return client, containers
 
@@ -708,3 +737,39 @@ async def test_a_missing_local_sandbox_image_is_never_pulled() -> None:
 
     assert pulls == []
     assert containers.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_trusts_the_gateway_in_a_root_owned_system_bundle() -> None:
+    client, containers = _docker_client(contained=True)
+
+    await client._create_container("img", exposed_ports=())
+
+    data = containers.created.archives["/etc/ssl/certs"]
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        (member,) = tar.getmembers()
+        bundle = tar.extractfile(member).read()  # type: ignore[union-attr]
+    assert member.name == "ca-certificates.crt"
+    assert (member.uid, member.gid, member.mode) == (0, 0, 0o644)
+    assert bundle == _SYSTEM_PEM + _GATEWAY_PEM
+
+
+@pytest.mark.asyncio
+async def test_uncontained_sandbox_keeps_the_image_bundle() -> None:
+    client, containers = _docker_client(contained=False)
+
+    await client._create_container("img", exposed_ports=())
+
+    assert containers.created.archives == {}
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> None:
+    client, containers = _docker_client(contained=True)
+    client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (1, b""))
+
+    with pytest.raises(RuntimeError, match="did not publish its CA"):
+        await client._create_container("img", exposed_ports=())
+
+    assert containers.created.removed is True
+    assert containers.created.archives == {}
