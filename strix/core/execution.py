@@ -613,7 +613,7 @@ async def run_agent_loop(
         request_log.reset_call_context(token)
 
 
-async def _run_agent_loop(  # noqa: PLR0912
+async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     *,
     agent: Any,
     initial_input: Any,
@@ -665,6 +665,7 @@ async def _run_agent_loop(  # noqa: PLR0912
         await coordinator.send(agent_id, _reserve_notice(coordinator.root_finish_tool))
 
     if not (start_parked and interactive):
+        await coordinator.consume_pending(agent_id, strict=True)
         with contextlib.suppress(BudgetPausedError):
             result = await _run_until_lifecycle(
                 agent,
@@ -684,6 +685,7 @@ async def _run_agent_loop(  # noqa: PLR0912
         return result
 
     while True:
+        await coordinator.wait_for_restored_budget(agent_id)
         timeout, wait_generation = await _waiting_timer(coordinator, agent_id)
         try:
             woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
@@ -722,7 +724,7 @@ async def _run_agent_loop(  # noqa: PLR0912
 
         if not await coordinator.start_cycle(agent_id):
             continue
-        await coordinator.consume_pending(agent_id)
+        await coordinator.consume_pending(agent_id, strict=True)
         with contextlib.suppress(BudgetPausedError):
             result = await _run_until_lifecycle(
                 agent,

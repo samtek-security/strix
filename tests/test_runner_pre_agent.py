@@ -121,6 +121,26 @@ def test_failed_resume_instruction_blocks_agent_and_coverage(
     assert "coverage_ran" not in seen
 
 
+def test_failed_saved_message_delivery_blocks_agent_and_coverage(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hook(_session: Any, _new_sandbox: bool) -> str:
+        return "restrict scope"
+
+    _scan(hook, cleanup_on_exit=False)
+    (tmp_path / "agents.db").touch()
+    seen.pop("agent_ran")
+
+    async def fail_delivery(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("mailbox write failed")
+
+    monkeypatch.setattr(runner.AgentCoordinator, "consume_pending", fail_delivery)
+    with pytest.raises(RuntimeError, match="mailbox write failed"):
+        _scan(hook, run_coverage_worker_on_exit=True)
+    assert "agent_ran" not in seen
+    assert "coverage_ran" not in seen
+
+
 def test_a_refusal_leaves_unchanged_and_nothing_else_runs(seen: dict[str, Any]) -> None:
     refusal = _RefusedError("login check failed", role="admin")
 

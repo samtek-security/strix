@@ -474,12 +474,33 @@ class AgentCoordinator:
         await self._maybe_snapshot()
         return True
 
-    async def prepare_root_resume(self, agent_id: str, expected: Status | None, run: bool) -> None:
+    async def prepare_root_resume(
+        self, agent_id: str, expected: Status | None, *, run: bool
+    ) -> None:
         async with self._lock:
             if self.statuses.get(agent_id) != expected:
                 raise RuntimeError("Root status changed while preparing resume")
-            if run:
+            if self._budget_paused:
+                self._set_status_locked(agent_id, "budget_paused")
+            elif run:
                 self._set_running_locked(agent_id)
+
+    async def wait_for_restored_budget(self, agent_id: str) -> None:
+        """Wait for an explicit budget resume without consuming queued messages."""
+        while True:
+            async with self._lock:
+                if (
+                    self.statuses.get(agent_id) != "budget_paused"
+                    or self._budget_stopped
+                    or (self._reserve_stopped and self.parent_of.get(agent_id) is not None)
+                ):
+                    return
+                if not self._budget_paused:
+                    self._set_running_locked(agent_id)
+                    return
+                wake = self.runtimes.setdefault(agent_id, AgentRuntime()).wake
+                wake.clear()
+            await wake.wait()
 
     async def resume_silent_user_wait(self, agent_id: str) -> bool:
         """Undo a park on the user, unless the agent's state has moved on since.
@@ -736,7 +757,7 @@ class AgentCoordinator:
                 pending_ready = (
                     self.pending_counts.get(agent_id, 0) > 0
                     and not runtime.user_wake_required
-                    and self.statuses.get(agent_id) not in TERMINAL_STATUSES
+                    and self.statuses.get(agent_id) in {"running", "waiting"}
                 )
                 stopped_headless = (
                     not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
@@ -758,10 +779,13 @@ class AgentCoordinator:
         agent_id: str,
         *,
         include_items: bool = False,
+        strict: bool = False,
     ) -> tuple[int, list[Any]]:
         """Drain the agent's mailbox into its own SDK session."""
         if self._snapshot_protected:
             return await self._consume_protected(agent_id, include_items=include_items)
+        if strict:
+            return await self._consume_strict(agent_id, include_items=include_items)
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             queued = list(runtime.mailbox)
@@ -793,6 +817,41 @@ class AgentCoordinator:
         if not include_items:
             return count, []
         return count, items
+
+    async def _consume_strict(self, agent_id: str, *, include_items: bool) -> tuple[int, list[Any]]:
+        async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if agent_id in self._protected_inflight:
+                raise RuntimeError("Agent mailbox delivery is already in progress")
+            queued = list(runtime.mailbox)
+            count = max(self.pending_counts.get(agent_id, 0), len(queued))
+            if not count:
+                return 0, []
+            session = runtime.session
+            if session is None:
+                raise RuntimeError("Agent mailbox has no session")
+            self._protected_inflight.add(agent_id)
+        items = [self._message_to_session_item(message) for message in queued]
+        try:
+            async with session_write_lock(session):
+                if items:
+                    await session.add_items(items)
+            async with self._lock:
+                if runtime.mailbox[: len(queued)] != queued:
+                    raise RuntimeError("Agent mailbox changed during delivery")
+                before_count = self.pending_counts.get(agent_id, 0)
+                del runtime.mailbox[: len(queued)]
+                self.pending_counts[agent_id] = max(0, before_count - count)
+                try:
+                    self._write_snapshot(self._snapshot_locked())
+                except BaseException:
+                    runtime.mailbox = queued + runtime.mailbox
+                    self.pending_counts[agent_id] = before_count
+                    raise
+        finally:
+            async with self._lock:
+                self._protected_inflight.discard(agent_id)
+        return count, items if include_items else []
 
     async def _consume_protected(
         self, agent_id: str, *, include_items: bool

@@ -931,14 +931,17 @@ async def _run_scan(
                     if coordinator.parent_of.get(aid) is not None
                     and (interactive or status in {"running", "waiting", "budget_paused"})
                 ]
+            await coordinator.consume_pending(root_id, strict=True)
             await _stage_resume_instruction(root_session, resume_instruction)
-            if child_instruction:
-                for child_id in child_ids:
-                    child_session = open_agent_session(child_id, agents_db)
-                    sessions_to_close.append(child_session)
+            for child_id in child_ids:
+                child_session = open_agent_session(child_id, agents_db)
+                sessions_to_close.append(child_session)
+                await coordinator.attach_runtime(child_id, session=child_session)
+                await coordinator.consume_pending(child_id, strict=True)
+                if child_instruction:
                     await _stage_resume_instruction(child_session, child_instruction)
             await coordinator.prepare_root_resume(
-                root_id, expected_root_status, bool(not interactive or resume_instruction)
+                root_id, expected_root_status, run=bool(not interactive or resume_instruction)
             )
             resume_ready = True
             await respawn_subagents(
@@ -1069,6 +1072,7 @@ async def _run_scan(
                 and not scan_cancelled
                 and pre_agent_error is None
                 and resume_ready
+                and not (is_resume and scan_abnormal)
             ):
                 try:
                     await asyncio.wait_for(

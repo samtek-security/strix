@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.core.execution import spawn_child_agent
 from strix.core.runner import _stage_resume_instruction
@@ -175,3 +176,107 @@ async def test_stop_between_cycle_entry_and_stream_attachment_cancels_stream():
     await coordinator.attach_stream("root", stream)
     assert stream.cancelled
     assert coordinator.statuses["root"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_paused_root_waits_for_budget_and_stop_remains_responsive():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.pause_budget()
+    assert await coordinator.park_for_budget("root")
+    assert await coordinator.send("root", {"from": "user", "content": "restrict scope"})
+    await coordinator.prepare_root_resume("root", "budget_paused", run=True)
+    assert coordinator.statuses["root"] == "budget_paused"
+    waiter = asyncio.create_task(coordinator.wait_for_restored_budget("root"))
+    await asyncio.sleep(0.02)
+    assert not waiter.done()
+    assert not await coordinator.wait_for_message("root", timeout=0.02)
+    await coordinator.request_stop("root")
+    await asyncio.wait_for(waiter, timeout=1)
+    assert coordinator.statuses["root"] == "stopped"
+    assert coordinator.pending_counts["root"] == 1
+
+
+@pytest.mark.asyncio
+async def test_budget_hold_requires_explicit_resume_before_starting():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.pause_budget()
+    assert await coordinator.park_for_budget("root")
+    await coordinator.prepare_root_resume("root", "budget_paused", run=True)
+    assert not await coordinator.start_cycle("root")
+    waiter = asyncio.create_task(coordinator.wait_for_restored_budget("root"))
+    await coordinator.resume_budget()
+    await asyncio.wait_for(waiter, timeout=1)
+    assert await coordinator.start_cycle("root")
+
+
+@pytest.mark.asyncio
+async def test_legacy_budget_pause_survives_new_resume_instruction():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.pause_for_budget("root")
+    await coordinator.prepare_root_resume("root", "budget_paused", run=True)
+    assert coordinator.budget_paused
+    assert coordinator.statuses["root"] == "budget_paused"
+    assert not await coordinator.start_cycle("root")
+
+
+@pytest.mark.asyncio
+async def test_saved_scope_message_reaches_session_before_first_turn(monkeypatch):
+    class Session:
+        def __init__(self):
+            self.items = []
+
+        async def get_items(self, limit=None):
+            return self.items[-limit:] if limit else self.items[:]
+
+        async def add_items(self, items):
+            self.items.extend(items)
+
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    assert await coordinator.send("root", {"from": "user", "content": "Do not use the network"})
+    session = Session()
+    await _stage_resume_instruction(session, "Continue the review")
+    observed = []
+
+    async def capture(*_args, **_kwargs):
+        observed.extend(session.items)
+
+    monkeypatch.setattr(execution, "_run_until_lifecycle", capture)
+    await execution._run_agent_loop(
+        agent=None,
+        initial_input=[],
+        run_config=None,
+        context={},
+        max_turns=1,
+        coordinator=coordinator,
+        agent_id="root",
+        interactive=False,
+        session=session,
+        start_parked=False,
+        event_sink=None,
+        hooks=None,
+    )
+    assert {item["content"] for item in observed} == {
+        "Do not use the network",
+        "Continue the review",
+    }
+    assert coordinator.pending_counts["root"] == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_strict_delivery_keeps_scope_message_queued():
+    class Session:
+        async def add_items(self, _items):
+            raise RuntimeError("session unavailable")
+
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.attach_runtime("root", session=Session())
+    await coordinator.send("root", {"from": "user", "content": "restrict scope"})
+    with pytest.raises(RuntimeError, match="session unavailable"):
+        await coordinator.consume_pending("root", strict=True)
+    assert coordinator.pending_counts["root"] == 1
+    assert coordinator.runtimes["root"].mailbox[0]["content"] == "restrict scope"
