@@ -1062,10 +1062,11 @@ async def preflight_role(
         return resumed
     # A rejected resume may have loaded cookies before verification failed. Do not let those
     # cookies prove a subsequent credential login, even when the password was refused.
-    closed, _ = await _run(session, "recon-browser", "--session", ctx.session_name, "close")
-    if not closed:
-        result["reason"] = "not attempted: the browser session could not be reset after resume"
-        return result
+    if external_state or os.environ.get("RECON_AUTH_STATE_RESUME", "0") == "1":
+        closed, _ = await _run(session, "recon-browser", "--session", ctx.session_name, "close")
+        if not closed:
+            result["reason"] = "not attempted: the browser session could not be reset after resume"
+            return result
     if _login_url_is_idp(flow, ctx.login_url):
         entered = await _direct_idp_entry(ctx, result)
         if entered is not None:
