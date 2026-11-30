@@ -2058,3 +2058,30 @@ async def test_interrupted_stream_attachment_cancels_and_joins_stream(
         await cycle
     assert settled.is_set()
     assert stream.run_loop_task.done()
+
+
+@pytest.mark.asyncio
+async def test_audit_failure_waits_for_root_cleanup_without_recancelling() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    started, cleaning, release, settled = (asyncio.Event() for _ in range(4))
+
+    async def root() -> None:
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release.wait()
+            settled.set()
+
+    run = asyncio.create_task(runner._run_root_until_fatal(coordinator, root(), "root"))
+    await started.wait()
+    coordinator.fail_scan(AuditUnavailableError("audit unavailable"))
+    await cleaning.wait()
+    await asyncio.sleep(0)
+    assert not run.done()
+    release.set()
+    with pytest.raises(AuditUnavailableError):
+        await run
+    assert settled.is_set()

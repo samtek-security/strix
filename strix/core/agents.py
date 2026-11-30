@@ -136,7 +136,12 @@ class AgentCoordinator:
         current = asyncio.current_task()
         tasks = [self.root_task, *(runtime.task for runtime in self.runtimes.values())]
         for task in tasks:
-            if task is not None and task is not current and not task.done():
+            if (
+                task is not None
+                and task is not current
+                and not task.done()
+                and not task.cancelling()
+            ):
                 task.cancel()
         for runtime in self.runtimes.values():
             if runtime.stream is not None:
@@ -1137,7 +1142,8 @@ class AgentCoordinator:
                 if task is not None and not task.done():
                     tasks.append(task)
         for task in tasks:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 

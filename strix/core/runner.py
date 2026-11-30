@@ -450,7 +450,7 @@ async def _run_root_until_fatal(
         root_error = exc
     finally:
         for task in (root, fatal):
-            if not task.done():
+            if not task.done() and not task.cancelling():
                 task.cancel()
         await coordinator.cancel_descendants(root_id)
         await asyncio.gather(root, fatal, return_exceptions=True)
@@ -1166,8 +1166,7 @@ async def _run_scan(
         # for run_strix_scan.
         try:
             if (
-                run_coverage_worker_on_exit
-                and (is_resume or audit_failed)
+                (audit_failed or (run_coverage_worker_on_exit and is_resume))
                 and scan_abnormal
                 and not scan_cancelled
             ):

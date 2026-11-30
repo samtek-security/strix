@@ -1245,7 +1245,8 @@ async def _run_cycle_parked(
 
 
 async def _cancel_stream(stream: Any) -> None:
-    stream.cancel(mode="immediate")
+    if getattr(stream, "_cancel_mode", None) != "immediate":
+        stream.cancel(mode="immediate")
     tasks = [
         task
         for name in ("run_loop_task", "_input_guardrails_task", "_output_guardrails_task")
