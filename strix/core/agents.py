@@ -522,7 +522,9 @@ class AgentCoordinator:
                 and self.pending_counts.get(agent_id, 0) > runtime.stop_pending_count
                 and not runtime.user_wake_required
             )
-            if self.fatal_error is not None or (status not in {"running", "waiting"} and not followup):
+            if self.fatal_error is not None or (
+                status not in {"running", "waiting"} and not followup
+            ):
                 if runtime.guard_stopped_start:
                     runtime.turn_settled.set()
                 return False
