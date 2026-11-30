@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import io
 import json
 import logging
@@ -435,7 +436,11 @@ def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -
 async def _run_root_until_fatal(
     coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None], root_id: str
 ) -> RunResultBase | None:
+    root_started = False
+
     async def run_root() -> tuple[RunResultBase | None, BaseException | None]:
+        nonlocal root_started
+        root_started = True
         # asyncio propagates these exceptions out of a Task before its waiter can clean up.
         try:
             return await root_loop, None
@@ -477,6 +482,11 @@ async def _run_root_until_fatal(
             except asyncio.CancelledError as exc:
                 root_error = root_error or exc
         await cleanup
+        if not root_started:
+            if inspect.iscoroutine(root_loop):
+                root_loop.close()
+            elif isinstance(root_loop, asyncio.Future):
+                root_loop.cancel()
         coordinator.root_task = None
     if coordinator.fatal_error is not None:
         raise coordinator.fatal_error

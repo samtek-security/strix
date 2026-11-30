@@ -126,3 +126,18 @@ async def test_root_task_propagates_process_interrupt_after_cleanup(
         await runner._run_root_until_fatal(coordinator, root(), "root")
 
     assert coordinator.root_task is None
+
+
+@pytest.mark.asyncio
+async def test_fatal_error_closes_root_coroutine_before_it_starts() -> None:
+    coordinator = AgentCoordinator()
+    coordinator.fail_scan(runner.AuditUnavailableError("audit unavailable"))
+
+    async def root() -> None:
+        pytest.fail("root must not start")
+
+    loop = root()
+    with pytest.raises(runner.AuditUnavailableError):
+        await runner._run_root_until_fatal(coordinator, loop, "root")
+
+    assert loop.cr_frame is None
