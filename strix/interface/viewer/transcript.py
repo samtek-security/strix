@@ -56,7 +56,11 @@ def build_run_state(run_dir: Path) -> dict[str, Any]:
     """
     view = TuiLiveView()
     view.hydrate_from_run_dir(run_dir)
-    return {"agents": list(view.agents.values()), "events": view.events}
+    return {
+        "agents": list(view.agents.values()),
+        "events": view.events,
+        "history_locked": view.history_locked,
+    }
 
 
 def read_run_summary(run_dir: Path) -> dict[str, Any]:

@@ -163,6 +163,7 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
         "setup_mode": state["setup_mode"],
         "scan_started": state["scan_started"],
         "scan_state": state["scan_state"],
+        "history_locked": state.get("history_locked", False),
         "targets": state["targets"][:4],
         "target_count": state["target_count"],
         "working_dir": terminal_projection(state.get("working_dir", ""), max_string=256),

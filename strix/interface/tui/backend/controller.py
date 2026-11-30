@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """UI-independent state and command controller for interactive Strix clients."""
 
 from __future__ import annotations
@@ -187,6 +188,7 @@ class TuiController:
             "setup_mode": self.setup_mode,
             "scan_started": self.scan_started,
             "scan_state": self.scan_state,
+            "history_locked": self.live_view.history_locked,
             "targets": [
                 terminal_projection(target, max_string=128) for target in self.targets[:16]
             ],

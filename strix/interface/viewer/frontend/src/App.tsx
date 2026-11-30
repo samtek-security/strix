@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -823,18 +824,23 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
 
   return (
     <div className="space-y-5">
+      {run.transcript.history_locked && (
+        <p role="status" className="rounded-lg border border-[#555] p-4 text-sm text-white">
+          Chat history is sealed and cannot be viewed here.
+        </p>
+      )}
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
         <div className="flex items-center gap-2">
           <Bot className="w-4 h-4 text-[#888]" aria-hidden="true" />
           <h2 className="text-sm font-semibold text-white">Agent graph</h2>
-          <span className="text-xs text-[#666]">
+          {!run.transcript.history_locked && <span className="text-xs text-[#666]">
             {agents.length} agent{agents.length === 1 ? "" : "s"}
-          </span>
+          </span>}
         </div>
         <p className="mt-1 mb-4 text-xs text-[#666]">
           Click an agent to open its full transcript.
         </p>
-        <div className="h-[480px] rounded-lg border border-[#1a1a1a] overflow-hidden">
+        {(!run.transcript.history_locked || agents.length > 0) && <div className="h-[480px] rounded-lg border border-[#1a1a1a] overflow-hidden">
           <AgentGraph
             agents={graphAgents}
             selectedAgentId={selectedId}
@@ -843,7 +849,7 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
             eventsEmpty={graphAgents.size === 0}
             scanCompleted={run.finished}
           />
-        </div>
+        </div>}
       </div>
 
       {/* Live steering: only in-process while the scan runs. Otherwise omitted. */}

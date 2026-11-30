@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 package app
 
 import (
@@ -65,6 +66,9 @@ func (m *Model) renderEvent(event protocol.Event, width int, live bool) rendered
 }
 
 func (m *Model) chatContent() string {
+	if m.snapshot.HistoryLocked && len(m.snapshot.Agents) == 0 {
+		return centeredPlaceholder("Chat history is sealed and cannot be viewed here.", m.viewport.Width, m.viewport.Height)
+	}
 	if len(m.snapshot.Agents) == 0 {
 		switch m.snapshot.ScanState {
 		case "failed":
@@ -110,8 +114,14 @@ func (m *Model) chatContent() string {
 		}
 	}
 	var blocks []string
+	if m.snapshot.HistoryLocked {
+		blocks = append(blocks, "Chat history is sealed and cannot be viewed here.")
+	}
 	var spans []eventSpan
 	line := 0
+	if len(blocks) > 0 {
+		line = 1
+	}
 	for _, event := range events {
 		if event.AgentID != agentID {
 			continue

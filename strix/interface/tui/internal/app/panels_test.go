@@ -1,3 +1,4 @@
+// Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 package app
 
 import (
@@ -35,6 +36,17 @@ func panelsModel(t *testing.T) Model {
 	}
 	m.resizeViewport()
 	return m
+}
+
+func TestChatShowsSealedHistory(t *testing.T) {
+	m := panelsModel(t)
+	m.snapshot.HistoryLocked = true
+	for _, agents := range [][]protocol.Agent{nil, m.snapshot.Agents} {
+		m.snapshot.Agents = agents
+		if got := m.chatContent(); !strings.Contains(got, "Chat history is sealed") {
+			t.Fatalf("locked history missing from chat: %q", got)
+		}
+	}
 }
 
 func click(t *testing.T, m Model, x, y int) Model {
