@@ -778,7 +778,10 @@ async def test_snapshot_round_trip_preserves_mailboxes() -> None:
     await restored.restore(snap)
 
     assert restored.pending_counts["root"] == 1
-    assert restored.runtimes["root"].mailbox == [{"from": "user", "content": "queued"}]
+    message = restored.runtimes["root"].mailbox[0]
+    assert message["from"] == "user"
+    assert message["content"] == "queued"
+    assert message["_delivery_id"] == coordinator.runtimes["root"].mailbox[0]["_delivery_id"]
 
 
 @pytest.mark.asyncio

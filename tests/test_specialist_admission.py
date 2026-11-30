@@ -9,6 +9,7 @@ from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.core.execution import spawn_child_agent
 from strix.core.runner import _stage_resume_instruction
+from strix.core.sessions import open_agent_session
 
 
 @pytest.mark.asyncio
@@ -405,6 +406,45 @@ async def test_failed_strict_delivery_keeps_scope_message_queued():
         await coordinator.consume_pending("root", strict=True)
     assert coordinator.pending_counts["root"] == 1
     assert coordinator.runtimes["root"].mailbox[0]["content"] == "restrict scope"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_snapshot_failure_does_not_duplicate_mailbox_delivery(monkeypatch, tmp_path, legacy):
+    graph = tmp_path / "agents.json"
+    coordinator = AgentCoordinator()
+    coordinator.set_snapshot_path(graph)
+    await coordinator.register("root", "root", None)
+    session = open_agent_session("root", tmp_path / "agents.db")
+    await coordinator.attach_runtime("root", session=session)
+    await coordinator.send("root", {"from": "user", "content": "restrict scope"})
+    if legacy:
+        coordinator.runtimes["root"].mailbox[0].pop("_delivery_id")
+
+    write = coordinator._write_snapshot
+    calls = 0
+
+    def fail_after_append(data):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk full")
+        write(data)
+
+    monkeypatch.setattr(coordinator, "_write_snapshot", fail_after_append)
+    with pytest.raises(OSError, match="disk full"):
+        await coordinator.consume_pending("root", strict=True)
+    assert coordinator.pending_counts["root"] == 1
+    assert len(await session.get_items()) == 1
+
+    restored = AgentCoordinator()
+    restored.set_snapshot_path(graph)
+    await restored.restore(json.loads(graph.read_text()))
+    await restored.attach_runtime("root", session=session)
+    assert await restored.consume_pending("root", strict=True, include_items=True) == (1, [])
+    assert len(await session.get_items()) == 1
+    assert restored.pending_counts["root"] == 0
+    session.close()
 
 
 @pytest.mark.asyncio
