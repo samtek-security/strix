@@ -75,7 +75,10 @@ fi
 
 echo "Configuring system-wide proxy settings..."
 
-cat << EOF | tee /etc/profile.d/proxy.sh
+# Root never reads what the agent user writes: /etc/profile.d/proxy.sh is a root-owned stub that
+# loads this file only for a non-root shell, and wget finds its settings through WGETRC.
+RUNTIME_DIR=/var/lib/recon-sandbox
+cat << EOF | tee "$RUNTIME_DIR/proxy.sh"
 export http_proxy=${PROXY_URL}
 export https_proxy=${PROXY_URL}
 export HTTP_PROXY=${PROXY_URL}
@@ -84,30 +87,22 @@ export ALL_PROXY=${PROXY_URL}
 export NO_PROXY=localhost,127.0.0.1
 export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+export WGETRC=${RUNTIME_DIR}/wgetrc
 EOF
 
-cat << EOF | tee /etc/environment
-http_proxy=${PROXY_URL}
-https_proxy=${PROXY_URL}
-HTTP_PROXY=${PROXY_URL}
-HTTPS_PROXY=${PROXY_URL}
-ALL_PROXY=${PROXY_URL}
-NO_PROXY=localhost,127.0.0.1
-EOF
-
-cat << EOF | tee /etc/wgetrc
+cat << EOF | tee "$RUNTIME_DIR/wgetrc"
 use_proxy=yes
 http_proxy=${PROXY_URL}
 https_proxy=${PROXY_URL}
 EOF
 
 # agent-browser (Chromium) ignores http_proxy env, so in contained mode pass the gateway explicitly
-# via --proxy-server (comma-appended to the existing browser args). Written to /etc/environment +
-# profile.d so it reaches the browser however it is launched.
+# via --proxy-server (comma-appended to the existing browser args). Written to the proxy settings
+# every login shell and the recon-browser wrapper load, so it reaches the browser however it is
+# launched.
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   BROWSER_ARGS="${AGENT_BROWSER_ARGS:+${AGENT_BROWSER_ARGS},}--proxy-server=${PROXY_URL}"
-  echo "export AGENT_BROWSER_ARGS=\"${BROWSER_ARGS}\"" | tee -a /etc/profile.d/proxy.sh >/dev/null
-  echo "AGENT_BROWSER_ARGS=${BROWSER_ARGS}" | tee -a /etc/environment >/dev/null
+  echo "export AGENT_BROWSER_ARGS=\"${BROWSER_ARGS}\"" | tee -a "$RUNTIME_DIR/proxy.sh" >/dev/null
   export AGENT_BROWSER_ARGS="${BROWSER_ARGS}"
   echo "recon: browser proxy-server -> ${PROXY_URL}"
 fi

@@ -116,6 +116,7 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
 
 
 _UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
+_SANDBOX_USER = "pentester"
 
 
 def _require_unprivileged_image(client: Any, image: str) -> None:
@@ -137,6 +138,8 @@ def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
     is added back: SYN scans fall back to connect scans.
     """
     create_kwargs.pop("cap_add", None)
+    # Not the image's USER: an image that inherits the label could still switch back to root.
+    create_kwargs["user"] = _SANDBOX_USER
     create_kwargs["cap_drop"] = ["ALL"]
     create_kwargs["security_opt"] = ["no-new-privileges"]
 

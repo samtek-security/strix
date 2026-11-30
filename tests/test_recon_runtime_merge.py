@@ -359,6 +359,7 @@ async def test_contained_container_ignores_network_and_device_overrides(
     assert "cap_add" not in kwargs
     assert kwargs["cap_drop"] == ["ALL"]
     assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["user"] == "pentester"
     assert "extra_hosts" not in kwargs
     assert kwargs["log_config"]["Config"] == {"max-size": "50m", "max-file": "3"}
     assert kwargs["labels"]["recon.role"] == "agent"
@@ -382,6 +383,7 @@ async def test_uncontained_container_takes_the_upstream_overrides(
     assert "cap_add" not in kwargs
     assert kwargs["cap_drop"] == ["ALL"]
     assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["user"] == "pentester"
     assert kwargs["extra_hosts"] == {"host.docker.internal": "host-gateway"}
     assert [m["Target"] for m in kwargs["mounts"]] == ["/workspace/repo", "/workspace/repo/sub"]
     assert all(m["ReadOnly"] for m in kwargs["mounts"])

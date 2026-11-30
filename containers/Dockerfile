@@ -341,6 +341,7 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
 
 USER root
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=0644 containers/proxy-profile.sh /etc/profile.d/proxy.sh
 # The browser calls nothing on its own: flags the wrapper sources, and policy launch arguments cannot override.
 COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background
 COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json
@@ -349,8 +350,9 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 # The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
 # makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a
 # non-root user; run nmap directly so it falls back to connect scans.
-# The entrypoint runs as pentester and writes the proxy settings and the egress CA trust itself, so
-# those files belong to pentester; the pristine system bundle stays root-owned to rebuild from.
+# The entrypoint runs as pentester and writes the proxy settings and the egress CA trust itself.
+# Proxy settings go to /var/lib/recon-sandbox, which root shells never load; the trust stores belong
+# to pentester, and the pristine system bundle stays root-owned to rebuild from.
 RUN getcap -r / 2>/dev/null | awk '{print $1}' | xargs -r -n1 setcap -r && \
     test -z "$(getcap -r / 2>/dev/null)" && \
     rm -f /etc/profile.d/nmap.sh && \
@@ -358,9 +360,8 @@ RUN getcap -r / 2>/dev/null | awk '{print $1}' | xargs -r -n1 setcap -r && \
     chmod 0755 /usr/local/bin/nmap && \
     mkdir -p /usr/local/share/recon && \
     cp /etc/ssl/certs/ca-certificates.crt /usr/local/share/recon/system-ca-certificates.crt && \
-    touch /etc/profile.d/proxy.sh && \
-    chown pentester:pentester /etc/profile.d/proxy.sh /etc/environment /etc/wgetrc \
-      /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/java/cacerts && \
+    install -d -o pentester -g pentester -m 0755 /var/lib/recon-sandbox && \
+    chown pentester:pentester /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/java/cacerts && \
     if getent group sudo | grep -qw pentester || command -v sudo >/dev/null; then exit 1; fi
 # The Docker client refuses an image without this label: an older entrypoint needs sudo, which
 # no-new-privileges blocks, so the sandbox would never become ready.
