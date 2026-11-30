@@ -170,6 +170,22 @@ def test_malformed_skip_evidence_remains_an_unresolved_gap() -> None:
     assert any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
 
 
+def test_non_string_finding_key_does_not_clear_class_gaps() -> None:
+    skip = _entry(
+        surface="class-skip",
+        risk_area="sqli",
+        outcome="needs_follow_up",
+        evidence="self_reported_budget_exhausted",
+    )
+    doc = _document(
+        entries=[skip],
+        vulnerability_reports=[{"class_key": ["sqli"]}],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["sql_injection"]}}),
+    )
+    assert any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
+    assert any(gap.get("risk_area") == "sql injection" for gap in doc["gaps"])
+
+
 def test_ledger_entries_are_labelled_as_agent_reported() -> None:
     """A reader has to be able to tell a self-report from an observation."""
     doc = _document()

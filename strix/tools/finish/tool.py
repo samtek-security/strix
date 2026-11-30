@@ -68,8 +68,9 @@ def _do_finish(
             technical_analysis=technical_analysis.strip(),
             recommendations=recommendations.strip(),
         )
-        vuln_count = len(report_state.vulnerability_reports)
-        coverage_summary = _coverage_summary(agent_graph)
+        reports = report_state.get_existing_vulnerabilities()
+        vuln_count = len(reports)
+        coverage_summary = _coverage_summary(agent_graph, reports)
     except (ImportError, AttributeError) as e:
         logger.exception("finish_scan persistence failed")
         return {"success": False, "error": f"Failed to complete scan: {e!s}"}
@@ -107,7 +108,9 @@ async def _record_scan_end(coordinator: AgentCoordinator | None) -> None:
     await asyncio.to_thread(report_state.record_scan_end)
 
 
-def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
+def _coverage_summary(
+    agent_graph: dict[str, Any], reports: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Coverage counts, unresolved surfaces, and gaps the runtime can see.
 
     The gap list is derived from the agent graph rather than from the ledger,
@@ -117,7 +120,7 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     can still dispatch work or record the class as unresolved instead of
     letting the report imply it was clean.
     """
-    from strix.report.coverage import agents_from_graph, skill_coverage_gaps
+    from strix.report.coverage import _unresolved_gaps, agents_from_graph, skill_coverage_gaps
     from strix.tools.coverage.tools import get_coverage_entries, outcome_counts
 
     entries = get_coverage_entries()
@@ -136,7 +139,8 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
         "coverage_recorded": len(entries),
         "coverage_outcomes": counts,
     }
-    unresolved = [e for e in entries if e.get("outcome") == "needs_follow_up"]
+    reports = reports or []
+    unresolved = _unresolved_gaps(entries, reports)
     if unresolved:
         summary["coverage_warning"] = (
             f"{len(unresolved)} surface(s) closed as 'needs_follow_up' and remain "
@@ -148,7 +152,7 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             for e in unresolved
         ]
 
-    gaps = skill_coverage_gaps(entries, agents_from_graph(agent_graph))
+    gaps = skill_coverage_gaps(entries, agents_from_graph(agent_graph), reports)
     if gaps:
         summary["coverage_gaps"] = [gap["detail"] for gap in gaps]
         summary["coverage_gap_warning"] = (

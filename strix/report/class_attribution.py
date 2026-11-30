@@ -137,9 +137,11 @@ def classes_for_risk_label(risk_area: str) -> tuple[str, ...]:
 def catalog_class_key(value: object) -> str | None:
     """The one catalog class a filed key names. The planner may pass a listed spelling
     ("sql-injection") in place of the key."""
-    if isinstance(value, str) and value in CLASS_CATALOG:
+    if not isinstance(value, str):
+        return None
+    if value in CLASS_CATALOG:
         return value
-    named = classes_for_risk_label(str(value or ""))
+    named = classes_for_risk_label(value)
     return named[0] if len(named) == 1 else None
 
 
