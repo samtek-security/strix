@@ -1056,7 +1056,7 @@ async def preflight_role(
         return result
     # Host state uses the same file as local state. A failed host attempt must not be retried
     # as a local session after its browser has already visited the target.
-    if external_state:
+    if external_state and can_prove and _looks_like_a_session_blob(external_state):
         resumed = await _resume_from_host_state(ctx, result, external_state, can_prove)
     else:
         resumed = await _resume_from_local_state(ctx, result, can_prove)

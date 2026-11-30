@@ -319,6 +319,21 @@ def test_missing_or_invalid_state_does_not_trigger_a_second_reset(
     assert browser.shell
 
 
+def test_invalid_host_state_preserves_verified_local_resume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RECON_AUTH_STATE_RESUME", "1")
+    monkeypatch.setattr(ap.os.path, "getmtime", lambda _path: ap.time.time())
+    browser = FakeBrowser(redirects={TARGET: TARGET + "/dashboard"})
+
+    result = _run(browser, "url_contains:/dashboard", external_state="bad")
+
+    assert result["authenticated"] is True
+    assert result["resumed"] is True
+    assert browser.shell == []
+    assert not browser.sent("auth")
+
+
 @pytest.mark.parametrize(
     ("landed", "condition", "ok"),
     [
