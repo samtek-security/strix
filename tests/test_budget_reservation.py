@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -50,3 +51,34 @@ async def test_pending_reservations_retry_without_blocking_a_worker():
 
     assert await wait_for_reservation(reserve, lambda _value: None) == 7
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_reservation_never_runs():
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(executor)
+    started = threading.Event()
+    proceed = threading.Event()
+    called = threading.Event()
+
+    def occupy_worker():
+        started.set()
+        proceed.wait(2)
+
+    executor.submit(occupy_worker)
+    try:
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        task = asyncio.create_task(wait_for_reservation(lambda _c: called.set(), lambda _r: None))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        proceed.set()
+    await asyncio.sleep(0.1)
+    assert not called.is_set()

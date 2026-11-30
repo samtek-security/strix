@@ -25,6 +25,8 @@ async def wait_for_reservation[T](
     ready: list[T] = []
 
     def acquire() -> T:
+        if cancelled.is_set():
+            raise asyncio.CancelledError
         result = reserve(cancelled)
         with lock:
             abandoned = cancelled.is_set()
@@ -47,7 +49,7 @@ async def wait_for_reservation[T](
                 abandoned = ready[:]
                 ready.clear()
             if abandoned:
-                release(abandoned[0])
+                threading.Thread(target=release, args=(abandoned[0],), daemon=False).start()
 
             def consume(done: asyncio.Task[T]) -> None:
                 if not done.cancelled():
