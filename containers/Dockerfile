@@ -362,6 +362,9 @@ RUN getcap -r / 2>/dev/null | awk '{print $1}' | xargs -r -n1 setcap -r && \
     chown pentester:pentester /etc/profile.d/proxy.sh /etc/environment /etc/wgetrc \
       /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/java/cacerts && \
     if getent group sudo | grep -qw pentester || command -v sudo >/dev/null; then exit 1; fi
+# The Docker client refuses an image without this label: an older entrypoint needs sudo, which
+# no-new-privileges blocks, so the sandbox would never become ready.
+LABEL recon.sandbox.unprivileged="1"
 
 USER pentester
 WORKDIR /workspace

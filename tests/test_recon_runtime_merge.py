@@ -331,7 +331,10 @@ class _FakeContainers:
 def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     containers = _FakeContainers()
     client = docker_client.StrixDockerSandboxClient.__new__(docker_client.StrixDockerSandboxClient)
-    client.docker_client = types.SimpleNamespace(containers=containers)
+    images = types.SimpleNamespace(
+        get=lambda _image: types.SimpleNamespace(labels={"recon.sandbox.unprivileged": "1"})
+    )
+    client.docker_client = types.SimpleNamespace(containers=containers, images=images)
     client.image_exists = lambda _image: True  # type: ignore[method-assign]
     client.recon_contained = contained
     client.recon_network = "recon-net-s1" if contained else ""
@@ -653,5 +656,21 @@ async def test_sandbox_refuses_a_manifest_that_needs_sys_admin(
 
     with pytest.raises(RuntimeError, match="FUSE or SYS_ADMIN"):
         await client._create_container("img", manifest=Manifest(), exposed_ports=())
+
+    assert containers.kwargs == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labels", [None, {}, {"recon.sandbox.unprivileged": "0"}])
+async def test_sandbox_refuses_an_image_built_before_the_unprivileged_entrypoint(
+    labels: dict[str, str] | None,
+) -> None:
+    client, containers = _docker_client(contained=False)
+    client.docker_client.images = types.SimpleNamespace(
+        get=lambda _image: types.SimpleNamespace(labels=labels)
+    )
+
+    with pytest.raises(RuntimeError, match="predates the unprivileged sandbox"):
+        await client._create_container("old-img", exposed_ports=())
 
     assert containers.kwargs == {}

@@ -115,6 +115,19 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
     create_kwargs["devices"] = existing
 
 
+_UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
+
+
+def _require_unprivileged_image(client: Any, image: str) -> None:
+    labels = client.images.get(image).labels or {}
+    if labels.get(_UNPRIVILEGED_IMAGE_LABEL) != "1":
+        raise RuntimeError(
+            f"sandbox image {image!r} predates the unprivileged sandbox (no "
+            f"{_UNPRIVILEGED_IMAGE_LABEL} label); its entrypoint needs sudo, which the sandbox "
+            "blocks. Rebuild it from containers/Dockerfile."
+        )
+
+
 def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
     """Run the agent with no capabilities and no way to gain any.
 
@@ -252,6 +265,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
 
         assert self.image_exists(image)
+        _require_unprivileged_image(self.docker_client, image)
         environment: dict[str, str] | None = None
         if manifest:
             environment = await manifest.environment.resolve()
