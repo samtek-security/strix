@@ -67,6 +67,10 @@ class _ScriptedGateway:
         self.requests: list[dict[str, Any]] = []
         self.polls = 0
         self.closed: list[str] = []
+        self.expired: list[dict[str, Any]] = []
+
+    def record_expired_ask(self, **kwargs: Any) -> None:
+        self.expired.append(kwargs)
 
     async def request(
         self,
@@ -272,6 +276,36 @@ async def test_no_budget_left_denies_at_once_without_opening_an_approval(budget:
 
     assert state.approved == []
     assert [rejected for rejected, _ in state.rejected] == [item]
+    assert gateway.requests == []
+    assert gateway.polls == 0
+    assert gateway.expired == [
+        {
+            "dedup_key": _dedup_key("exec_command", '{"cmd": "rm -rf /"}'),
+            "tool_name": "exec_command",
+            "tool_input_summary": '{"cmd": "rm -rf /"}',
+            "rule_id": "ask-1",
+            "rule_description": "risky",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_denies_when_recording_fails() -> None:
+    class FailingGateway(_ScriptedGateway):
+        def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
+            raise OSError("broker unavailable")
+
+    gateway = FailingGateway([])
+    outcome = await _wait_for_human_decision(
+        gateway,
+        decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+        tool_name="exec_command",
+        input_text="{}",
+        timeout=0,
+        report=None,
+    )
+
+    assert outcome == "denied"
     assert gateway.requests == []
     assert gateway.polls == 0
 
