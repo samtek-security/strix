@@ -275,6 +275,10 @@ def _route(url: str) -> tuple[str, str]:
             quote(parts.fragment.split("?", 1)[0], safe=_PATH_AS_IS).rstrip("/"))
 
 
+def _fragment(url: str) -> str:
+    return quote(urlsplit(url or "").fragment, safe=_PATH_AS_IS + "?#")
+
+
 def _on_login_page(url: str, login_url: str) -> bool:
     try:
         path, fragment = _route(url)
@@ -701,12 +705,34 @@ async def _verify(
     probe_ok = False
     if target_url and _may_open(target_url, url_allowed):
         browser = ("recon-browser", "--session", session_name)
+        had_url, before = await _run(session, *browser, "get", "url")
         cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
         ok, _ = await _run(session, *browser, "open", target_url)
         await _settle(session, session_name)
         got, url = await _run(session, *browser, "get", "url")
         listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
         status, status_matches = _landing_status(log, url) if cleared and listed and got else (None, False)
+        # Leave the document first: reloading a POST-backed login can submit it again.
+        if (had_url and got and status is None and _page_of(before) == _page_of(target_url)
+                and _fragment(before) != _fragment(target_url) and _page_of(url) == _page_of(target_url)
+                and _fragment(url) == _fragment(target_url)):
+            blanked, _ = await _run(session, *browser, "open", "about:blank")
+            blank_read, blank_url = await _run(session, *browser, "get", "url")
+            cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
+            reopened = False
+            if blanked and blank_read and blank_url.strip() == "about:blank" and cleared:
+                reopened, _ = await _run(session, *browser, "open", target_url)
+            await _settle(session, session_name)
+            got, url = await _run(session, *browser, "get", "url")
+            listed, log = await _run(
+                session, *browser, "network", "requests", "--type", "document", "--json")
+            status, status_matches = (
+                _landing_status(log, url) if cleared and listed and got else (None, False)
+            )
+            ok = bool(ok and reopened and got and status is not None and status_matches
+                      and 200 <= status < 400 and _page_of(url) == _page_of(target_url)
+                      and _fragment(url) == _fragment(target_url)
+                      and kind == "element_present" and success_ok is True)
         target_ok = status is not None and 200 <= status < 400 and status_matches
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
         route_allowed = not login_route
