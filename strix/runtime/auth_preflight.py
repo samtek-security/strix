@@ -371,13 +371,15 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
             return denied, True
         if not documents:
             return None, False
-        if len(documents) > 1:
-            request_id = documents[0].get("requestId")
-            if not isinstance(request_id, str) or not request_id:
-                return None, False
-            if any(d.get("requestId") != request_id for d in documents[1:]):
-                return None, False
-        document = documents[-1]
+        # The navigation's redirect chain shares the first request's id; a frame loaded by the
+        # page has its own id and neither supplies nor hides the navigation's status.
+        request_id = documents[0].get("requestId")
+        if len(documents) > 1 and (not isinstance(request_id, str) or not request_id):
+            return None, False
+        # A document still pending may be a later navigation away from this one.
+        if any(d.get("requestId") != request_id and "status" not in d for d in documents):
+            return None, False
+        document = [d for d in documents if d.get("requestId") == request_id][-1]
         if "status" not in document:
             return None, False
         if _page_of(document.get("url", "")) != page:
@@ -396,8 +398,9 @@ def _sign_in_view(url: str, login_url: str) -> bool:
 def _redirected_to_login(log: str, login_url: str) -> bool:
     try:
         documents = json.loads(log)["data"]["requests"]
-        return any(_sign_in_view(d["url"], login_url) for d in documents)
-    except (ValueError, KeyError, TypeError, AttributeError):
+        chain = [d for d in documents if d["requestId"] == documents[0]["requestId"]]
+        return not chain or any(_sign_in_view(d["url"], login_url) for d in chain)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         return True
 
 

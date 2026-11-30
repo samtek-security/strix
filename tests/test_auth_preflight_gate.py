@@ -992,6 +992,30 @@ def test_denied_iframe_conservatively_refuses_landing() -> None:
     assert _run(WithIframe(), "element_present:Sign out")["authenticated"] is False
 
 
+def test_successful_iframe_does_not_hide_landing_status() -> None:
+    class WithIframe(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("network", "requests") and "--json" in args:
+                log = json.loads(result.stdout)
+                log["data"]["requests"].append(
+                    {"url": TARGET + "/auth/realms/app/login-status-iframe.html", "requestId": "iframe",
+                     "status": 200}
+                )
+                return _Result(json.dumps(log))
+            return result
+
+    assert _run(WithIframe(), "element_present:Sign out")["authenticated"] is True
+
+
+def test_new_top_level_document_is_not_the_navigation() -> None:
+    log = json.dumps({"data": {"requests": [
+        {"url": TARGET, "requestId": "top", "status": 200},
+        {"url": TARGET + "/home", "requestId": "next", "status": 200},
+    ]}})
+    assert ap._landing_status(log, TARGET + "/home") == (None, False)
+
+
 def test_matching_denial_wins_over_same_url_iframe() -> None:
     log = json.dumps({"data": {"requests": [
         {"url": TARGET, "requestId": "top", "status": 403},
