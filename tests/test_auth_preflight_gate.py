@@ -725,3 +725,69 @@ def test_hidden_new_password_does_not_hide_visible_password() -> None:
     assert node is not None
     result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)  # noqa: S603 - fixed test script
     assert result.stdout.strip() == "true"
+
+
+@pytest.mark.parametrize("mechanism", ["javascript", "meta-refresh"])
+def test_client_side_redirect_confirms_authenticated_landing(mechanism: str) -> None:
+    class ClientRedirect(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:3] == ("wait", "--load", "networkidle") and self.url == TARGET:
+                self.url = TARGET + "/dashboard"
+                self.requests.append({"url": self.url, "requestId": mechanism, "status": 200})
+            return result
+
+    browser = ClientRedirect(after_login=TARGET + "/dashboard")
+    assert _run(browser, "element_present:Sign out")["authenticated"] is True
+
+
+def test_client_side_redirect_back_to_login_is_refused() -> None:
+    class ClientRedirect(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:3] == ("wait", "--load", "networkidle") and self.url == TARGET:
+                self.url = LOGIN
+                self.requests.append({"url": LOGIN, "requestId": "redirect", "status": 200})
+            return result
+
+    browser = ClientRedirect(after_login=TARGET + "/dashboard")
+    assert _run(browser, "element_present:Sign out")["authenticated"] is False
+
+
+def test_no_document_log_requires_fresh_element_proof() -> None:
+    class NoLog(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            if args[:2] == ("network", "requests") and "--json" in args:
+                return _Result('{"data":{"requests":[]}}')
+            return super()._browser(args)
+
+    browser = NoLog(after_login=TARGET + "/dashboard")
+    assert _run(browser, "element_present:Sign out")["authenticated"] is True
+    browser = NoLog(after_login=TARGET + "/dashboard")
+    assert _run(browser, "url_contains:/dashboard")["authenticated"] is False
+
+
+def test_last_document_status_refuses_denied_landing() -> None:
+    class ClientRedirect(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:3] == ("wait", "--load", "networkidle") and self.url == TARGET:
+                self.url = TARGET + "/dashboard"
+                self.requests.append({"url": self.url, "requestId": "client", "status": 401})
+            return result
+
+    browser = ClientRedirect(after_login=TARGET + "/dashboard")
+    assert _run(browser, "element_present:Sign out")["authenticated"] is False
+
+
+def test_missing_target_log_requires_fresh_api_proof() -> None:
+    class NoTargetLog(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            if args[:2] == ("network", "requests") and "--json" in args and self.url == TARGET:
+                return _Result('{"data":{"requests":[]}}')
+            return super()._browser(args)
+
+    browser = NoTargetLog(after_login=TARGET + "/dashboard")
+    result = _run(browser, "api_ok:/api/me")
+    assert result["authenticated"] is True
+    assert len([c for c in browser.sent("open") if c[1] == TARGET + "/api/me"]) == 2

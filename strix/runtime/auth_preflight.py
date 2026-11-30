@@ -346,19 +346,16 @@ def _direct_status(log: str, probe: str) -> int | None:
         return None
 
 
-def _landing_status(log: str, requested: str, final: str) -> int | None:
-    """Return the final document response for the target's single navigation chain."""
+def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
+    """Return the last document status and whether it belongs to the settled page."""
     try:
         documents = json.loads(log)["data"]["requests"]
-        starts = [d for d in documents if _page_of(d.get("url", "")) == _page_of(requested)]
-        if len(starts) != 1:
-            return None
-        hops = [d for d in documents if d["requestId"] == starts[0]["requestId"]]
-        if not hops or _page_of(hops[-1].get("url", "")) != _page_of(final):
-            return None
-        return int(hops[-1]["status"])
+        if not isinstance(documents, list) or not documents:
+            return None, False
+        last = documents[-1]
+        return int(last["status"]), _page_of(last.get("url", "")) == _page_of(final)
     except (ValueError, KeyError, TypeError, AttributeError):
-        return None
+        return None, False
 
 
 # The only environment classes the hand-off may run in. Fail closed: a missing, blank or
@@ -684,13 +681,35 @@ async def _verify(
         await _settle(session, session_name)
         got, url = await _run(session, *browser, "get", "url")
         listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-        status = _landing_status(log, target_url, url) if cleared and listed and got else None
-        target_ok = status is not None and 200 <= status < 400
+        status, status_matches = _landing_status(log, url) if cleared and listed and got else (None, False)
+        target_ok = status is not None and 200 <= status < 400 and status_matches
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
         route_allowed = not login_route
         same_route = bool(_page_of(url) and _page_of(url) == _page_of(target_url)
                           and _route(url) == _route(target_url))
         form_absent = await visible_sign_in_form(session, session_name) is False
+        # A SPA can change route without a new document. When the browser cannot supply
+        # a matching status, require semantic proof again on the settled landing.
+        if not target_ok and (status is None or 200 <= status < 400) and success_ok is True and form_absent:
+            if kind == "element_present" and val:
+                fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
+                target_ok = fresh and val.lower() in snapshot.lower()
+            elif kind == "api_ok" and val:
+                fresh = await _api_ok(session, flow, session_name, _api_ok_url(target_url, val), url_allowed)
+                if fresh:
+                    cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
+                    reopened, _ = await _run(session, *browser, "open", target_url)
+                    await _settle(session, session_name)
+                    read, final = await _run(session, *browser, "get", "url")
+                    listed, final_log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
+                    final_status, _ = _landing_status(final_log, final) if cleared and listed and read else (None, False)
+                    target_ok = bool(reopened and read and _page_of(final) == _page_of(url)
+                                     and _route(final) == _route(url)
+                                     and (final_status is None or 200 <= final_status < 400)
+                                     and await visible_sign_in_form(session, session_name) is False)
+        if target_ok and kind == "element_present" and val:
+            fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
+            target_ok = fresh and val.lower() in snapshot.lower()
         if login_route and same_route and success_ok is True and form_absent:
             if kind == "element_present":
                 fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")
@@ -704,8 +723,8 @@ async def _verify(
                     await _settle(session, session_name)
                     read, final = await _run(session, *browser, "get", "url")
                     listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-                    status = _direct_status(log, target_url) if cleared and listed else None
-                    route_allowed = bool(reopened and read and status is not None and 200 <= status < 300
+                    status, _ = _landing_status(log, final) if cleared and listed and read else (None, False)
+                    route_allowed = bool(reopened and read and (status is None or 200 <= status < 400)
                                          and _page_of(final) == _page_of(target_url)
                                          and _route(final) == _route(target_url)
                                          and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow)
