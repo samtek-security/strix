@@ -587,8 +587,8 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
 # Query visibility in the browser. Its count command treats unsupported selectors as zero.
 _LOGIN_FORM_JS = (
     'Array.from(document.querySelectorAll("input[type=password]"))'
-    r'.some(x => x.form && !Array.from(x.form.elements).some(y => y.type === "password" && '
-    r'y.autocomplete.toLowerCase().split(/\s+/).includes("new-password")) && '
+    r'.some(x => (!x.form || !Array.from(x.form.elements).some(y => y.type === "password" && '
+    r'y.autocomplete.toLowerCase().split(/\s+/).includes("new-password"))) && '
     'x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
 )
 
@@ -682,8 +682,6 @@ async def _verify(
             if kind == "element_present":
                 fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")
                 route_allowed = fresh and val.lower() in snapshot.lower()
-            elif kind == "url_contains":
-                route_allowed = True
             elif kind == "api_ok":
                 route_allowed = await _api_ok(session, flow, session_name, _api_ok_url(target_url, val), url_allowed)
                 if route_allowed:

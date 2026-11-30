@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 from typing import Any
 
 import pytest
@@ -555,7 +557,7 @@ def test_login_origin_normalizes_default_ports(actual: str, configured: str) -> 
 
 def test_visible_form_query_includes_form_associated_passwords() -> None:
     assert 'document.querySelectorAll("input[type=password]")' in ap._LOGIN_FORM_JS
-    assert "x.form &&" in ap._LOGIN_FORM_JS
+    assert "!x.form ||" in ap._LOGIN_FORM_JS
 
 
 def test_in_place_login_accepts_fresh_api_proof() -> None:
@@ -640,7 +642,7 @@ def test_in_place_element_proof_rejects_denied_target(status: int) -> None:
     assert result["authenticated"] is False
 
 
-def test_login_at_home_accepts_url_proof_after_return_to_home() -> None:
+def test_login_at_home_refuses_stale_url_proof_after_return() -> None:
     browser = FakeBrowser(after_login=TARGET + "/dashboard")
     flow = {
         "role": "admin",
@@ -649,7 +651,7 @@ def test_login_at_home_accepts_url_proof_after_return_to_home() -> None:
         "username": "a",
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=TARGET))
-    assert result["authenticated"] is True
+    assert result["authenticated"] is False
 
 
 def test_in_place_login_accepts_browser_encoded_route() -> None:
@@ -668,3 +670,28 @@ def test_in_place_login_accepts_browser_encoded_route() -> None:
     }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN + "/café"))
     assert result["authenticated"] is True
+
+
+def test_passwordless_login_probe_does_not_reuse_url_proof() -> None:
+    browser = FakeBrowser(after_login=TARGET + "/dashboard")
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "url_contains:/dashboard",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
+    assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False
+
+
+def test_formless_visible_password_is_a_sign_in_screen() -> None:
+    script = (
+        "global.document = {querySelectorAll: () => [{form: null, getClientRects: () => [1]}]};"
+        'global.getComputedStyle = () => ({visibility: "visible"});'
+        "console.log(" + ap._LOGIN_FORM_JS + ");"
+    )
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)  # noqa: S603 - fixed test script
+    assert result.stdout.strip() == "true"
