@@ -224,6 +224,74 @@ def test_a_session_that_cannot_be_reset_fails_the_role() -> None:
     assert browser.sent("open") == []
 
 
+@pytest.mark.parametrize("reset_fails", [False, True])
+def test_rejected_host_session_is_cleared_before_fresh_login(
+    monkeypatch: pytest.MonkeyPatch, reset_fails: bool
+) -> None:
+    class BrowserWithState(FakeBrowser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cookie = False
+            self.closes = 0
+
+        async def write(self, _path: Any, _data: Any) -> None:
+            pass
+
+        async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+            if command[0] == "cat":
+                return _Result('{"cookies":[{"name":"old"}],"origins":[]}')
+            if command[3:] == ("close",):
+                self.closes += 1
+                if reset_fails and self.closes == 2:
+                    return _Result(code=1)
+                self.cookie = False
+            if command[3:] == ("state", "load", "/workspace/.recon-auth/admin.json"):
+                self.cookie = True
+            return await super().exec(*command, shell=shell, **kwargs)
+
+    browser = BrowserWithState()
+
+    async def reject_resume(_ctx: Any) -> dict[str, Any]:
+        return {"authenticated": False, "checks": {}}
+
+    async def login(ctx: Any, result: dict[str, Any]) -> dict[str, Any]:
+        assert ctx.session.cookie is False
+        result["reason"] = "fresh login attempted"
+        return result
+
+    monkeypatch.setattr(ap, "_verify_ctx", reject_resume)
+    monkeypatch.setattr(ap, "_login_and_verify", login)
+    async def no_local_retry(_ctx: Any, _result: Any, _can_prove: Any) -> None:
+        pytest.fail("a rejected host session must not be retried as a local session")
+    monkeypatch.setattr(ap, "_resume_from_local_state", no_local_retry)
+    result = _run(browser, "url_contains:/dashboard", external_state='{"cookies":[{"name":"old"}]}')
+
+    assert result["authenticated"] is False
+    assert browser.closes == 2
+    assert result["reason"] == (
+        "not attempted: the browser session could not be reset after resume"
+        if reset_fails else "fresh login attempted"
+    )
+
+
+def test_verified_host_resume_reports_its_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    class BrowserWithState(FakeBrowser):
+        async def write(self, _path: Any, _data: Any) -> None:
+            pass
+
+    async def verified(_ctx: Any) -> dict[str, Any]:
+        return {"authenticated": True, "checks": {"success_condition": True}, "state_text": "state"}
+
+    monkeypatch.setattr(ap, "_verify_ctx", verified)
+    browser = BrowserWithState()
+    result = _run(browser, "url_contains:/dashboard", external_state='{"cookies":[{"name":"sid"}]}')
+
+    assert result["authenticated"] is True
+    assert result["resumed"] is True
+    assert len(browser.sent("close")) == 1
+    assert not browser.shell
+
+
 @pytest.mark.parametrize(
     ("landed", "condition", "ok"),
     [

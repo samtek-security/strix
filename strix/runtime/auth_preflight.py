@@ -821,9 +821,8 @@ async def _resume_from_host_state(
 ) -> dict[str, Any] | None:
     """Try the HOST-supplied ``external_state`` blob: load it into the live session and run the
     SAME 3-part check before trusting it. A clearly-garbage/tampered blob is rejected before it
-    ever reaches the sandbox. An expired-but-well-formed blob can still leave stale cookies in
-    this role's session when it fails verification - the same accepted trade-off the opt-in
-    RECON_AUTH_STATE_RESUME path has: the full login that follows navigates to login_url fresh.
+    ever reaches the sandbox. The caller resets the browser if verification fails, before
+    attempting another login.
     Returns the accepted result, or None to fall through to the normal login."""
     if not (external_state and can_prove and _looks_like_a_session_blob(external_state)):
         return None
@@ -843,7 +842,8 @@ async def _resume_from_host_state(
                    "open", ctx.target_url)
         ver = await _verify_ctx(ctx)
         if ver.get("authenticated"):
-            return _accept(result, ver, "resumed from host-persisted session (no re-login)")
+            return {**_accept(result, ver, "resumed from host-persisted session (no re-login)"),
+                    "resumed": True}
     except Exception:  # resume is best-effort; never block the full login
         logger.exception("external-state resume failed for role %s", ctx.role)
     return None
@@ -877,7 +877,8 @@ async def _resume_from_local_state(
                    "open", ctx.target_url)
         ver = await _verify_ctx(ctx)
         if ver.get("authenticated"):
-            return _accept(result, ver, "resumed from persisted storage_state (no re-login)")
+            return {**_accept(result, ver, "resumed from persisted storage_state (no re-login)"),
+                    "resumed": True}
     except Exception:  # noqa: BLE001 - resume is best-effort; never block the full login
         pass
     return None
@@ -1051,10 +1052,20 @@ async def preflight_role(
     if not closed:
         result["reason"] = "not attempted: the browser session could not be reset"
         return result
-    resumed = (await _resume_from_host_state(ctx, result, external_state, can_prove)
-               or await _resume_from_local_state(ctx, result, can_prove))
+    # Host state uses the same file as local state. A failed host attempt must not be retried
+    # as a local session after its browser has already visited the target.
+    if external_state:
+        resumed = await _resume_from_host_state(ctx, result, external_state, can_prove)
+    else:
+        resumed = await _resume_from_local_state(ctx, result, can_prove)
     if resumed is not None:
         return resumed
+    # A rejected resume may have loaded cookies before verification failed. Do not let those
+    # cookies prove a subsequent credential login, even when the password was refused.
+    closed, _ = await _run(session, "recon-browser", "--session", ctx.session_name, "close")
+    if not closed:
+        result["reason"] = "not attempted: the browser session could not be reset after resume"
+        return result
     if _login_url_is_idp(flow, ctx.login_url):
         entered = await _direct_idp_entry(ctx, result)
         if entered is not None:
