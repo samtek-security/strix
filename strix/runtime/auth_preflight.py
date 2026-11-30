@@ -271,7 +271,8 @@ def _page_of(url: str) -> tuple[str, str, int | None, str, str] | None:
 def _route(url: str) -> tuple[str, str]:
     """(path, fragment route) of a URL, without either query string."""
     parts = urlsplit(url or "")
-    return parts.path.rstrip("/"), parts.fragment.split("?", 1)[0].rstrip("/")
+    return (quote(parts.path, safe=_PATH_AS_IS).rstrip("/"),
+            quote(parts.fragment.split("?", 1)[0], safe=_PATH_AS_IS).rstrip("/"))
 
 
 def _on_login_page(url: str, login_url: str) -> bool:
@@ -586,7 +587,8 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
 # Query visibility in the browser. Its count command treats unsupported selectors as zero.
 _LOGIN_FORM_JS = (
     'Array.from(document.querySelectorAll("input[type=password]"))'
-    r'.some(x => x.form && !x.autocomplete.toLowerCase().split(/\s+/).includes("new-password") && '
+    r'.some(x => x.form && !Array.from(x.form.elements).some(y => y.type === "password" && '
+    r'y.autocomplete.toLowerCase().split(/\s+/).includes("new-password")) && '
     'x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
 )
 
@@ -663,9 +665,14 @@ async def _verify(
     # (3) protected probe: load the target under the session; authenticated => not bounced to login.
     probe_ok = False
     if target_url and _may_open(target_url, url_allowed):
-        ok, _ = await _run(session, "recon-browser", "--session", session_name, "open", target_url)
+        browser = ("recon-browser", "--session", session_name)
+        cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
+        ok, _ = await _run(session, *browser, "open", target_url)
         await _settle(session, session_name)
-        got, url = await _run(session, "recon-browser", "--session", session_name, "get", "url")
+        got, url = await _run(session, *browser, "get", "url")
+        listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
+        status = _direct_status(log, url) if cleared and listed and got else None
+        target_ok = status is not None and 200 <= status < 400
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
         route_allowed = not login_route
         same_route = bool(_page_of(url) and _page_of(url) == _page_of(target_url)
@@ -675,6 +682,8 @@ async def _verify(
             if kind == "element_present":
                 fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")
                 route_allowed = fresh and val.lower() in snapshot.lower()
+            elif kind == "url_contains":
+                route_allowed = True
             elif kind == "api_ok":
                 route_allowed = await _api_ok(session, flow, session_name, _api_ok_url(target_url, val), url_allowed)
                 if route_allowed:
@@ -690,7 +699,7 @@ async def _verify(
                                          and _route(final) == _route(target_url)
                                          and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow)
                                          and await visible_sign_in_form(session, session_name) is False)
-        probe_ok = (ok and got and route_allowed and not _is_known_provider_url(url, flow)
+        probe_ok = (ok and got and target_ok and route_allowed and not _is_known_provider_url(url, flow)
                     and _landing_in_scope(url, flow) and form_absent)
     checks["protected_probe"] = probe_ok
 

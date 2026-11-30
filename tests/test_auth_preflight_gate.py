@@ -624,3 +624,47 @@ def test_in_place_probe_waits_for_render_before_form_and_snapshot() -> None:
     form = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("eval",))
     snapshot = next(i for i in range(probe + 1, len(commands)) if commands[i][:1] == ("snapshot",))
     assert probe < wait < form < snapshot
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_in_place_element_proof_rejects_denied_target(status: int) -> None:
+    browser = FakeBrowser(after_login=LOGIN, statuses={LOGIN: status})
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "element_present:Sign out",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN))
+    assert result["checks"]["success_condition"] is True
+    assert result["authenticated"] is False
+
+
+def test_login_at_home_accepts_url_proof_after_return_to_home() -> None:
+    browser = FakeBrowser(after_login=TARGET + "/dashboard")
+    flow = {
+        "role": "admin",
+        "login_url": TARGET,
+        "success_condition": "url_contains:/dashboard",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=TARGET))
+    assert result["authenticated"] is True
+
+
+def test_in_place_login_accepts_browser_encoded_route() -> None:
+    class EncodedBrowser(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            if args[:2] == ("open", LOGIN + "/café"):
+                args = ("open", LOGIN + "/caf%C3%A9")
+            return super()._browser(args)
+
+    browser = EncodedBrowser(after_login=LOGIN + "/caf%C3%A9")
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN + "/café",
+        "success_condition": "element_present:Sign out",
+        "username": "a",
+    }
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=LOGIN + "/café"))
+    assert result["authenticated"] is True
