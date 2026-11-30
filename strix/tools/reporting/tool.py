@@ -1243,10 +1243,15 @@ def _capture_claim_errors(request_digests: Any, evidence_source: Any) -> list[st
     errors = []
     if request_digests is not None and not (
         isinstance(request_digests, dict)
-        and set(request_digests) == {"path", "query"}
-        and all(isinstance(v, str) and _SHA256_HEX.fullmatch(v) for v in request_digests.values())
+        and set(request_digests) == {"path", "query", "capture_id"}
+        and all(_SHA256_HEX.fullmatch(str(request_digests[k])) for k in ("path", "query"))
+        and isinstance(request_digests["capture_id"], str)
+        and 0 < len(request_digests["capture_id"]) <= 200
     ):
-        errors.append("request_digests must map path and query to 64 lowercase hex characters")
+        errors.append(
+            "request_digests must map path and query to 64 lowercase hex characters "
+            "and name the proving capture_id"
+        )
     if evidence_source not in (None, "gateway_capture"):
         errors.append("evidence_source must be gateway_capture when set")
     return errors

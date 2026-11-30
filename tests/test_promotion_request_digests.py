@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -151,7 +152,7 @@ async def test_a_capture_backed_promotion_claims_its_raw_endpoint_as_digests(
     assert out["verdict"] == "exploited", out
     report = rs.vulnerability_reports[0]
     assert host == [_SECRET_ENDPOINT], "the host states the endpoint before redaction"
-    assert report["request_digests"] == {"path": "1" * 64, "query": "2" * 64}
+    assert report["request_digests"] == {"path": "1" * 64, "query": "2" * 64, "capture_id": _ID}
     assert report["evidence_source"] == "gateway_capture"
     stored = json.dumps(rs.vulnerability_reports) + caplog.text
     for secret in ("jane.doe@example.org", "s3cr3t-value"):
@@ -256,7 +257,7 @@ def test_a_revised_endpoint_drops_the_claim(
         method="POST",
         evidence="E",
         proof_status="exploited",
-        request_digests={"path": "1" * 64, "query": "2" * 64},
+        request_digests={"path": "1" * 64, "query": "2" * 64, "capture_id": "trigger"},
         evidence_source="gateway_capture",
     )
     revised = rs.update_vulnerability_report(report_id, {"endpoint": "/y"})
@@ -303,28 +304,54 @@ async def test_a_direct_report_with_agent_evidence_never_carries_a_claim(
     assert host == []
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("verified", "captured", "source"),
+    ("verified", "captured", "source", "trigger"),
     [
-        (True, True, "proxy_history"),
-        (True, False, "gateway_capture"),
-        (False, True, "gateway_capture"),
+        (True, True, "proxy_history", _ID),
+        (True, False, "gateway_capture", _ID),
+        (False, True, "gateway_capture", _ID),
+        (True, True, "gateway_capture", ""),
     ],
 )
-def test_only_a_verified_gateway_capture_claims(
-    verified: bool, captured: bool, source: str, host: list[str]
+async def test_only_a_verified_gateway_capture_claims(
+    verified: bool, captured: bool, source: str, trigger: str, host: list[str]
 ) -> None:
-    claim = ex._capture_claim(
-        verified=verified, captured=captured, source=source, endpoint=_SECRET_ENDPOINT
+    claim = await ex._capture_claim(
+        verified=verified,
+        captured=captured,
+        source=source,
+        endpoint=_SECRET_ENDPOINT,
+        trigger=trigger,
     )
     assert claim == {"request_digests": None, "evidence_source": None}
     assert host == []
 
 
-def test_without_an_endpoint_argument_nothing_redacted_is_stated(host: list[str]) -> None:
-    claim = ex._capture_claim(verified=True, captured=True, source="gateway_capture", endpoint=None)
+@pytest.mark.asyncio
+async def test_without_an_endpoint_argument_nothing_redacted_is_stated(host: list[str]) -> None:
+    claim = await ex._capture_claim(
+        verified=True, captured=True, source="gateway_capture", endpoint=None, trigger=_ID
+    )
     assert claim == {"request_digests": None, "evidence_source": "gateway_capture"}
     assert host == [], "a queued item's stored endpoint is already redacted"
+
+
+@pytest.mark.asyncio
+async def test_the_host_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+
+    def state(_endpoint: str) -> dict[str, str]:
+        threads.append(threading.get_ident())
+        return {"path": "1" * 64, "query": "2" * 64}
+
+    monkeypatch.setattr(ex, "_resolve_endpoint_stater", lambda: state)
+    claim = await ex._capture_claim(
+        verified=True, captured=True, source="gateway_capture", endpoint="/x", trigger=_ID
+    )
+    assert claim["request_digests"]["capture_id"] == _ID
+    assert threads and threads[0] != loop_thread
 
 
 def _claimed_report(rs: ReportState) -> str:
@@ -336,22 +363,21 @@ def _claimed_report(rs: ReportState) -> str:
         evidence="E",
         proof_status="exploited",
         http_exchange_ids=["trigger"],
-        request_digests={"path": "1" * 64, "query": "2" * 64},
+        request_digests={"path": "1" * 64, "query": "2" * 64, "capture_id": "trigger"},
         evidence_source="gateway_capture",
     )
 
 
-def test_an_appended_baseline_keeps_the_claim(
+def test_the_claim_lasts_while_its_proving_exchange_is_cited(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
     rs = ReportState("run")
     report_id = _claimed_report(rs)
-    revised = rs.update_vulnerability_report(
-        report_id, {"http_exchange_ids": ["trigger", "baseline"]}
-    )
-    assert revised is not None
-    assert revised["evidence_source"] == "gateway_capture" and "request_digests" in revised
+    for ids in (["trigger", "baseline"], ["trigger"]):
+        revised = rs.update_vulnerability_report(report_id, {"http_exchange_ids": ids})
+        assert revised is not None, ids
+        assert revised["evidence_source"] == "gateway_capture" and "request_digests" in revised
     swapped = rs.update_vulnerability_report(report_id, {"http_exchange_ids": ["other"]})
     assert swapped is not None
     assert "evidence_source" not in swapped and "request_digests" not in swapped
