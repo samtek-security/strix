@@ -690,6 +690,8 @@ def test_passwordless_public_probe_cannot_reuse_previous_url() -> None:
     result = _run(browser, "url_contains:/dashboard")
     assert result["checks"]["success_condition"] is True
     assert result["checks"]["protected_probe"] is False
+    assert result["checks"]["probe_url_matches_success_condition"] is False
+    assert "probe_url_matches_success_condition" in result["reason"]
     assert result["authenticated"] is False
 
 

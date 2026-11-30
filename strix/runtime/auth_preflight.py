@@ -643,7 +643,7 @@ async def _verify(
     session: Any, flow: dict[str, Any], session_name: str, state_path: str, target_url: str,
     url_allowed: UrlAllowed | None = None,
 ) -> dict[str, Any]:
-    """Three-part fail-closed verification. Returns a checks dict + overall `authenticated`."""
+    """Verify the session; a URL condition must match the protected probe's final URL too."""
     checks: dict[str, Any] = {}
 
     # A session that is still sitting on an identity provider is not an application session, and
@@ -762,7 +762,9 @@ async def _verify(
             fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
             target_ok = fresh and val.lower() in snapshot.lower()
         if target_ok and kind == "url_contains" and val:
-            target_ok = _url_contains(url.strip(), val, _text(flow, "login_url"))
+            checks["probe_url_matches_success_condition"] = _url_contains(
+                url.strip(), val, _text(flow, "login_url"))
+            target_ok = checks["probe_url_matches_success_condition"]
         if login_route and same_route and success_ok is True and form_absent:
             if kind == "element_present":
                 fresh, snapshot = await _run(session, "recon-browser", "--session", session_name, "snapshot", "-i")
