@@ -207,6 +207,32 @@ async def test_an_unverified_capture_carries_no_claim(
     assert host == []
 
 
+class _SwappedOnFirstRead(_Gateway):
+    """The read that supplies the evidence fails its hash; every later read verifies."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+        self.reads += 1
+        got = await super().view_request(request_id, part=part)
+        got.integrity_verified = self.reads > 1
+        return got
+
+
+@pytest.mark.asyncio
+async def test_evidence_from_an_unverified_read_carries_no_claim(
+    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = _SwappedOnFirstRead()
+    _out, rs = await _promote(gateway, tmp_path, monkeypatch)
+    report = rs.vulnerability_reports[0]
+    assert gateway.reads >= 1
+    assert "evidence_source" not in report and "request_digests" not in report
+    assert host == []
+
+
 @pytest.mark.asyncio
 async def test_standalone_strix_marks_the_evidence_but_states_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -381,3 +407,28 @@ def test_the_claim_lasts_while_its_proving_exchange_is_cited(
     swapped = rs.update_vulnerability_report(report_id, {"http_exchange_ids": ["other"]})
     assert swapped is not None
     assert "evidence_source" not in swapped and "request_digests" not in swapped
+
+
+def test_a_standalone_claim_lasts_while_its_trigger_is_cited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rs = ReportState("run")
+    report_id = rs.add_vulnerability_report(
+        title="SQLi",
+        severity="high",
+        endpoint="/x",
+        method="POST",
+        evidence="E",
+        proof_status="exploited",
+        http_exchange_ids=["trigger"],
+        evidence_source="gateway_capture",
+    )
+    revised = rs.update_vulnerability_report(
+        report_id, {"http_exchange_ids": ["trigger", "baseline"]}
+    )
+    assert revised is not None
+    assert revised["evidence_source"] == "gateway_capture"
+    swapped = rs.update_vulnerability_report(report_id, {"http_exchange_ids": ["other"]})
+    assert swapped is not None
+    assert "evidence_source" not in swapped

@@ -672,7 +672,10 @@ class ReportState:
             replaced_primaries.add("target")
         # The claim names its proving exchange. A revision that keeps that exchange cited and the
         # target as it was leaves the proof, and so the claim, intact; one that drops it does not.
-        claimed = (report.get(_REQUEST_DIGESTS) or {}).get("capture_id")
+        # Without digests the claim is the original promotion's, whose trigger is cited first.
+        claimed = (report.get(_REQUEST_DIGESTS) or {}).get("capture_id") or (
+            cited[0] if cited else None
+        )
         trigger_kept = (
             bool(claimed) and new_ids is not None and claimed in new_ids and "target" not in changed
         )
