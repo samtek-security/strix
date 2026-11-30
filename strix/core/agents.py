@@ -63,6 +63,9 @@ class AgentRuntime:
     # later message. A non-interactive loop returns instead, so once such an
     # agent is terminal nothing will ever read its mailbox again.
     resumable: bool = True
+    guard_stopped_start: bool = False
+    stop_pending_count: int | None = None
+    stop_epoch: int = 0
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
@@ -449,11 +452,20 @@ class AgentCoordinator:
         interrupt_on_message: bool | None = None,
         resumable: bool | None = None,
         unsettled: bool = False,
-    ) -> None:
+        guard_stopped_start: bool = False,
+    ) -> bool:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if guard_stopped_start and self.statuses.get(agent_id) == "stopped":
+                runtime.resumable = False
+                runtime.turn_settled.set()
+                if session is not None:
+                    runtime.session = session
+                return False
             if unsettled:
                 runtime.turn_settled.clear()
+            if guard_stopped_start:
+                runtime.guard_stopped_start = True
             if session is not None:
                 runtime.session = session
             if task is not None:
@@ -462,6 +474,7 @@ class AgentCoordinator:
                 runtime.interrupt_on_message = interrupt_on_message
             if resumable is not None:
                 runtime.resumable = resumable
+            return True
 
     async def mark_running(self, agent_id: str) -> None:
         async with self._lock:
@@ -472,9 +485,22 @@ class AgentCoordinator:
     async def start_cycle(self, agent_id: str) -> bool:
         """Claim a cycle without reviving an agent stopped during setup."""
         async with self._lock:
-            if self.statuses.get(agent_id) not in {"running", "waiting"}:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            status = self.statuses.get(agent_id)
+            followup = (
+                status == "stopped"
+                and runtime.guard_stopped_start
+                and runtime.stop_pending_count is not None
+                and self.pending_counts.get(agent_id, 0) > runtime.stop_pending_count
+                and not runtime.user_wake_required
+            )
+            if status not in {"running", "waiting"} and not followup:
+                if runtime.guard_stopped_start:
+                    runtime.turn_settled.set()
                 return False
-            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
+            runtime.guard_stopped_start = False
+            runtime.stop_pending_count = None
+            runtime.turn_settled.clear()
             self._set_running_locked(agent_id)
         await self._maybe_snapshot()
         return True
@@ -769,8 +795,9 @@ class AgentCoordinator:
                     set(self._parent_notified),
                 )
             queued_message = _queued_message(message, self._snapshot_protected)
-            if (parent is not None and self.statuses[target_agent_id] in TERMINAL_STATUSES) or (
-                parent is None and self.statuses[target_agent_id] == "completed"
+            if runtime.stop_pending_count is None and (
+                (parent is not None and self.statuses[target_agent_id] in TERMINAL_STATUSES)
+                or (parent is None and self.statuses[target_agent_id] == "completed")
             ):
                 self.statuses[target_agent_id] = "waiting"
                 runtime.wait_generation += 1
@@ -784,7 +811,7 @@ class AgentCoordinator:
                 self.idle_resume_counts.pop(target_agent_id, None)
                 self._parent_notified.discard(target_agent_id)
                 held = self._operator_paused and self.statuses[target_agent_id] == "budget_paused"
-                if not held:
+                if not held and runtime.stop_pending_count is None:
                     self.statuses[target_agent_id] = "waiting"
             if before is not None:
                 try:
@@ -825,11 +852,15 @@ class AgentCoordinator:
             async with self._lock:
                 runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
                 reserve_exit = self._reserve_stopped and self.parent_of.get(agent_id) is not None
-                pending_ready = (
-                    self.pending_counts.get(agent_id, 0) > 0
-                    and not runtime.user_wake_required
-                    and self.statuses.get(agent_id) in {"running", "waiting"}
-                )
+                pending = self.pending_counts.get(agent_id, 0)
+                pending_ready = pending > 0 and not runtime.user_wake_required
+                if runtime.stop_pending_count is not None:
+                    pending_ready = pending_ready and pending > runtime.stop_pending_count
+                else:
+                    pending_ready = pending_ready and self.statuses.get(agent_id) in {
+                        "running",
+                        "waiting",
+                    }
                 stopped_headless = (
                     not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
                 )
@@ -843,7 +874,22 @@ class AgentCoordinator:
                 try:
                     await asyncio.wait_for(wake.wait(), timeout)
                 except TimeoutError:
+                    async with self._lock:
+                        if self.runtimes[agent_id].stop_pending_count is not None:
+                            timeout = None
+                            continue
                     return False
+
+    def _claim_mailbox_delivery_locked(self, agent_id: str, runtime: AgentRuntime) -> bool:
+        if not runtime.guard_stopped_start:
+            return True
+        if self.statuses.get(agent_id) == "stopped" and (
+            runtime.stop_pending_count is None
+            or self.pending_counts.get(agent_id, 0) <= runtime.stop_pending_count
+        ):
+            return False
+        runtime.turn_settled.clear()
+        return True
 
     async def consume_pending(
         self,
@@ -862,6 +908,9 @@ class AgentCoordinator:
             return await self._consume_strict(agent_id, include_items=include_items)
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
+            if not self._claim_mailbox_delivery_locked(agent_id, runtime):
+                return 0, []
+            stop_epoch = runtime.stop_epoch
             queued = list(runtime.mailbox)
             runtime.mailbox.clear()
             count = max(self.pending_counts.get(agent_id, 0), len(queued))
@@ -887,16 +936,37 @@ class AgentCoordinator:
                         len(items),
                         agent_id,
                     )
+        async with self._lock:
+            if (
+                runtime.stop_epoch == stop_epoch
+                and runtime.stop_pending_count is not None
+                and runtime.stop_pending_count < count
+            ):
+                runtime.stop_pending_count = None
+                if self.statuses.get(agent_id) == "stopped":
+                    self.statuses[agent_id] = "waiting"
         await self._maybe_snapshot()
         if not include_items:
             return count, []
         return count, items
 
-    async def _consume_strict(self, agent_id: str, *, include_items: bool) -> tuple[int, list[Any]]:
+    def _awaiting_stopped_runner_locked(self, agent_id: str, runtime: AgentRuntime) -> bool:
+        return (
+            runtime.guard_stopped_start
+            and self.statuses.get(agent_id) == "stopped"
+            and runtime.task is None
+        )
+
+    async def _consume_strict(  # noqa: PLR0912
+        self, agent_id: str, *, include_items: bool
+    ) -> tuple[int, list[Any]]:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if agent_id in self._protected_inflight:
                 raise RuntimeError("Agent mailbox delivery is already in progress")
+            if self._awaiting_stopped_runner_locked(agent_id, runtime):
+                return 0, []
+            stop_epoch = runtime.stop_epoch
             queued = list(runtime.mailbox)
             count = max(self.pending_counts.get(agent_id, 0), len(queued))
             if not count:
@@ -912,6 +982,8 @@ class AgentCoordinator:
                 queued = list(runtime.mailbox)
                 # The IDs must survive a crash after the session commit.
                 self._write_snapshot(self._snapshot_locked())
+            if runtime.guard_stopped_start:
+                runtime.turn_settled.clear()
             self._protected_inflight.add(agent_id)
         items = [self._message_to_session_item(message) for message in queued]
         try:
@@ -923,17 +995,12 @@ class AgentCoordinator:
                     else:
                         await session.add_items(items)
             async with self._lock:
-                if runtime.mailbox[: len(queued)] != queued:
-                    raise RuntimeError("Agent mailbox changed during delivery")
-                before_count = self.pending_counts.get(agent_id, 0)
-                del runtime.mailbox[: len(queued)]
-                self.pending_counts[agent_id] = max(0, before_count - count)
-                try:
-                    self._write_snapshot(self._snapshot_locked())
-                except BaseException:
-                    runtime.mailbox = queued + runtime.mailbox
-                    self.pending_counts[agent_id] = before_count
-                    raise
+                self._finish_mailbox_delivery_locked(agent_id, runtime, queued, count, stop_epoch)
+        except BaseException:
+            async with self._lock:
+                if self.statuses.get(agent_id) == "stopped":
+                    runtime.turn_settled.set()
+            raise
         finally:
             async with self._lock:
                 self._protected_inflight.discard(agent_id)
@@ -944,7 +1011,9 @@ class AgentCoordinator:
     ) -> tuple[int, list[Any]]:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            if agent_id in self._protected_inflight:
+            if agent_id in self._protected_inflight or self._awaiting_stopped_runner_locked(
+                agent_id, runtime
+            ):
                 return 0, []
             queued = list(runtime.mailbox)
             count = max(self.pending_counts.get(agent_id, 0), len(queued))
@@ -968,27 +1037,57 @@ class AgentCoordinator:
                     if not isinstance(mid, str) or not mid:
                         raise ValueError("protected mailbox entry requires a delivery ID")
                     ids.append("mailbox:" + mid)
+            if not self._claim_mailbox_delivery_locked(agent_id, runtime):
+                return 0, []
+            stop_epoch = runtime.stop_epoch
             self._protected_inflight.add(agent_id)
         items = [self._message_to_session_item(message) for message in queued]
         try:
             async with session_write_lock(session):
                 inserted = await session.add_protected_messages(items, ids)
             async with self._lock:
-                if runtime.mailbox[: len(queued)] != queued:
-                    raise RuntimeError("protected mailbox changed during delivery")
-                before_count = self.pending_counts.get(agent_id, 0)
-                del runtime.mailbox[: len(queued)]
-                self.pending_counts[agent_id] = max(0, before_count - count)
-                try:
-                    self._write_snapshot(self._snapshot_locked())
-                except BaseException:
-                    runtime.mailbox = queued + runtime.mailbox
-                    self.pending_counts[agent_id] = before_count
-                    raise
+                self._finish_mailbox_delivery_locked(agent_id, runtime, queued, count, stop_epoch)
+        except BaseException:
+            async with self._lock:
+                if self.statuses.get(agent_id) == "stopped":
+                    runtime.turn_settled.set()
+            raise
         finally:
             async with self._lock:
                 self._protected_inflight.discard(agent_id)
         return count, inserted if include_items else []
+
+    def _finish_mailbox_delivery_locked(
+        self,
+        agent_id: str,
+        runtime: AgentRuntime,
+        queued: list[dict[str, Any]],
+        count: int,
+        stop_epoch: int,
+    ) -> None:
+        if runtime.mailbox[: len(queued)] != queued:
+            raise RuntimeError("Agent mailbox changed during delivery")
+        before_count = self.pending_counts.get(agent_id, 0)
+        before_cutoff = runtime.stop_pending_count
+        before_status = self.statuses.get(agent_id)
+        del runtime.mailbox[: len(queued)]
+        self.pending_counts[agent_id] = max(0, before_count - count)
+        if runtime.stop_pending_count is not None:
+            if runtime.stop_epoch == stop_epoch and runtime.stop_pending_count < count:
+                runtime.stop_pending_count = None
+                if self.statuses.get(agent_id) == "stopped":
+                    self.statuses[agent_id] = "waiting"
+            else:
+                runtime.stop_pending_count -= count
+        try:
+            self._write_snapshot(self._snapshot_locked())
+        except BaseException:
+            runtime.mailbox = queued + runtime.mailbox
+            self.pending_counts[agent_id] = before_count
+            runtime.stop_pending_count = before_cutoff
+            if before_status is not None:
+                self.statuses[agent_id] = before_status
+            raise
 
     async def request_stop(self, agent_id: str) -> None:
         async with self._lock:
@@ -997,6 +1096,11 @@ class AgentCoordinator:
             self.statuses[agent_id] = "stopped"
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             runtime.wait_generation += 1
+            runtime.stop_epoch += 1
+            if runtime.guard_stopped_start or (
+                self.parent_of.get(agent_id) is not None and runtime.task is None
+            ):
+                runtime.stop_pending_count = self.pending_counts.get(agent_id, 0)
             runtime.wake.set()
             stream = runtime.stream
         if stream is not None:
@@ -1274,6 +1378,11 @@ class AgentCoordinator:
                 for aid, runtime in self.runtimes.items()
                 if runtime.mailbox
             },
+            "mailbox_stop_cutoffs": {
+                aid: runtime.stop_pending_count
+                for aid, runtime in self.runtimes.items()
+                if runtime.stop_pending_count is not None
+            },
             "errors": dict(self.errors),
             "budget_stopped": self._budget_stopped,
             "stop_reason": self._stop_reason,
@@ -1299,11 +1408,21 @@ class AgentCoordinator:
             self.idle_resume_counts = dict(snap.get("idle_resume_counts", {}))
             self.wait_kinds = dict(snap.get("wait_kinds", {}))
             mailboxes = snap.get("mailboxes", {})
+            for runtime in self.runtimes.values():
+                runtime.stop_pending_count = None
+                runtime.guard_stopped_start = False
             if isinstance(mailboxes, dict):
                 for aid, msgs in mailboxes.items():
                     if isinstance(msgs, list):
                         runtime = self.runtimes.setdefault(aid, AgentRuntime())
                         runtime.mailbox = [dict(m) for m in msgs if isinstance(m, dict)]
+            cutoffs = snap.get("mailbox_stop_cutoffs", {})
+            if isinstance(cutoffs, dict):
+                for aid, count in cutoffs.items():
+                    if isinstance(aid, str) and isinstance(count, int) and count >= 0:
+                        runtime = self.runtimes.setdefault(aid, AgentRuntime())
+                        runtime.stop_pending_count = count
+                        runtime.guard_stopped_start = True
             self._budget_stopped = bool(snap.get("budget_stopped", False))
             reason = snap.get("stop_reason")
             self._stop_reason = reason if self._budget_stopped and isinstance(reason, str) else None

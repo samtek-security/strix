@@ -892,6 +892,7 @@ async def respawn_subagents(
                 skills=child_skills,
                 initial_input=[],
                 start_parked=start_parked,
+                restored_status=restored_status,
                 resume_instruction=resume_instruction,
                 event_sink=event_sink,
                 hooks=hooks,
@@ -1613,6 +1614,7 @@ async def _start_child_runner(
     skills: list[str],
     initial_input: Any,
     start_parked: bool = False,
+    restored_status: str | None = None,
     resume_instruction: str = "",
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
@@ -1628,12 +1630,18 @@ async def _start_child_runner(
     # this window report the empty session as final, so it is cleared in the
     # same lock acquisition that attaches the runtime. run_agent_loop applies
     # the same condition when it starts.
-    await coordinator.attach_runtime(
+    attached = await coordinator.attach_runtime(
         child_id,
         session=session,
         resumable=interactive,
-        unsettled=not (start_parked and interactive),
+        unsettled=bool(resume_instruction) or not (start_parked and interactive),
+        guard_stopped_start=(
+            not (start_parked and interactive)
+            or (restored_status is not None and restored_status != "stopped")
+        ),
     )
+    if not attached:
+        return
     if resume_instruction:
         try:
             async with session_write_lock(session):
@@ -1641,6 +1649,8 @@ async def _start_child_runner(
         except BaseException:
             await coordinator.mark_turn_settled(child_id)
             raise
+        if start_parked and interactive:
+            await coordinator.mark_turn_settled(child_id)
 
     child_ctx: dict[str, Any] = dict(parent_ctx)
     child_ctx["agent_id"] = child_id
