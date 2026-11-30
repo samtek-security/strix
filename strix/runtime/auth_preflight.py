@@ -276,7 +276,7 @@ def _route(url: str) -> tuple[str, str]:
 
 
 def _fragment(url: str) -> str:
-    return quote(urlsplit(url or "").fragment, safe=_QUERY_AS_IS)
+    return quote(urlsplit(url or "").fragment, safe=_PATH_AS_IS + "?#")
 
 
 def _on_login_page(url: str, login_url: str) -> bool:
@@ -687,13 +687,16 @@ async def _verify(
         got, url = await _run(session, *browser, "get", "url")
         listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
         status, status_matches = _landing_status(log, url) if cleared and listed and got else (None, False)
-        # Fragment navigation may not fetch a document. Reload the settled route so its
-        # status is fresh, and reject a reload that changes the requested route.
+        # Leave the document first: reloading a POST-backed login can submit it again.
         if (had_url and got and status is None and _page_of(before) == _page_of(target_url)
                 and _fragment(before) != _fragment(target_url) and _page_of(url) == _page_of(target_url)
                 and _fragment(url) == _fragment(target_url)):
+            blanked, _ = await _run(session, *browser, "open", "about:blank")
+            blank_read, blank_url = await _run(session, *browser, "get", "url")
             cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
-            reloaded, _ = await _run(session, *browser, "reload")
+            reopened = False
+            if blanked and blank_read and blank_url.strip() == "about:blank" and cleared:
+                reopened, _ = await _run(session, *browser, "open", target_url)
             await _settle(session, session_name)
             got, url = await _run(session, *browser, "get", "url")
             listed, log = await _run(
@@ -701,7 +704,7 @@ async def _verify(
             status, status_matches = (
                 _landing_status(log, url) if cleared and listed and got else (None, False)
             )
-            ok = bool(ok and reloaded and got and status is not None and status_matches
+            ok = bool(ok and reopened and got and status is not None and status_matches
                       and 200 <= status < 400 and _page_of(url) == _page_of(target_url)
                       and _fragment(url) == _fragment(target_url)
                       and kind == "element_present" and success_ok is True)
