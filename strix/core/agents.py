@@ -573,11 +573,14 @@ class AgentCoordinator:
                 self.wait_kinds[agent_id] = "stalled"
                 return "stalled"
             runtime.mailbox.append(
-                {
-                    "from": "system",
-                    "type": "auto_resume",
-                    "content": "Waiting timeout reached. Resuming execution.",
-                }
+                _queued_message(
+                    {
+                        "from": "system",
+                        "type": "auto_resume",
+                        "content": "Waiting timeout reached. Resuming execution.",
+                    },
+                    self._snapshot_protected,
+                )
             )
             self.pending_counts[agent_id] = self.pending_counts.get(agent_id, 0) + 1
             return "resume"
