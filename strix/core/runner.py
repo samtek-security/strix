@@ -1260,7 +1260,11 @@ async def _run_scan(
                 # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
                 # would reuse it without going near the reaper, and its heartbeat is gone.
                 with contextlib.suppress(Exception):
-                    await session_manager.cleanup(scan_id)  # stops the heartbeat once it is done
+                    try:
+                        await session_manager.cleanup(scan_id)
+                    except asyncio.CancelledError:
+                        if not audit_failed:
+                            raise
                 await heartbeat.stop()
             else:
                 heartbeat.alive = None

@@ -709,8 +709,9 @@ def test_audit_failure_persists_failed_status(
     assert record["end_time"] is not None
 
 
+@pytest.mark.parametrize("cleanup_on_exit", [True, False])
 def test_cancellation_during_teardown_preserves_audit_failure(
-    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, cleanup_on_exit: bool
 ) -> None:
     assert seen["bundle"]
     state = ReportState("pre-agent")
@@ -731,6 +732,6 @@ def test_cancellation_during_teardown_preserves_audit_failure(
     monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
     monkeypatch.setattr(session_manager, "cleanup", cancel_cleanup)
     with pytest.raises(AuditUnavailableError, match="audit unavailable"):
-        _scan(None)
+        _scan(None, cleanup_on_exit=cleanup_on_exit)
 
     assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
