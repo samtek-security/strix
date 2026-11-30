@@ -241,6 +241,13 @@ def set_global_report_state(report_state: Optional["ReportState"]) -> None:
     _global_report_state = report_state
     # New run: drop any streamed-cost entries a prior run left unconsumed.
     streamed_openrouter_costs.clear()
+    if report_state is not None:
+        from strix.core.paths import runtime_state_dir
+        from strix.tools.exploitation import tool as exploitation
+
+        queue_path = exploitation._queue_path
+        if queue_path and queue_path == runtime_state_dir(report_state.get_run_dir()) / "exploitation_queue.json":
+            exploitation.reconcile_queue_with_reports()
 
 
 def _one_writer[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -531,6 +538,10 @@ class ReportState:
             report["captured_at"] = captured_at
         if queue_item_id:
             report["queue_item_id"] = queue_item_id
+            report["proof_origin"] = "promotion"
+            report["promotion_exchange_ids"] = list(http_exchange_ids or [])
+        elif proof_status:
+            report["proof_origin"] = "direct"
         if suspected_duplicate_of:
             report["suspected_duplicate_of"] = suspected_duplicate_of
         if agent_id:
@@ -651,7 +662,7 @@ class ReportState:
 
         history_fields = set(changed)
         if proof_checked_revision is not None and fields.get("capture_integrity_sha256"):
-            history_fields.add("capture_integrity_sha256")
+            history_fields.update({"capture_integrity_sha256", "http_exchange_ids"})
         entry: dict[str, Any] = {
             "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "fields": sorted(history_fields),
@@ -692,10 +703,9 @@ class ReportState:
         # failed callback leaves the old evidence intact and the update retryable.
         if self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
+        original = dict(report)
         report.clear()
         report.update(revised)
-        if "http_exchange_ids" in changed:
-            self._prune_captures(report_id, changed["http_exchange_ids"])
 
         # The markdown on disk still shows the superseded evidence, so let the
         # writer re-render it.
@@ -707,7 +717,23 @@ class ReportState:
             ", ".join(entry["fields"]) or "no field replaced",
         )
 
-        self.save_run_data()
+        if changed.get("proof_status") == "lead":
+            try:
+                self._sync_llm_usage_record()
+                self._write_artifacts()
+            except Exception:
+                report.clear()
+                report.update(original)
+                self._saved_vuln_ids.discard(report_id)
+                try:
+                    self._write_artifacts()
+                except Exception:
+                    logger.exception("Could not restore report artifacts after failed revision")
+                raise
+        else:
+            self.save_run_data()
+        if "http_exchange_ids" in changed:
+            self._prune_captures(report_id, changed["http_exchange_ids"])
         return report
 
     @_one_writer
@@ -826,6 +852,11 @@ class ReportState:
         history.append(entry)
 
         revised = {**report, **changed, "update_history": history}
+        revised["proof_origin"] = "promotion" if merged_from_queue_item else "direct"
+        if merged_from_queue_item:
+            revised["promotion_exchange_ids"] = list(proof.get("http_exchange_ids") or [])
+        else:
+            revised.pop("promotion_exchange_ids", None)
         class_key = self.agent_class_keys.get(merged_by_agent_id or "")
         if class_key and not revised.get("class_key"):
             revised["class_key"] = class_key

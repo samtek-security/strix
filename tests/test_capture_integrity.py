@@ -59,7 +59,7 @@ class _Gateway:
 
 
 async def _promote(
-    client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control_id: str | None = None
 ) -> tuple[dict, ReportState]:
     monkeypatch.chdir(tmp_path)  # ReportState writes recon_runs/ under the current directory
     ex.hydrate_queue_from_disk(tmp_path)
@@ -78,6 +78,7 @@ async def _promote(
         "item_id": "q-0001",
         "status": "exploited",
         "caido_request_id": _ID,
+        "control_request_id": control_id,
         "impact": "I",
         "technical_analysis": "TA",
         "poc_script_code": "curl x",
@@ -217,3 +218,24 @@ async def test_a_hash_mismatch_leaves_the_matched_lead_a_lead(
     assert report["proof_status"] == "lead"
     assert "capture_integrity_sha256" not in report
     assert "captured_at" not in report
+
+
+async def test_failed_trigger_keeps_its_identity_when_control_survives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control = "gw-0123456789ab-" + "c" * 32
+
+    class Mixed(_Gateway):
+        async def capture_exists(self, request_id: str) -> bool:
+            return request_id in {_ID, control}
+
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            result = await super().view_request(request_id, part=part)
+            result.integrity_verified = request_id == control
+            return result
+
+    out, state = await _promote(Mixed(verified=True), tmp_path, monkeypatch, control)
+    assert out["verdict"] == "lead"
+    report = state.vulnerability_reports[0]
+    assert report["http_exchange_ids"] == [_ID, control]
+    assert report["evidence"].startswith("Request:\nGET /x")

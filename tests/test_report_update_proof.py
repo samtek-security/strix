@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.core.paths import runtime_state_dir
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.reporting import tool as reporting_tool
@@ -799,3 +800,193 @@ async def test_required_lookup_deadline_keeps_completed_results(
     else:
         assert ids == [_GOOD, _OTHER]
         assert "could not be queried" in reason
+
+
+async def test_proof_update_locks_are_scoped_to_report() -> None:
+    first = reporting_tool._proof_update_lock("vuln-0001")
+    assert first is reporting_tool._proof_update_lock("vuln-0001")
+    assert first is not reporting_tool._proof_update_lock("vuln-0002")
+
+async def test_only_original_promotion_ids_are_required(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    _promote(state)
+    report["proof_origin"] = "promotion"
+    report["promotion_exchange_ids"] = [_GOOD, _OTHER]
+    third = "gw-0123456789ab-" + "c" * 32
+    report["http_exchange_ids"].append(third)
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
+    assert result["success"] is True
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
+
+
+async def test_direct_merge_replaces_promotion_origin(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    _promote(state)
+    report["proof_status"] = "lead"
+    report["proof_origin"] = "promotion"
+    report["promotion_exchange_ids"] = [_GOOD, _OTHER]
+    state.merge_proof_into_report(report["id"], {
+        "proof_status": "exploited", "http_exchange_ids": [_GOOD],
+    })
+    assert report["proof_origin"] == "direct"
+    assert "promotion_exchange_ids" not in report
+    result = await _update({_GOOD}, endpoint="/new")
+    assert result["success"] is True
+    assert report["proof_status"] == "exploited"
+
+
+async def test_failed_report_artifact_write_does_not_demote_queue(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited"}
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "_write_artifacts", fail)
+    try:
+        result = await _update({_GOOD, _OTHER}, http_exchange_ids=[])
+        assert result["success"] is False
+        assert state.vulnerability_reports[0]["proof_status"] == "exploited"
+        assert exploitation._queue["q-1"]["status"] == "exploited"
+    finally:
+        exploitation._queue.pop("q-1", None)
+
+
+async def test_failed_queue_write_is_retried(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited"}
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(exploitation, "_persist", lambda: False)
+            assert exploitation.reconcile_queue_with_reports() == 0
+            assert exploitation._queue["q-1"]["status"] == "exploited"
+        assert exploitation.reconcile_queue_with_reports() == 1
+        assert exploitation._queue["q-1"]["status"] == "lead"
+    finally:
+        exploitation._queue.pop("q-1", None)
+
+async def test_later_verification_records_ids_as_checked(state: ReportState) -> None:
+    report = state.vulnerability_reports[0]
+    report["update_history"] = [{"fields": ["http_exchange_ids"]}]
+    result = await _update({_GOOD}, poc_description="Verified replay")
+    assert result["success"] is True
+    fields = report["update_history"][-1]["fields"]
+    assert "http_exchange_ids" in fields
+    assert "capture_integrity_sha256" in fields
+
+
+async def test_resume_reconciles_without_listing_queue(state: ReportState) -> None:
+
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    report["proof_status"] = "lead"
+    state_dir = runtime_state_dir(state.get_run_dir())
+    state_dir.mkdir(parents=True, exist_ok=True)
+    queue_path = state_dir / "exploitation_queue.json"
+    queue_path.write_text(json.dumps({"q-1": {"id": "q-1", "status": "exploited"}}))
+    set_global_report_state(None)
+    try:
+        exploitation.hydrate_queue_from_disk(state_dir)
+        set_global_report_state(state)
+        assert json.loads(queue_path.read_text())["q-1"]["status"] == "lead"
+    finally:
+        exploitation._queue.clear()
+        exploitation._queue_path = None
+        set_global_report_state(None)
+
+
+async def test_required_lookup_starts_after_stalled_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = asyncio.Lock()
+    started = []
+
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        async with lock:
+            started.append(ids[0])
+            if ids == [_GOOD]:
+                await asyncio.Event().wait()
+            return set()
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.1)
+    ctx = ToolContext(context={}, tool_name="test", tool_call_id="c", tool_arguments="{}")
+    ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
+    assert started == [_GOOD, _OTHER]
+    assert ids is None
+    assert "not found" in reason
+
+async def test_capture_retention_does_not_hold_report_lock(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def retain(_ctx: Any, _report_id: str, _added: list[str]) -> None:
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(reporting_tool, "_capture_added_proof", retain)
+    first = asyncio.create_task(_update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        second = await asyncio.wait_for(_update({_GOOD, _OTHER}, impact="New impact"), 2)
+        assert second["success"] is True
+        assert state.vulnerability_reports[0]["impact"] == "New impact"
+    finally:
+        release.set()
+        await first
+
+
+async def test_direct_proof_does_not_use_required_lookup_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        await asyncio.sleep(0.05)
+        return set(ids)
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.01)
+    ctx = ToolContext(
+        context={"caido_client": _Capture({_GOOD})},
+        tool_name="test", tool_call_id="c", tool_arguments="{}",
+    )
+    _, status, _, _, _, _ = await exploitation.assess_proof_with_integrity(
+        ctx, [_GOOD], require_all=False
+    )
+    assert status == "exploited"
+
+async def test_slow_proof_check_does_not_block_another_report(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = dict(state.vulnerability_reports[0])
+    other["id"] = "vuln-0002"
+    state.vulnerability_reports.append(other)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = reporting_tool._revalidate_proof
+
+    async def check(ctx: Any, report_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        if report_id == "vuln-0001":
+            entered.set()
+            await release.wait()
+        return await original(ctx, report_id, fields)
+
+    monkeypatch.setattr(reporting_tool, "_revalidate_proof", check)
+    first = asyncio.create_task(_update({_GOOD}, poc_description="First"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        second = await asyncio.wait_for(
+            _update({_GOOD}, report_id="vuln-0002", poc_description="Second"), 2
+        )
+        assert second["success"] is True
+    finally:
+        release.set()
+        await first

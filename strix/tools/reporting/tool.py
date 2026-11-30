@@ -353,21 +353,21 @@ PROOF_INVALIDATED_PREFIX = "proof_invalidated:"
 _EXCHANGE_SOURCE_DOWN = "could not be queried"
 
 
-_PROOF_UPDATE_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
+_PROOF_UPDATE_LOCKS: weakref.WeakKeyDictionary[Any, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
-def _proof_update_lock() -> asyncio.Lock:
-    """One lock per event loop, so a proof check and the write it guards are one step.
+def _proof_update_lock(report_id: str) -> asyncio.Lock:
+    """One lock per report and event loop keeps each proof check with its write.
 
     Two agents revising the same proven report would otherwise each check their own
     version of the ids and evidence, and the second write could land on a combination
     nobody checked.
     """
     loop = asyncio.get_running_loop()
-    lock = _PROOF_UPDATE_LOCKS.get(loop)
-    if lock is None:
-        lock = _PROOF_UPDATE_LOCKS[loop] = asyncio.Lock()
-    return lock
+    locks = _PROOF_UPDATE_LOCKS.setdefault(loop, {})
+    return locks.setdefault(report_id.strip(), asyncio.Lock())
 
 
 class _ProofUnavailableError(Exception):
@@ -421,10 +421,15 @@ async def _revalidate_proof(  # noqa: PLR0911
     if not _touches_proof(report, fields):
         return {}
 
-    promoted = bool(report.get("queue_item_id")) or any(
-        isinstance(entry, dict) and entry.get("merged_from_queue_item")
-        for entry in report.get("update_history") or []
-    )
+    origin = report.get("proof_origin")
+    if origin is None:
+        merges = [entry for entry in report.get("update_history") or []
+                  if isinstance(entry, dict) and entry.get("kind") == "proof_merge"]
+        if merges:
+            origin = "promotion" if merges[-1].get("merged_from_queue_item") else "direct"
+        else:
+            origin = "promotion" if report.get("queue_item_id") else "direct"
+    promoted = origin == "promotion"
     if promoted and any(_replaces(report, fields, name) for name in _CAPTURE_BOUND_FIELDS):
         # A promoted report's evidence is the captured exchange itself. Agent text in its
         # place is no longer bound to the capture, and nothing can rebind it here.
@@ -440,7 +445,9 @@ async def _revalidate_proof(  # noqa: PLR0911
     stored = list(report.get("http_exchange_ids") or [])
     ids = raw if raw is not None else stored
     normalized = _normalize_http_exchange_ids(ids)[0] or []
-    if promoted and (not set(stored) <= set(normalized) or normalized[:1] != stored[:1]):
+    original = report.get("promotion_exchange_ids")
+    required = list(original) if isinstance(original, list) else stored
+    if promoted and (not set(required) <= set(normalized) or normalized[:1] != required[:1]):
         # The stored evidence belongs to the original trigger and control exchanges.
         return {
             "proof_status": "lead",
@@ -462,7 +469,7 @@ async def _revalidate_proof(  # noqa: PLR0911
         }
     # A promoted report was filed on trigger plus control, so every id must still verify.
     verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
-        ctx, list(cited or []), require_all=promoted
+        ctx, required if promoted else list(cited or []), require_all=promoted
     )
     if status == "exploited":
         # The hash and capture time describe the capture now cited, not the one replaced.
@@ -471,7 +478,7 @@ async def _revalidate_proof(  # noqa: PLR0911
             "capture_integrity_sha256": sha,
             "captured_at": stamp,
         }
-        if verified and list(verified) != list(cited):
+        if not promoted and verified and list(verified) != list(cited):
             # A capture that failed its hash must not stay linked as evidence beside one that
             # passed, as at filing.
             kept["http_exchange_ids"] = list(verified)
@@ -484,7 +491,7 @@ async def _revalidate_proof(  # noqa: PLR0911
         "proof_status": "lead",
         "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),
     }
-    if reason and "capture integrity could not be verified" in reason:
+    if not promoted and reason and "capture integrity could not be verified" in reason:
         demotion["http_exchange_ids"] = list(verified or [])
     return demotion
 
@@ -2197,7 +2204,7 @@ async def update_vulnerability_report(
             default=str,
         )
 
-    async with _proof_update_lock():
+    async with _proof_update_lock(report_id or ""):
         from strix.report.state import get_global_report_state
 
         state = get_global_report_state()
@@ -2240,9 +2247,9 @@ async def update_vulnerability_report(
             agent_id=agent_id,
             agent_name=agent_name,
         )
-        if result.get("success") and http_exchange_ids:
-            added = [i for i in http_exchange_ids if i not in cited_before]
-            await _capture_added_proof(ctx, report_id, added)
+    if result.get("success") and http_exchange_ids:
+        added = [i for i in http_exchange_ids if i not in cited_before]
+        await _capture_added_proof(ctx, report_id, added)
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
 
