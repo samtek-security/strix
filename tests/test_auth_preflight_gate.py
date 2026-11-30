@@ -715,6 +715,16 @@ def test_protected_target_accepts_trailing_slash_redirect() -> None:
     assert result["authenticated"] is True
 
 
+@pytest.mark.parametrize(("landing", "expected"), [("/#/dashboard", True), ("/#/login", False)])
+def test_protected_target_without_fragment_checks_hash_route(landing: str, expected: bool) -> None:
+    browser = FakeBrowser(redirects={TARGET + "/": TARGET + landing})
+    flow = {"role": "admin", "login_url": TARGET + "/#/login",
+            "success_condition": "element_present:Sign out", "username": "a"}
+    result = asyncio.run(ap.preflight_role(browser, flow, target_url=TARGET + "/"))
+    assert result["checks"]["protected_probe"] is expected
+    assert result["authenticated"] is expected
+
+
 def test_protected_target_refuses_different_hash_route() -> None:
     target = TARGET + "/#/settings"
     browser = FakeBrowser(redirects={target: TARGET + "/#/home"})

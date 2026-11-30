@@ -742,8 +742,12 @@ async def _verify(
                       and _fragment(url) == _fragment(target_url)
                       and kind == "element_present" and success_ok is True)
         final_page, target_page = _page_of(url), _page_of(target_url)
+        # A target without a fragment may settle on any hash route; the login check covers
+        # a hash route back to the login page.
+        target_route = _route(target_url)
         same_target = bool(final_page and target_page and final_page[:3] == target_page[:3]
-                           and _route(url) == _route(target_url))
+                           and _route(url)[0] == target_route[0]
+                           and (not urlsplit(target_url).fragment or _route(url) == target_route))
         form_absent = await visible_sign_in_form(session, session_name) is False
         probe_ok = bool(ok and got and status is not None and 200 <= status < 300
                         and status_matches and same_target
