@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmmiSecure Inc.). See NOTICE.
 """Class attribution shared by coverage reporting and the host class table."""
 
 import re
@@ -121,7 +122,10 @@ def classes_for_risk_label(risk_area: str) -> tuple[str, ...]:
     compound label split on "/", ";", ",", "|" or parentheses.
     A part that is exactly a catalog key also counts. Nothing else is guessed."""
     head = risk_area.split(":", 1)[0].lower()
-    fold = lambda t: _LABEL_FOLD_RE.sub(" ", t).strip()  # noqa: E731
+
+    def fold(text: str) -> str:
+        return _LABEL_FOLD_RE.sub(" ", text).strip()
+
     keys: list[str] = []
     for candidate in [head, *re.split(r"[/;,|()]", head)]:
         keys.extend(_LABEL_LOOKUP.get(fold(candidate), ()))
@@ -130,10 +134,10 @@ def classes_for_risk_label(risk_area: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(keys))
 
 
-def catalog_class_key(value) -> str | None:
+def catalog_class_key(value: object) -> str | None:
     """The one catalog class a filed key names. The planner may pass a listed spelling
     ("sql-injection") in place of the key."""
-    if value in CLASS_CATALOG:
+    if isinstance(value, str) and value in CLASS_CATALOG:
         return value
     named = classes_for_risk_label(str(value or ""))
     return named[0] if len(named) == 1 else None

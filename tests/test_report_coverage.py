@@ -156,6 +156,20 @@ def test_keyed_finding_supersedes_class_gaps_without_reviewed_surface() -> None:
     assert any(gap["kind"] == "agent_recorded_no_coverage" for gap in doc["gaps"])
 
 
+def test_existing_skill_phrasing_still_counts_as_review() -> None:
+    doc = _document(
+        entries=[_entry(risk_area="Session management")],
+        agent_graph=_graph(metadata={"agent-1": {"skills": ["authentication_jwt"]}}),
+    )
+    assert not any(gap["kind"] == "unrecorded_risk_class" for gap in doc["gaps"])
+
+
+def test_malformed_skip_evidence_remains_an_unresolved_gap() -> None:
+    skip = _entry(surface="class-skip", risk_area="sqli", outcome="needs_follow_up", evidence=[])
+    doc = _document(entries=[skip], vulnerability_reports=[{"class_key": "sqli"}])
+    assert any(gap.get("surface") == "class-skip" for gap in doc["gaps"])
+
+
 def test_ledger_entries_are_labelled_as_agent_reported() -> None:
     """A reader has to be able to tell a self-report from an observation."""
     doc = _document()

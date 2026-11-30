@@ -278,7 +278,7 @@ def skill_coverage_gaps(
         phrasings = _skill_phrasings(skill)
         if any(
             not _is_class_skip(entry)
-            and (key in classes_for_row(entry) if key else _entry_is_about(entry, phrasings))
+            and (_entry_is_about(entry, phrasings) or (key and key in classes_for_row(entry)))
             for entry in entries
         ):
             continue
@@ -336,6 +336,8 @@ def _unresolved_gaps(
     def superseded(entry: dict[str, Any]) -> bool:
         key = entry.get("risk_area")
         reason = entry.get("evidence")
+        if not isinstance(key, str) or not isinstance(reason, str):
+            return False
         if key not in CLASS_CATALOG or reason not in {
             "self_reported_budget_exhausted",
             "self_reported_agent_not_reached",
