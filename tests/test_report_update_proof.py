@@ -854,3 +854,33 @@ async def test_promoted_lookup_timeout_demotes_report(
     report = state.vulnerability_reports[0]
     assert report["proof_status"] == "lead"
     assert "could not be queried" in report["proof_status_reason"]
+
+
+async def test_integrity_lock_timeout_and_recovery(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from strix.tools.proxy import tools as proxy_tools  # noqa: PLC0415
+
+    _promote(state)
+    monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
+    exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited", "report_id": "vuln-0001"}
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.05)
+    try:
+        async with proxy_tools._CAIDO_CALL_LOCK:
+            result = await asyncio.wait_for(
+                _update({_GOOD, _OTHER}, poc_description="Updated steps"), 1
+            )
+        assert result["success"] is True
+        report = state.vulnerability_reports[0]
+        assert report["proof_status"] == "lead"
+        assert report["proof_status_reason"].startswith("proof_unavailable:")
+        assert exploitation._queue["q-1"]["status"] == "lead"
+
+        result = await _update({_GOOD, _OTHER}, impact="Updated impact")
+        assert result["success"] is True
+        assert report["proof_status"] == "exploited"
+        assert "proof_status_reason" not in report
+        assert exploitation._queue["q-1"]["status"] == "exploited"
+        assert exploitation._queue["q-1"]["verdict_reason"] is None
+    finally:
+        exploitation._queue.pop("q-1", None)

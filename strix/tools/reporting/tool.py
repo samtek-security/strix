@@ -350,6 +350,7 @@ _PROOF_BEARING_FIELDS = (
 _CAPTURE_BOUND_FIELDS = ("evidence", "target", "endpoint", "method")
 
 PROOF_INVALIDATED_PREFIX = "proof_invalidated:"
+PROOF_UNAVAILABLE_PREFIX = "proof_unavailable:"
 _EXCHANGE_SOURCE_DOWN = "could not be queried"
 
 
@@ -404,7 +405,7 @@ def _touches_proof(report: dict[str, Any], fields: dict[str, Any]) -> bool:
     return any(_replaces(report, fields, name) for name in _PROOF_BEARING_FIELDS)
 
 
-async def _revalidate_proof(  # noqa: PLR0911
+async def _revalidate_proof(  # noqa: PLR0911, PLR0912
     ctx: RunContextWrapper, report_id: str, fields: dict[str, Any]
 ) -> dict[str, Any]:
     """Proof fields to write with a revision of a proven report.
@@ -416,9 +417,14 @@ async def _revalidate_proof(  # noqa: PLR0911
     in ``evidence`` never counts: only ``http_exchange_ids`` can prove a report.
     """
     report = _stored_report(report_id)
-    if report is None or report.get("proof_status") != "exploited":
+    if report is None:
         return {}
-    if not _touches_proof(report, fields):
+    recovering = report.get("proof_status") == "lead" and str(
+        report.get("proof_status_reason") or ""
+    ).startswith(PROOF_UNAVAILABLE_PREFIX)
+    if report.get("proof_status") != "exploited" and not recovering:
+        return {}
+    if not recovering and not _touches_proof(report, fields):
         return {}
 
     promoted = bool(report.get("queue_item_id")) or any(
@@ -449,6 +455,7 @@ async def _revalidate_proof(  # noqa: PLR0911
             ),
         }
     from strix.tools.exploitation.tool import (
+        _PROOF_LOOKUP_DEADLINE_SECONDS,
         NO_EXCHANGE_SOURCE_REASON,
         assess_proof_with_integrity,
     )
@@ -461,9 +468,20 @@ async def _revalidate_proof(  # noqa: PLR0911
             "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} no exchange id remains",
         }
     # A promoted report was filed on trigger plus control, so every id must still verify.
-    verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
-        ctx, list(cited or []), require_all=promoted
-    )
+    try:
+        if promoted:
+            async with asyncio.timeout(_PROOF_LOOKUP_DEADLINE_SECONDS):
+                verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
+                    ctx, list(cited or []), require_all=True
+                )
+        else:
+            verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
+                ctx, list(cited or []), require_all=False
+            )
+    except TimeoutError:
+        verified, status, reason, source, sha, stamp = (
+            None, "lead", "the exchange source could not be queried", None, None, None
+        )
     if status == "exploited":
         # The hash and capture time describe the capture now cited, not the one replaced.
         kept: dict[str, Any] = {
@@ -471,6 +489,8 @@ async def _revalidate_proof(  # noqa: PLR0911
             "capture_integrity_sha256": sha,
             "captured_at": stamp,
         }
+        if recovering:
+            kept["proof_status"] = "exploited"
         if verified and list(verified) != list(cited):
             # A capture that failed its hash must not stay linked as evidence beside one that
             # passed, as at filing.
@@ -483,7 +503,7 @@ async def _revalidate_proof(  # noqa: PLR0911
             raise _ProofUnavailableError(reason)
         return {
             "proof_status": "lead",
-            "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason}",
+            "proof_status_reason": f"{PROOF_UNAVAILABLE_PREFIX} {reason}",
         }
     demotion: dict[str, Any] = {
         "proof_status": "lead",
@@ -978,7 +998,7 @@ def _do_update(
             error = f"Report '{report_id}' already says this - nothing in your update changes it"
         return {"success": False, "error": error, "report_id": report_id}
 
-    if proof and proof.get("proof_status") == "lead":
+    if proof and proof.get("proof_status") in {"lead", "exploited"}:
         # The report is already demoted. The queue follows, and reads reconcile it again if a
         # crash lands between the two writes.
         from strix.tools.exploitation.tool import reconcile_queue_with_reports

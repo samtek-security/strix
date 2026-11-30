@@ -156,7 +156,7 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
         ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
         _PROOF_BOUND_FIELDS,
     ),
-    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at"),
+    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at", "proof_status_reason"),
     # The hash and capture time belong to the cited capture, so a revision that replaces the
     # ids and carries no new hash leaves none behind.
     "http_exchange_ids": ("capture_integrity_sha256", "captured_at"),
