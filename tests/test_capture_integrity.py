@@ -237,5 +237,6 @@ async def test_failed_trigger_keeps_its_identity_when_control_survives(
     out, state = await _promote(Mixed(verified=True), tmp_path, monkeypatch, control)
     assert out["verdict"] == "lead"
     report = state.vulnerability_reports[0]
-    assert report["http_exchange_ids"] == [_ID, control]
+    assert not report.get("http_exchange_ids")
+    assert report["promotion_exchange_ids"] == [_ID, control]
     assert report["evidence"].startswith("Request:\nGET /x")

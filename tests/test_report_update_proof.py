@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import types
 from typing import TYPE_CHECKING, Any
 
@@ -990,3 +991,79 @@ async def test_slow_proof_check_does_not_block_another_report(
     finally:
         release.set()
         await first
+
+async def test_tampered_supplemental_capture_is_removed_without_demoting(
+    state: ReportState,
+) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    report["proof_origin"] = "promotion"
+    report["promotion_exchange_ids"] = [_GOOD]
+
+    class Tampered(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            result = await super().view_request(request_id, part=part)
+            if request_id == _OTHER:
+                result.integrity_verified = False
+            return result
+
+    ctx = ToolContext(
+        context={"caido_client": Tampered({_GOOD, _OTHER})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps({
+        "report_id": "vuln-0001", "update_reason": "Retested", "poc_description": "Replay",
+    })))
+    assert result["success"] is True
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD]
+
+
+async def test_failed_artifact_write_does_not_notify_consumer(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    seen = []
+    state.vulnerability_updated_callback = seen.append
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "_write_artifacts", fail)
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[])
+    assert result["success"] is False
+    assert seen == []
+    assert state.vulnerability_reports[0]["proof_status"] == "exploited"
+
+
+async def test_reconciliation_serializes_with_report_writes(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    state.vulnerability_reports[0]["proof_status"] = "lead"
+    exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited"}
+    entered = threading.Event()
+    release = threading.Event()
+    original = state._write_artifacts
+
+    def slow_write() -> None:
+        entered.set()
+        assert release.wait(3)
+        original()
+
+    monkeypatch.setattr(state, "_write_artifacts", slow_write)
+    reconcile = asyncio.create_task(asyncio.to_thread(exploitation.reconcile_queue_with_reports))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        revision = asyncio.create_task(asyncio.to_thread(
+            state.update_vulnerability_report, "vuln-0001", {"impact": "New impact"}
+        ))
+        await asyncio.sleep(0.05)
+        assert not revision.done()
+        release.set()
+        assert await asyncio.wait_for(reconcile, 2) == 1
+        assert await asyncio.wait_for(revision, 2)
+    finally:
+        release.set()
+        await reconcile
+        exploitation._queue.pop("q-1", None)

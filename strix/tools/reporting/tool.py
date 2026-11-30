@@ -404,6 +404,37 @@ def _touches_proof(report: dict[str, Any], fields: dict[str, Any]) -> bool:
     return any(_replaces(report, fields, name) for name in _PROOF_BEARING_FIELDS)
 
 
+def _is_promoted_proof(report: dict[str, Any]) -> bool:
+    origin = report.get("proof_origin")
+    if origin is not None:
+        return bool(origin == "promotion")
+    merges = [entry for entry in report.get("update_history") or []
+              if isinstance(entry, dict) and entry.get("kind") == "proof_merge"]
+    if merges:
+        return bool(merges[-1].get("merged_from_queue_item"))
+    return bool(report.get("queue_item_id"))
+
+
+async def _verified_supplemental_ids(
+    ctx: RunContextWrapper, cited: list[str], required: list[str]
+) -> list[str]:
+    from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, assess_proof_with_integrity
+
+    retained = []
+    for exchange_id in cited:
+        if exchange_id in required:
+            retained.append(exchange_id)
+            continue
+        ids, status, reason, _, _, _ = await assess_proof_with_integrity(
+            ctx, [exchange_id], require_all=False
+        )
+        if reason and (_EXCHANGE_SOURCE_DOWN in reason or reason == NO_EXCHANGE_SOURCE_REASON):
+            raise _ProofUnavailableError(reason)
+        if status == "exploited":
+            retained.extend(ids or [])
+    return retained
+
+
 async def _revalidate_proof(  # noqa: PLR0911
     ctx: RunContextWrapper, report_id: str, fields: dict[str, Any]
 ) -> dict[str, Any]:
@@ -421,15 +452,7 @@ async def _revalidate_proof(  # noqa: PLR0911
     if not _touches_proof(report, fields):
         return {}
 
-    origin = report.get("proof_origin")
-    if origin is None:
-        merges = [entry for entry in report.get("update_history") or []
-                  if isinstance(entry, dict) and entry.get("kind") == "proof_merge"]
-        if merges:
-            origin = "promotion" if merges[-1].get("merged_from_queue_item") else "direct"
-        else:
-            origin = "promotion" if report.get("queue_item_id") else "direct"
-    promoted = origin == "promotion"
+    promoted = _is_promoted_proof(report)
     if promoted and any(_replaces(report, fields, name) for name in _CAPTURE_BOUND_FIELDS):
         # A promoted report's evidence is the captured exchange itself. Agent text in its
         # place is no longer bound to the capture, and nothing can rebind it here.
@@ -478,6 +501,10 @@ async def _revalidate_proof(  # noqa: PLR0911
             "capture_integrity_sha256": sha,
             "captured_at": stamp,
         }
+        if promoted:
+            retained = await _verified_supplemental_ids(ctx, cited, required)
+            if retained != cited:
+                kept["http_exchange_ids"] = retained
         if not promoted and verified and list(verified) != list(cited):
             # A capture that failed its hash must not stay linked as evidence beside one that
             # passed, as at filing.
@@ -1209,6 +1236,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     capture_integrity_sha256: str | None = None,
     captured_at: str | None = None,
     queue_item_id: str | None = None,
+    promotion_exchange_ids: list[str] | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
@@ -1398,6 +1426,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             capture_integrity_sha256=capture_integrity_sha256,
             captured_at=captured_at,
             queue_item_id=queue_item_id,
+            promotion_exchange_ids=promotion_exchange_ids,
             suspected_duplicate_of=suspected_duplicate_of,
             agent_id=agent_id if isinstance(agent_id, str) else None,
             agent_name=agent_name if isinstance(agent_name, str) else None,

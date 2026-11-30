@@ -454,6 +454,7 @@ class ReportState:
         capture_integrity_sha256: str | None = None,
         captured_at: str | None = None,
         queue_item_id: str | None = None,
+        promotion_exchange_ids: list[str] | None = None,
         suspected_duplicate_of: str | None = None,
         agent_id: str | None = None,
         agent_name: str | None = None,
@@ -539,7 +540,7 @@ class ReportState:
         if queue_item_id:
             report["queue_item_id"] = queue_item_id
             report["proof_origin"] = "promotion"
-            report["promotion_exchange_ids"] = list(http_exchange_ids or [])
+            report["promotion_exchange_ids"] = list(promotion_exchange_ids or http_exchange_ids or [])
         elif proof_status:
             report["proof_origin"] = "direct"
         if suspected_duplicate_of:
@@ -701,7 +702,8 @@ class ReportState:
 
         # Persistence must accept the revision before local state changes. A
         # failed callback leaves the old evidence intact and the update retryable.
-        if self.vulnerability_updated_callback:
+        demoting = changed.get("proof_status") == "lead"
+        if not demoting and self.vulnerability_updated_callback:
             self.vulnerability_updated_callback(revised)
         original = dict(report)
         report.clear()
@@ -717,10 +719,12 @@ class ReportState:
             ", ".join(entry["fields"]) or "no field replaced",
         )
 
-        if changed.get("proof_status") == "lead":
+        if demoting:
             try:
                 self._sync_llm_usage_record()
                 self._write_artifacts()
+                if self.vulnerability_updated_callback:
+                    self.vulnerability_updated_callback(revised)
             except Exception:
                 report.clear()
                 report.update(original)
