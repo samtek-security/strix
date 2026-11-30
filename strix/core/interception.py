@@ -241,6 +241,18 @@ class ApprovalGateway(Protocol):
 
     async def close_timeout(self, approval_id: str) -> None: ...
 
+    def record_expired_ask(
+        self,
+        *,
+        dedup_key: str,
+        tool_name: str,
+        tool_input_summary: str,
+        rule_id: str,
+        rule_description: str,
+    ) -> None:
+        """Enqueue a system timeout without blocking or opening an approval."""
+        ...
+
 
 class StructuredApprovalGateway(ApprovalGateway, Protocol):
     async def request_for_call(
