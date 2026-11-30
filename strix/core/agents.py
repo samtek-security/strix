@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -521,7 +522,7 @@ class AgentCoordinator:
                     dict(self.idle_resume_counts),
                     set(self._parent_notified),
                 )
-            runtime.mailbox.append(dict(message))
+            runtime.mailbox.append(_queued_message(message, self._snapshot_protected))
             self.pending_counts[target_agent_id] = self.pending_counts.get(target_agent_id, 0) + 1
             if from_user:
                 runtime.user_wake_required = False
@@ -643,9 +644,12 @@ class AgentCoordinator:
                     mid = message.get("id")
                     if not isinstance(mid, str) or not mid:
                         raise ValueError("protected chat message requires an ID")
-                    ids.append(mid)
+                    ids.append("chat:" + mid)
                 else:
-                    ids.append(None)
+                    mid = message.get("_delivery_id")
+                    if not isinstance(mid, str) or not mid:
+                        raise ValueError("protected mailbox entry requires a delivery ID")
+                    ids.append("mailbox:" + mid)
             self._protected_inflight.add(agent_id)
         items = [self._message_to_session_item(message) for message in queued]
         try:
@@ -1025,6 +1029,17 @@ class AgentCoordinator:
             if self._snapshot_protected:
                 raise
             logger.exception("coordinator snapshot to %s failed", self._snapshot_path)
+
+
+def _queued_message(message: dict[str, Any], protected: bool) -> dict[str, Any]:
+    queued = dict(message)
+    if protected:
+        if message.get("from") == "user" and message.get("type") == "chat":
+            if not isinstance(message.get("id"), str) or not message["id"]:
+                raise ValueError("protected chat message requires an ID")
+        else:
+            queued["_delivery_id"] = uuid.uuid4().hex
+    return queued
 
 
 def coordinator_from_context(ctx: dict[str, Any]) -> AgentCoordinator | None:

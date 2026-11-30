@@ -19,7 +19,7 @@ from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 from agents.memory.session_settings import resolve_session_limit
 
-from strix.core.sealed_state import StateSealer, is_sealed, open_bytes, seal_bytes, sealer_for
+from strix.core.sealed_state import StateSealer, binding_for, is_sealed, open_bytes, seal_bytes
 from strix.llm import redaction
 
 
@@ -69,27 +69,35 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
-def _verify_session_marker(conn: sqlite3.Connection, sealer: StateSealer) -> None:
+def _purpose(kind: str, *parts: object) -> str:
+    return kind + ":" + json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
+
+
+def verify_protected_session_marker(
+    conn: sqlite3.Connection, sealer: StateSealer, run_id: str
+) -> None:
     row = conn.execute("SELECT version, marker FROM sealed_state").fetchone()
-    if row is None or row[0] != 1:
+    if row is not None and row[0] == 1:
+        raise ValueError("legacy protected session requires a fresh run")
+    if row is None or row[0] != 2:
         raise ValueError("invalid protected session key marker")
-    if open_bytes(sealer, "session-key-check", row[1]) != b"protected-session-v1":
+    if open_bytes(sealer, _purpose("session-key-check", run_id), row[1]) != b"protected-session-v2":
         raise ValueError("invalid protected session key marker")
 
 
-def _verify_protected_db(path: Path, sealer: StateSealer) -> None:
+def _verify_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         marked = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
         ).fetchone()
         if marked is None:
             raise ValueError("protected session cannot reuse an unsealed database") from None
-        _verify_session_marker(conn, sealer)
+        verify_protected_session_marker(conn, sealer, run_id)
 
 
-def _prepare_protected_db(path: Path, sealer: StateSealer) -> None:
+def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
     if path.exists():
-        _verify_protected_db(path, sealer)
+        _verify_protected_db(path, sealer, run_id)
         return
 
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -97,16 +105,18 @@ def _prepare_protected_db(path: Path, sealer: StateSealer) -> None:
     try:
         with closing(sqlite3.connect(temporary)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            marker = seal_bytes(sealer, "session-key-check", b"protected-session-v1")
+            marker = seal_bytes(
+                sealer, _purpose("session-key-check", run_id), b"protected-session-v2"
+            )
             with conn:
                 conn.execute(
                     "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
                 )
-                conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (marker,))
+                conn.execute("INSERT INTO sealed_state VALUES (2, ?)", (marker,))
         try:
             os.link(temporary, path)
         except FileExistsError:
-            _verify_protected_db(path, sealer)
+            _verify_protected_db(path, sealer, run_id)
     finally:
         Path(temporary).unlink()
 
@@ -114,9 +124,11 @@ def _prepare_protected_db(path: Path, sealer: StateSealer) -> None:
 class _PooledConnectionSession(SQLiteSession):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
-        self._bound_sealer = sealer_for(Path(db_path))
+        self._bound_binding = binding_for(Path(db_path))
+        self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
+        self._run_id = self._bound_binding[1] if self._bound_binding else ""
         if self._bound_sealer is not None and str(db_path) != ":memory:":
-            _prepare_protected_db(Path(db_path), self._bound_sealer)
+            _prepare_protected_db(Path(db_path), self._bound_sealer, self._run_id)
         super().__init__(*args, **kwargs)
         try:
             self._init_protection()
@@ -138,14 +150,16 @@ class _PooledConnectionSession(SQLiteSession):
             if not marked and sealer is None:
                 _refuse_sealed_history(conn)
             if sealer is not None and not marked:
-                marker = seal_bytes(sealer, "session-key-check", b"protected-session-v1")
+                marker = seal_bytes(
+                    sealer, _purpose("session-key-check", self._run_id), b"protected-session-v2"
+                )
                 conn.execute(
                     "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
                 )
-                conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (marker,))
+                conn.execute("INSERT INTO sealed_state VALUES (2, ?)", (marker,))
                 conn.commit()
             elif sealer is not None:
-                _verify_session_marker(conn, sealer)
+                verify_protected_session_marker(conn, sealer, self._run_id)
             if sealer is not None:
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS sealed_chat_delivery "
@@ -155,8 +169,9 @@ class _PooledConnectionSession(SQLiteSession):
                 conn.commit()
 
     def _session_sealer(self) -> StateSealer | None:
-        sealer = sealer_for(Path(self.db_path))
-        if self._bound_sealer is not sealer:
+        binding = binding_for(Path(self.db_path))
+        sealer = binding[0] if binding else None
+        if self._bound_binding != binding:
             raise ValueError("session protection changed while open")
         return sealer
 
@@ -184,7 +199,7 @@ class _PooledConnectionSession(SQLiteSession):
             super()._insert_items(conn, items)
             return
         try:
-            _verify_session_marker(conn, sealer)
+            verify_protected_session_marker(conn, sealer, self._run_id)
             conn.execute(
                 "INSERT OR IGNORE INTO agent_sessions (session_id) VALUES (?)", (self.session_id,)
             )
@@ -193,7 +208,7 @@ class _PooledConnectionSession(SQLiteSession):
                     "INSERT INTO agent_messages (session_id, message_data) VALUES (?, '{}')",
                     (self.session_id,),
                 )
-                purpose = f"agent-session:{self.session_id}:{row.lastrowid}"
+                purpose = _purpose("agent-session", self._run_id, self.session_id, row.lastrowid)
                 sealed = seal_bytes(sealer, purpose, json.dumps(item).encode("utf-8"))
                 conn.execute(
                     "UPDATE agent_messages SET message_data=? WHERE id=?",
@@ -218,7 +233,7 @@ class _PooledConnectionSession(SQLiteSession):
         def read() -> list[TResponseInputItem]:
             with self._locked_connection() as conn:
                 self._session_sealer()
-                _verify_session_marker(conn, sealer)
+                verify_protected_session_marker(conn, sealer, self._run_id)
                 bound = resolve_session_limit(limit, self.session_settings)
                 if bound is None:
                     rows = conn.execute(
@@ -234,7 +249,9 @@ class _PooledConnectionSession(SQLiteSession):
                     ).fetchall()[::-1]
                 out = []
                 for row_id, raw in rows:
-                    out.append(_open_session_item(sealer, self.session_id, row_id, raw))
+                    out.append(
+                        _open_session_item(sealer, self._run_id, self.session_id, row_id, raw)
+                    )
                 return out
 
         return await asyncio.to_thread(read)
@@ -242,6 +259,7 @@ class _PooledConnectionSession(SQLiteSession):
     async def pop_item(self) -> TResponseInputItem | None:
         sealer = self._session_sealer()
         if sealer is None:
+            await self.get_items(limit=1)
             return await super().pop_item()
 
         def pop() -> TResponseInputItem | None:
@@ -249,7 +267,7 @@ class _PooledConnectionSession(SQLiteSession):
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     self._session_sealer()
-                    _verify_session_marker(conn, sealer)
+                    verify_protected_session_marker(conn, sealer, self._run_id)
                     row = conn.execute(
                         "SELECT id, message_data FROM agent_messages "
                         "WHERE session_id=? ORDER BY id DESC LIMIT 1",
@@ -258,7 +276,9 @@ class _PooledConnectionSession(SQLiteSession):
                     if row is None:
                         conn.rollback()
                         return None
-                    result = _open_session_item(sealer, self.session_id, row[0], row[1])
+                    result = _open_session_item(
+                        sealer, self._run_id, self.session_id, row[0], row[1]
+                    )
                     conn.execute("DELETE FROM agent_messages WHERE id=?", (row[0],))
                     conn.commit()
                 except BaseException:
@@ -279,7 +299,7 @@ class _PooledConnectionSession(SQLiteSession):
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     self._session_sealer()
-                    _verify_session_marker(conn, sealer)
+                    verify_protected_session_marker(conn, sealer, self._run_id)
                     conn.execute(
                         "DELETE FROM agent_messages WHERE session_id=?", (self.session_id,)
                     )
@@ -304,7 +324,7 @@ class _PooledConnectionSession(SQLiteSession):
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     self._session_sealer()
-                    _verify_session_marker(conn, sealer)
+                    verify_protected_session_marker(conn, sealer, self._run_id)
                     conn.execute(
                         "DELETE FROM agent_messages WHERE session_id=?", (self.session_id,)
                     )
@@ -334,12 +354,12 @@ class _PooledConnectionSession(SQLiteSession):
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     self._session_sealer()
-                    _verify_session_marker(conn, sealer)
+                    verify_protected_session_marker(conn, sealer, self._run_id)
                     for item, message_id in zip(items, message_ids, strict=True):
                         digest = (
                             hashlib.sha256(message_id.encode()).hexdigest() if message_id else None
                         )
-                        purpose = f"chat-delivery:{self.session_id}:{digest}"
+                        purpose = _purpose("chat-delivery", self._run_id, self.session_id, digest)
                         if digest:
                             row = conn.execute(
                                 "SELECT marker FROM sealed_chat_delivery "
@@ -447,8 +467,15 @@ class _PooledConnectionSession(SQLiteSession):
 
 
 def _refuse_sealed_history(conn: sqlite3.Connection) -> None:
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "sealed_chat_delivery" in tables:
+        raise ValueError("sealed session requires its database marker")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS agent_messages_sealed_prefix "
+        "ON agent_messages (instr(message_data, 'sealed-state-v1:'))"
+    )
     rows = conn.execute(
-        "SELECT message_data FROM agent_messages WHERE message_data LIKE '%sealed-state-v1:%'"
+        "SELECT message_data FROM agent_messages WHERE instr(message_data, 'sealed-state-v1:') > 0"
     )
     for (raw,) in rows:
         try:
@@ -465,13 +492,15 @@ def _verify_delivery_marker(sealer: StateSealer, purpose: str, marker: bytes) ->
 
 
 def _open_session_item(
-    sealer: StateSealer, session_id: str, row_id: int, raw: str
+    sealer: StateSealer, run_id: str, session_id: str, row_id: int, raw: str
 ) -> TResponseInputItem:
     item = json.loads(raw)
     if not isinstance(item, dict) or not isinstance(item.get("sealed"), str):
         raise TypeError("protected session contains an unsealed item")
     payload = open_bytes(
-        sealer, f"agent-session:{session_id}:{row_id}", item["sealed"].encode("ascii")
+        sealer,
+        _purpose("agent-session", run_id, session_id, row_id),
+        item["sealed"].encode("ascii"),
     )
     return cast("TResponseInputItem", json.loads(payload))
 

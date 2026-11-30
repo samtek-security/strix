@@ -111,7 +111,7 @@ async def test_interrupted_first_initialization_can_retry(tmp_path, monkeypatch)
     def interrupted(source, _destination):
         with sqlite3.connect(source) as conn:
             assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-            assert conn.execute("SELECT version FROM sealed_state").fetchone() == (1,)
+            assert conn.execute("SELECT version FROM sealed_state").fetchone() == (2,)
         raise OSError("interrupted before publication")
 
     with protect_state(tmp_path, key, run_id="run-1"):
@@ -157,7 +157,7 @@ async def test_session_ciphertext_cannot_be_moved_to_another_row(tmp_path):
 async def test_sealer_failure_does_not_store_partial_plaintext(tmp_path):
     class Failing(Sealer):
         def seal(self, _purpose, _payload):
-            if _purpose == "session-key-check":
+            if _purpose.startswith("session-key-check:"):
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 
@@ -220,7 +220,7 @@ async def test_failed_session_write_keeps_sealed_mailbox(tmp_path):
 async def test_failed_memory_session_write_rolls_back():
     class Failing(Sealer):
         def seal(self, _purpose, _payload):
-            if _purpose == "session-key-check":
+            if _purpose.startswith("session-key-check:"):
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 
@@ -385,3 +385,136 @@ async def test_retry_after_session_commit_does_not_duplicate_chat(tmp_path):
         await resumed.consume_pending("root")
         assert len(await session.get_items()) == 1
         session.close()
+
+
+async def test_session_cannot_move_between_runs_with_shared_key(tmp_path):
+    key = Sealer()
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, key, run_id="run-1"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private"}])
+        session.close()
+    with protect_state(tmp_path, key, run_id="run-2"), pytest.raises(InvalidTag):
+        open_agent_session("root", db)
+
+
+async def test_retry_after_commit_does_not_duplicate_peer_message(tmp_path):
+    key = Sealer()
+    graph = tmp_path / "agents.json"
+    with protect_state(tmp_path, key, run_id="run-1"):
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(graph)
+        await coordinator.register("root", "agent", parent_id=None)
+        session = open_agent_session("root", tmp_path / "agents.db")
+        await coordinator.attach_runtime("root", session=session)
+        await coordinator.send("root", {"from": "peer", "content": "hello"})
+        saved = json.loads(read_snapshot(graph))
+        await coordinator.consume_pending("root")
+        resumed = AgentCoordinator()
+        resumed.set_snapshot_path(graph)
+        await resumed.restore(saved)
+        await resumed.attach_runtime("root", session=session)
+        await resumed.consume_pending("root")
+        assert len(await session.get_items()) == 1
+        session.close()
+
+
+async def test_legacy_protected_mailbox_entry_is_refused(tmp_path):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(tmp_path / "agents.json")
+        await coordinator.register("root", "agent", parent_id=None)
+        session = open_agent_session("root", tmp_path / "agents.db")
+        await coordinator.attach_runtime("root", session=session)
+        coordinator.runtimes["root"].mailbox.append({"from": "peer", "content": "old"})
+        with pytest.raises(ValueError, match="delivery ID"):
+            await coordinator.consume_pending("root")
+        session.close()
+
+
+async def test_session_row_cannot_move_between_runs_with_shared_key(tmp_path):
+    key = Sealer()
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    with protect_state(first, key, run_id="run-1"):
+        session = open_agent_session("root", first / "agents.db")
+        await session.add_items([{"role": "user", "content": "one"}])
+        session.close()
+    with protect_state(second, key, run_id="run-2"):
+        session = open_agent_session("root", second / "agents.db")
+        await session.add_items([{"role": "user", "content": "two"}])
+        with (
+            sqlite3.connect(first / "agents.db") as src,
+            sqlite3.connect(second / "agents.db") as dst,
+        ):
+            row = src.execute("SELECT message_data FROM agent_messages").fetchone()[0]
+            dst.execute("UPDATE agent_messages SET message_data=?", (row,))
+        with pytest.raises(InvalidTag):
+            await session.get_items()
+        session.close()
+
+
+async def test_invalid_chat_id_is_rejected_at_enqueue(tmp_path):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        coordinator.set_snapshot_path(tmp_path / "agents.json")
+        await coordinator.register("root", "agent", parent_id=None)
+        with pytest.raises(ValueError, match="requires an ID"):
+            await coordinator.send("root", {"from": "user", "type": "chat", "content": "x"})
+        assert not coordinator.runtimes["root"].mailbox
+
+
+async def test_legacy_protected_database_requires_fresh_run(tmp_path):
+    key = Sealer()
+    db = tmp_path / "agents.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)")
+        conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (b"legacy",))
+    with (
+        protect_state(tmp_path, key, run_id="run-1"),
+        pytest.raises(ValueError, match="legacy protected session requires a fresh run"),
+    ):
+        open_agent_session("root", db)
+
+
+async def test_missing_both_protection_tables_still_refuses_sealed_history(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private"}])
+        session.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE sealed_state")
+        conn.execute("DROP TABLE sealed_chat_delivery")
+    with pytest.raises(ValueError, match="database marker"):
+        open_agent_session("root", db)
+
+
+async def test_unprotected_session_uses_index_to_detect_sealed_history(tmp_path):
+    db = tmp_path / "agents.db"
+    session = open_agent_session("root", db)
+    await session.add_items([{"role": "user", "content": "plaintext"}])
+    session.close()
+    with sqlite3.connect(db) as conn:
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT message_data FROM agent_messages "
+            "WHERE instr(message_data, 'sealed-state-v1:') > 0"
+        ).fetchall()
+        assert any("agent_messages_sealed_prefix" in row[3] for row in plan)
+
+
+async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "private"}])
+        session.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE sealed_state")
+        conn.execute("DROP TABLE sealed_chat_delivery")
+        conn.execute("CREATE TABLE unsealed_session_format (version INTEGER NOT NULL)")
+        conn.execute("INSERT INTO unsealed_session_format VALUES (1)")
+    with pytest.raises(ValueError, match="database marker"):
+        open_agent_session("root", db)
