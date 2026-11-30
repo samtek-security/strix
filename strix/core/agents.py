@@ -501,7 +501,10 @@ class AgentCoordinator:
                 return
             previous_count = self.pending_counts.get(agent_id, 0)
             runtime.mailbox.append(
-                _queued_message({"from": "user", "content": instruction}, self._snapshot_protected)
+                _queued_message(
+                    {"from": "user", "type": "resume_instruction", "content": instruction},
+                    self._snapshot_protected,
+                )
             )
             self.pending_counts[agent_id] = previous_count + 1
             try:
@@ -1248,7 +1251,7 @@ class AgentCoordinator:
                         redaction.redact_literals_in_structure(dict(m))
                         if self._snapshot_protected
                         and m.get("from") == "user"
-                        and m.get("type") == "chat"
+                        and m.get("type") in {"chat", "resume_instruction"}
                         else redaction.redact_structure(dict(m)),
                     )
                     for m in runtime.mailbox

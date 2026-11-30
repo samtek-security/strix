@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import sys
+import types
 from typing import Any
 
 import httpx
@@ -229,7 +231,13 @@ def test_resume_instruction_survives_exit_before_delivery(
     assert loop["session"].items[-1]["content"] == "exclude target A"
 
 
-def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_path: Any) -> None:
+def test_operator_paused_resume_blocks_exit_coverage(
+    seen: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    teardown_calls: list[bool] = []
+    monkeypatch.setattr(
+        runner, "setup_scan_logging", lambda _path: lambda: teardown_calls.append(True)
+    )
     (tmp_path / "agents.json").write_text(
         json.dumps(
             {
@@ -248,7 +256,28 @@ def test_operator_paused_resume_blocks_exit_coverage(seen: dict[str, Any], tmp_p
         _scan(None, cleanup_on_exit=False, run_coverage_worker_on_exit=True)
 
     assert "coverage_ran" not in seen
+    assert teardown_calls == [True]
     assert json.loads((tmp_path / "agents.json").read_text())["statuses"]["root"] == "budget_paused"
+
+
+async def test_failure_capture_preserves_retry_state(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = types.ModuleType("recon_engine.backends.gateway_capture_client")
+
+    async def persist(_scan_id: str, run_dir: Any) -> None:
+        (run_dir / "gateway_endpoints.json").write_text("traffic")
+
+    module.persist_gateway_coverage = persist  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    previous = tmp_path / "gateway_endpoints.json"
+    previous.write_text("previous")
+    await runner._capture_gateway_coverage("scan", tmp_path, failed_attempt=True)
+    await runner._capture_gateway_coverage("scan", tmp_path, failed_attempt=True)
+    assert previous.read_text() == "previous"
+    captures = list((tmp_path / "failed-attempt-traffic").glob("*/gateway_endpoints.json"))
+    assert len(captures) == 2
+    assert all(capture.read_text() == "traffic" for capture in captures)
 
 
 def test_saved_messages_wake_children_and_reset_root_recovery(

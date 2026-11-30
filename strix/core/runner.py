@@ -602,6 +602,7 @@ async def _run_scan(
             )
         await coordinator.restore(snap)
         if not interactive and coordinator.operator_paused:
+            teardown_logging()
             raise RuntimeError("Cannot resume an operator-paused scan in headless mode")
         report_state = get_global_report_state()
         if report_state is not None:
@@ -1125,7 +1126,7 @@ async def _run_scan(
         # for run_strix_scan.
         try:
             if run_coverage_worker_on_exit and is_resume and scan_abnormal and not scan_cancelled:
-                await _capture_gateway_coverage(scan_id, run_dir)
+                await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
             # A refused start sends nothing further, the coverage probes included.
             if (
                 run_coverage_worker_on_exit
@@ -1229,11 +1230,16 @@ _COVERAGE_PROGRESS_INTERVAL_S = 60.0
 _COVERAGE_DEADLINE_S = 1800.0
 
 
-async def _capture_gateway_coverage(scan_id: str, run_dir: Path) -> None:
+async def _capture_gateway_coverage(
+    scan_id: str, run_dir: Path, *, failed_attempt: bool = False
+) -> None:
     try:
         _ensure_engine_on_path()
         from recon_engine.backends.gateway_capture_client import persist_gateway_coverage
 
+        if failed_attempt:
+            run_dir = run_dir / "failed-attempt-traffic" / uuid.uuid4().hex
+            run_dir.mkdir(parents=True, exist_ok=True)
         await persist_gateway_coverage(scan_id, run_dir)
     except Exception:
         logger.exception("gateway traffic capture failed for scan %s", scan_id)
