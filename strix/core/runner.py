@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import io
 import json
 import logging
@@ -65,6 +66,7 @@ from strix.core.interception import (
     ASK_DEADLINE_AT_KEY,
     ASK_TIMEOUT_SECONDS_KEY,
     INTERCEPTION_RULES_KEY,
+    AuditUnavailableError,
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
@@ -188,6 +190,21 @@ def _save_stop_artifacts() -> None:
         return
     with contextlib.suppress(Exception):
         report_state.save_run_data(status="stopped")
+
+
+async def _cleanup_after_audit_failure(scan_id: str) -> None:
+    task = asyncio.create_task(session_manager.cleanup(scan_id))
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:  # noqa: BLE001 - preserve the audit failure
+            break
+    try:
+        await task
+    except (Exception, asyncio.CancelledError):
+        logger.exception("Sandbox cleanup failed after audit failure for scan %s", scan_id)
 
 
 def _note_exit_reason(reason: str) -> None:
@@ -429,6 +446,67 @@ def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -
     task = asyncio.get_running_loop().create_task(_stop(), name="heartbeat-stop")
     _HEARTBEAT_STOPS.add(task)
     task.add_done_callback(_HEARTBEAT_STOPS.discard)
+
+
+async def _run_root_until_fatal(
+    coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None], root_id: str
+) -> RunResultBase | None:
+    root_started = False
+
+    async def run_root() -> tuple[RunResultBase | None, BaseException | None]:
+        nonlocal root_started
+        root_started = True
+        # asyncio propagates these exceptions out of a Task before its waiter can clean up.
+        try:
+            return await root_loop, None
+        except (KeyboardInterrupt, SystemExit) as exc:
+            return None, exc
+
+    root = asyncio.create_task(run_root())
+    coordinator.root_task = root
+    if coordinator.fatal_error is not None:
+        root.cancel()
+    fatal = asyncio.create_task(coordinator.fatal_error_event.wait())
+    root_error: BaseException | None = None
+    result = None
+    try:
+        await asyncio.wait((root, fatal), return_when=asyncio.FIRST_COMPLETED)
+        if coordinator.fatal_error is None:
+            result, root_error = await root
+    except BaseException as exc:  # noqa: BLE001
+        root_error = exc
+        if isinstance(exc, AuditUnavailableError):
+            coordinator.fail_scan(exc)
+    finally:
+        coordinator.request_shutdown()
+        for task in (root, fatal):
+            if not task.done() and not task.cancelling():
+                task.cancel()
+
+        async def settle() -> None:
+            await coordinator.cancel_descendants(root_id)
+            await asyncio.gather(root, fatal, return_exceptions=True)
+            while coordinator.audit_handoffs:
+                await asyncio.gather(*coordinator.audit_handoffs, return_exceptions=True)
+
+        cleanup = asyncio.create_task(settle())
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError as exc:
+                root_error = root_error or exc
+        await cleanup
+        if not root_started:
+            if inspect.iscoroutine(root_loop):
+                root_loop.close()
+            elif isinstance(root_loop, asyncio.Future):
+                root_loop.cancel()
+        coordinator.root_task = None
+    if coordinator.fatal_error is not None:
+        raise coordinator.fatal_error
+    if root_error is not None:
+        raise root_error
+    return result
 
 
 async def _run_scan(
@@ -701,6 +779,7 @@ async def _run_scan(
     sessions_to_close: list[SQLiteSession] = []
     mcp_registry: McpRegistry | None = None
     scan_cancelled = False
+    audit_failed = False
     scan_abnormal = False
     pre_agent_error: Exception | None = None
     resume_ready = not is_resume
@@ -1024,20 +1103,27 @@ async def _run_scan(
             root_status = coordinator.statuses.get(root_id)
 
         set_scan_phase("agent_loop")
-        result = await run_agent_loop(
-            agent=root_agent,
-            initial_input=initial_input,
-            run_config=run_config,
-            context=context,
-            max_turns=max_turns,
-            coordinator=coordinator,
-            agent_id=root_id,
-            interactive=interactive,
-            session=root_session,
-            start_parked=bool(interactive and is_resume and root_status != "running"),
-            event_sink=event_sink,
-            hooks=hooks,
+        result = await _run_root_until_fatal(
+            coordinator,
+            run_agent_loop(
+                agent=root_agent,
+                initial_input=initial_input,
+                run_config=run_config,
+                context=context,
+                max_turns=max_turns,
+                coordinator=coordinator,
+                agent_id=root_id,
+                interactive=interactive,
+                session=root_session,
+                start_parked=bool(interactive and is_resume and root_status != "running"),
+                event_sink=event_sink,
+                hooks=hooks,
+            ),
+            root_id,
         )
+        await coordinator.cancel_descendants(root_id)
+        if coordinator.fatal_error is not None:
+            raise coordinator.fatal_error  # noqa: TRY301
         if not interactive and result is not None:
             final = getattr(result, "final_output", None)
             # Lifecycle tools mark the root completed.
@@ -1088,13 +1174,19 @@ async def _run_scan(
                 await coordinator.set_status(root_id, "running")
         raise
     except BaseException as exc:
+        audit_failed = isinstance(exc, AuditUnavailableError)
         logger.exception("Strix scan %s failed", scan_id)
         scan_abnormal = True
-        if exc is pre_agent_error:
-            raise  # the caller's own error: its type and details are what it acts on
-        if root_id is not None:
+        if root_id is not None and exc is not pre_agent_error:
             with contextlib.suppress(Exception):
                 await coordinator.set_status(root_id, "failed")
+        if audit_failed:
+            report_state = get_global_report_state()
+            if report_state is not None:
+                with contextlib.suppress(Exception):
+                    report_state.record_audit_failure()
+        if exc is pre_agent_error:
+            raise  # the caller's own error: its type and details are what it acts on
         # Scrub before the exception leaves the engine for the Temporal activity
         # and control plane; drop the cause chain so no raw text rides along.
         raise _sanitized_failure(exc) from None
@@ -1113,6 +1205,11 @@ async def _run_scan(
                 await mcp_registry.close()
         with contextlib.suppress(Exception):
             await coordinator._maybe_snapshot()
+        if audit_failed:
+            report_state = get_global_report_state()
+            if report_state is not None:
+                with contextlib.suppress(Exception):
+                    report_state.record_audit_failure()
         # Recon: capture the gateway's observed traffic and run the engine's
         # deterministic coverage worker while the sandbox session + gateway
         # client are still live in the session cache — they exec through the
@@ -1125,12 +1222,21 @@ async def _run_scan(
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
         try:
-            if run_coverage_worker_on_exit and is_resume and scan_abnormal and not scan_cancelled:
-                await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
+            if (
+                (audit_failed or (run_coverage_worker_on_exit and is_resume))
+                and scan_abnormal
+                and not scan_cancelled
+            ):
+                try:
+                    await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
+                except asyncio.CancelledError:
+                    if not audit_failed:
+                        raise
             # A refused start sends nothing further, the coverage probes included.
             if (
                 run_coverage_worker_on_exit
                 and not scan_cancelled
+                and not audit_failed
                 and pre_agent_error is None
                 and resume_ready
                 and not coordinator.operator_paused
@@ -1158,7 +1264,10 @@ async def _run_scan(
         finally:
             if cleanup_on_exit:
                 logger.info("Tearing down sandbox session for scan %s", scan_id)
-                await session_manager.cleanup(scan_id)
+                if audit_failed:
+                    await _cleanup_after_audit_failure(scan_id)
+                else:
+                    await session_manager.cleanup(scan_id)
             if not scan_cancelled:
                 _save_stop_artifacts()
             # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase
@@ -1169,8 +1278,11 @@ async def _run_scan(
             elif scan_abnormal:
                 # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
                 # would reuse it without going near the reaper, and its heartbeat is gone.
-                with contextlib.suppress(Exception):
-                    await session_manager.cleanup(scan_id)  # stops the heartbeat once it is done
+                if audit_failed:
+                    await _cleanup_after_audit_failure(scan_id)
+                else:
+                    with contextlib.suppress(Exception):
+                        await session_manager.cleanup(scan_id)
                 await heartbeat.stop()
             else:
                 heartbeat.alive = None

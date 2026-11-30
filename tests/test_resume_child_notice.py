@@ -181,6 +181,24 @@ async def test_stopped_interactive_child_can_process_peer_followup():
 
 
 @pytest.mark.asyncio
+async def test_audit_failure_blocks_stopped_child_followup():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    await coordinator.attach_runtime(
+        "child", task=asyncio.current_task(), resumable=True, guard_stopped_start=True
+    )
+    await coordinator.request_stop("child")
+    assert not await coordinator.start_cycle("child")
+    assert await coordinator.send("child", {"from": "root", "content": "Continue"})
+
+    coordinator.fail_scan(RuntimeError("audit unavailable"))
+    assert not await coordinator.start_cycle("child")
+    assert coordinator.statuses["child"] == "stopped"
+    assert coordinator.runtimes["child"].turn_settled.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("parked", [False, True])
 async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch, parked):
     coordinator = AgentCoordinator()

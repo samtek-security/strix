@@ -109,3 +109,35 @@ async def test_a_real_crash_still_marks_root_failed(
         )
 
     assert _root_status(coordinator) == "failed"
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+@pytest.mark.asyncio
+async def test_root_task_propagates_process_interrupt_after_cleanup(
+    interrupt: type[BaseException],
+) -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+
+    async def root() -> None:
+        raise interrupt()
+
+    with pytest.raises(interrupt):
+        await runner._run_root_until_fatal(coordinator, root(), "root")
+
+    assert coordinator.root_task is None
+
+
+@pytest.mark.asyncio
+async def test_fatal_error_closes_root_coroutine_before_it_starts() -> None:
+    coordinator = AgentCoordinator()
+    coordinator.fail_scan(runner.AuditUnavailableError("audit unavailable"))
+
+    async def root() -> None:
+        pytest.fail("root must not start")
+
+    loop = root()
+    with pytest.raises(runner.AuditUnavailableError):
+        await runner._run_root_until_fatal(coordinator, loop, "root")
+
+    assert loop.cr_frame is None

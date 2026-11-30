@@ -16,6 +16,8 @@ from openai import RateLimitError
 from strix.core import runner
 from strix.core.agents import AgentCoordinator
 from strix.core.hooks import BudgetExceededError
+from strix.core.interception import AuditUnavailableError
+from strix.report.state import ReportState
 from strix.runtime import session_manager
 
 
@@ -645,3 +647,142 @@ def test_a_hook_error_the_scan_normally_absorbs_still_reaches_the_caller(
     assert raised.value is error
     assert "agent_ran" not in seen
     assert "coverage_ran" not in seen
+
+
+@pytest.mark.parametrize("coverage_enabled", [False, True])
+def test_audit_failure_captures_passive_traffic_without_active_coverage(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, coverage_enabled: bool
+) -> None:
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "start", lambda *_args: None)
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        _scan(None, run_coverage_worker_on_exit=coverage_enabled)
+    assert seen.get("traffic_captured") is True
+    assert not seen.get("coverage_ran")
+
+
+def test_cancellation_during_passive_capture_preserves_audit_failure(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    async def cancel_capture(*_args: Any, **_kwargs: Any) -> None:
+        seen["traffic_captured"] = True
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(runner, "_capture_gateway_coverage", cancel_capture)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "start", lambda *_args: None)
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        _scan(None, run_coverage_worker_on_exit=True)
+    assert seen["traffic_captured"]
+    assert not seen.get("coverage_ran")
+
+
+@pytest.mark.parametrize("initial_status", ["running", "completed"])
+def test_audit_failure_persists_failed_status(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, initial_status: str
+) -> None:
+    assert seen["bundle"]
+    state = ReportState("pre-agent")
+    state._run_dir = tmp_path
+    state.run_record["status"] = initial_status
+    state.vulnerability_reports = []
+    coordinator = AgentCoordinator()
+    record_failure = state.record_audit_failure
+    recorded_statuses: list[str] = []
+
+    def record_after_root_status() -> None:
+        roots = [agent for agent, parent in coordinator.parent_of.items() if parent is None]
+        recorded_statuses.append(coordinator.statuses[roots[0]])
+        record_failure()
+
+    monkeypatch.setattr(state, "record_audit_failure", record_after_root_status)
+    monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    with pytest.raises(AuditUnavailableError):
+        _scan(None, coordinator=coordinator)
+
+    assert recorded_statuses and all(status == "failed" for status in recorded_statuses)
+    record = json.loads((tmp_path / "run.json").read_text())
+    assert record["status"] == "failed"
+    assert record["end_time"] is not None
+
+
+@pytest.mark.parametrize("cleanup_on_exit", [True, False])
+def test_cancellation_during_teardown_preserves_audit_failure(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, cleanup_on_exit: bool
+) -> None:
+    assert seen["bundle"]
+    state = ReportState("pre-agent")
+    state._run_dir = tmp_path
+    state.run_record["status"] = "completed"
+    monkeypatch.setattr(runner, "get_global_report_state", lambda: state)
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    async def cancel_cleanup(*_args: Any, **_kwargs: Any) -> None:
+        assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cancel_cleanup)
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        _scan(None, cleanup_on_exit=cleanup_on_exit)
+
+    assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("cleanup_on_exit", [True, False])
+@pytest.mark.asyncio
+async def test_audit_failure_joins_teardown_after_cancellation(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cleanup_on_exit: bool
+) -> None:
+    assert seen["bundle"]
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        await release.wait()
+        finished.set()
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    task = asyncio.create_task(
+        runner.run_recon_scan(
+            scan_config={"targets": [], "user_instructions": "base"},
+            scan_id="pre-agent",
+            image="img",
+            model="openai/gpt-4o",
+            mcp_connection_requests=[],
+            cleanup_on_exit=cleanup_on_exit,
+        )
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()
+    release.set()
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        await asyncio.wait_for(task, 1)
+    assert finished.is_set()

@@ -91,6 +91,8 @@ class LocalSourceScan:
         try:
             _delete_upload(self.upload_id, token=token)
         except (http.CloudError, KeyboardInterrupt) as cleanup_error:
+            if not isinstance(error, (Exception, KeyboardInterrupt)):
+                raise error from None
             if isinstance(error, Exception):
                 raise _source_cleanup_error(self.upload_id, error, cleanup_error) from error
             interrupted = http.CloudError("source upload interrupted.", exit_code=130)

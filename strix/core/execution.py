@@ -39,6 +39,7 @@ from strix.core.inputs import child_initial_input
 from strix.core.interception import (
     DENY_FIRST_KEY,
     ApprovalGateway,
+    AuditUnavailableError,
     InterceptionDecision,
     ask_deadline_at_from_context,
     ask_timeout_from_context,
@@ -341,6 +342,9 @@ class _AskDeadlineError(Exception):
     """The ask's deadline passed while waiting on the approval gateway."""
 
 
+_AUDIT_HANDOFF_TIMEOUT_S = 10.0
+
+
 async def _within(deadline: float, awaitable: Awaitable[Any]) -> Any:
     """Await ``awaitable`` for no longer than the time left before ``deadline``
     (a ``time.monotonic()`` instant). Every gateway call goes through here, so one
@@ -372,23 +376,43 @@ def _approval_request(
     return gateway.request(**kwargs)
 
 
-def _record_expired_ask(
-    gateway: ApprovalGateway, decision: InterceptionDecision, tool_name: str, input_text: str
+async def _record_expired_ask(
+    gateway: ApprovalGateway,
+    decision: InterceptionDecision,
+    tool_name: str,
+    input_text: str,
+    coordinator: AgentCoordinator | None = None,
 ) -> None:
     record_expired = getattr(gateway, "record_expired_ask", None)
     if not callable(record_expired):
-        logger.warning("interception ask: gateway cannot record timeout for %s", tool_name)
+        raise AuditUnavailableError("interception ask: gateway cannot durably record timeout")
+
+    async def handoff() -> None:
+        try:
+            async with asyncio.timeout(_AUDIT_HANDOFF_TIMEOUT_S):
+                await record_expired(
+                    dedup_key=_dedup_key(tool_name, input_text),
+                    tool_name=tool_name,
+                    tool_input_summary=_bounded_summary(input_text),
+                    rule_id=decision.rule.id,
+                    rule_description=decision.rule.description,
+                )
+        except (Exception, asyncio.CancelledError) as exc:
+            raise AuditUnavailableError("interception ask: timeout audit unavailable") from exc
+
+    if coordinator is None:
+        await handoff()
         return
-    try:
-        record_expired(
-            dedup_key=_dedup_key(tool_name, input_text),
-            tool_name=tool_name,
-            tool_input_summary=_bounded_summary(input_text),
-            rule_id=decision.rule.id,
-            rule_description=decision.rule.description,
-        )
-    except Exception:
-        logger.exception("interception ask: could not enqueue timeout for %s", tool_name)
+    task = asyncio.create_task(handoff())
+    coordinator.audit_handoffs.add(task)
+
+    def finished(done: asyncio.Task[Any]) -> None:
+        coordinator.audit_handoffs.discard(done)
+        if not done.cancelled() and (failure := done.exception()) is not None:
+            coordinator.fail_scan(failure)
+
+    task.add_done_callback(finished)
+    await asyncio.shield(task)
 
 
 async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct outcome
@@ -400,6 +424,7 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     timeout: float,
     report: Callable[[str], None] | None,
     call_details: dict[str, Any] | None = None,
+    coordinator: AgentCoordinator | None = None,
 ) -> Literal["approved", "denied"]:
     """Open (or join) a pending approval and poll it to a decision or a deadline.
 
@@ -418,7 +443,7 @@ async def _wait_for_human_decision(  # noqa: PLR0911 - one return per distinct o
     """
     if timeout <= 0:
         logger.warning("interception ask for %s denied at once: no time left to wait", tool_name)
-        _record_expired_ask(gateway, decision, tool_name, input_text)
+        await _record_expired_ask(gateway, decision, tool_name, input_text, coordinator)
         return "denied"
     deadline = time.monotonic() + timeout
     try:
@@ -496,7 +521,9 @@ async def _prepare_gateway_replay(
     timeout: float,
 ) -> bool:
     if timeout <= 0:
-        _record_expired_ask(gateway, decision, "repeat_request", input_text)
+        await _record_expired_ask(
+            gateway, decision, "repeat_request", input_text, context.get("coordinator")
+        )
         return False
     if replay_arguments(details["arguments"]) is None:
         return False
@@ -526,7 +553,7 @@ async def _prepare_gateway_replay(
         return False
 
 
-async def _resolve_interruptions(
+async def _resolve_interruptions(  # noqa: PLR0912
     stream: Any,
     *,
     context: dict[str, Any],
@@ -550,6 +577,9 @@ async def _resolve_interruptions(
     rules = rules_from_context(context)
     outcomes: dict[object, Literal["approved", "denied"]] = {}
     for item in stream.interruptions:
+        coordinator = context.get("coordinator")
+        if coordinator is not None and coordinator.fatal_error is not None:
+            raise coordinator.fatal_error
         tool_name = item.tool_name or ""
         input_text, verbatim = _interruption_input(item, context)
         decision = evaluate(
@@ -624,7 +654,10 @@ async def _resolve_interruptions(
                 timeout=timeout,
                 report=report,
                 call_details=call_details,
+                coordinator=context.get("coordinator"),
             )
+        if coordinator is not None and coordinator.fatal_error is not None:
+            raise coordinator.fatal_error
         outcome = outcomes[key]
         if outcome == "approved":
             state.approve(item)
@@ -755,6 +788,8 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
         return result
 
     while True:
+        if coordinator.shutdown_requested:
+            raise asyncio.CancelledError
         resumed_budget = await coordinator.wait_for_restored_budget(agent_id)
         if resumed_budget:
             woke = True
@@ -765,6 +800,8 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
             except asyncio.CancelledError:
                 return result
 
+        if coordinator.shutdown_requested:
+            raise asyncio.CancelledError
         if coordinator.budget_stopped:
             await coordinator.set_status(agent_id, "stopped")
             raise BudgetExceededError("scan budget reached")
@@ -1226,13 +1263,33 @@ async def _run_cycle_parked(
             event_sink=event_sink,
             hooks=hooks,
         )
-    except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
+    except (
+        AuditUnavailableError,
+        BudgetExceededError,
+        BudgetPausedError,
+        SubagentBudgetReservedError,
+    ):
         raise
     except Exception as exc:
         logger.exception("error escaped the run cycle for %s; parking as failed", agent_id)
         await coordinator.set_status(agent_id, "failed", error=request_log.failure_text(exc))
         await notify_parent_on_terminal(coordinator, agent_id, "failed")
         return None
+
+
+async def _cancel_stream(stream: Any) -> None:
+    if getattr(stream, "_cancel_mode", None) != "immediate":
+        stream.cancel(mode="immediate")
+    tasks = [
+        task
+        for name in ("run_loop_task", "_input_guardrails_task", "_output_guardrails_task")
+        if isinstance(task := getattr(stream, name, None), asyncio.Task)
+    ]
+    if tasks:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, AuditUnavailableError):
+                raise result
 
 
 async def _run_cycle(  # noqa: PLR0912, PLR0915
@@ -1288,7 +1345,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             report = context.get("status_sink")
             report = report if callable(report) else None
             while True:
-                await coordinator.attach_stream(agent_id, stream)
+                try:
+                    await coordinator.attach_stream(agent_id, stream)
+                except BaseException:
+                    await _cancel_stream(stream)
+                    raise
                 try:
                     try:
                         async for event in stream.stream_events():
@@ -1301,7 +1362,12 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             raise stream.run_loop_exception
                         if refusal := _structured_provider_refusal(stream):
                             raise ProviderRefusalError(refusal)
-                    except (BudgetExceededError, BudgetPausedError, SubagentBudgetReservedError):
+                    except (
+                        AuditUnavailableError,
+                        BudgetExceededError,
+                        BudgetPausedError,
+                        SubagentBudgetReservedError,
+                    ):
                         raise
                     except RuntimeError as stream_exc:
                         if "after shutdown" not in str(stream_exc):
@@ -1318,9 +1384,16 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             agent_id,
                             exc_info=True,
                         )
+                except asyncio.CancelledError:
+                    await _cancel_stream(stream)
+                    raise
                 finally:
                     await coordinator.detach_stream(agent_id, stream)
 
+                if coordinator.fatal_error is not None:
+                    raise coordinator.fatal_error  # noqa: TRY301
+                if coordinator.shutdown_requested:
+                    raise asyncio.CancelledError  # noqa: TRY301
                 if not getattr(stream, "interruptions", None):
                     break
                 # The SDK paused this turn for one or more gated tool calls (see
@@ -1330,6 +1403,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 # Not a new _run_cycle iteration — the outer retry/recovery
                 # counters below must not see this as a fresh attempt.
                 resumed_state = await _resolve_interruptions(stream, context=context, report=report)
+                if coordinator.fatal_error is not None:
+                    raise coordinator.fatal_error  # noqa: TRY301
                 stream = Runner.run_streamed(
                     agent,
                     input=resumed_state,
@@ -1337,6 +1412,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     session=session,
                     hooks=hooks,
                 )
+        except AuditUnavailableError as exc:
+            coordinator.fail_scan(exc)
+            await coordinator.mark_turn_settled(agent_id)
+            raise
         except BudgetPausedError as exc:
             logger.info("agent %s paused at the scan budget limit: %s", agent_id, exc)
             if coordinator.budget_policy == "pause" or exc.operator_pause:
@@ -1751,6 +1830,8 @@ async def _start_child_runner(
                 event_sink=event_sink,
                 hooks=hooks,
             )
+        except AuditUnavailableError as exc:
+            coordinator.fail_scan(exc)
         except BudgetExceededError:
             logger.info("child %s stopped after reaching the scan budget limit", child_id)
         except SubagentBudgetReservedError:

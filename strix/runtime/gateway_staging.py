@@ -200,6 +200,8 @@ def stage(
         if volume is not None:
             with contextlib.suppress(Exception):
                 volume.remove(force=True)
+        if not isinstance(exc, Exception):
+            raise
         # The helper's output can echo file names, never contents, but keep the cause terse.
         raise StagingError(
             f"could not stage the signed spec and reporter token for gateway UID {uid}: "

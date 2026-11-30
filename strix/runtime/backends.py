@@ -715,7 +715,7 @@ async def _contained_docker_backend(
             host_isolation.check_host_unreachable(gw, targets_net.attrs)
         except BaseException as exc:
             _cleanup_boundary(gw)
-            if isinstance(exc, RuntimeError):
+            if not isinstance(exc, Exception) or isinstance(exc, RuntimeError):
                 raise
             raise RuntimeError(
                 f"targets network {targets_net_name!r} could not be verified and joined"

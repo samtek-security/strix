@@ -12,7 +12,9 @@ from typing import Any
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.core import execution as execution_module
 from strix.core import interception
+from strix.core.agents import AgentCoordinator
 from strix.core.execution import (
     _dedup_key,
     _resolve_interruptions,
@@ -23,6 +25,7 @@ from strix.core.interception import (
     ASK_DEADLINE_AT_KEY,
     ASK_TIMEOUT_SECONDS_KEY,
     INTERCEPTION_RULES_KEY,
+    AuditUnavailableError,
     InterceptionDecision,
     InterceptionRule,
 )
@@ -72,7 +75,7 @@ class _ScriptedGateway:
         self.closed: list[str] = []
         self.expired: list[dict[str, Any]] = []
 
-    def record_expired_ask(self, **kwargs: Any) -> None:
+    async def record_expired_ask(self, **kwargs: Any) -> None:
         self.expired.append(kwargs)
 
     async def request(
@@ -222,6 +225,39 @@ async def test_expired_replay_deferral_records_timeout() -> None:
     )
     assert not state.approved and len(state.rejected) == 1
     assert len(gateway.expired) == 1 and gateway.expired[0]["tool_name"] == "repeat_request"
+
+
+@pytest.mark.asyncio
+async def test_expired_replay_audit_failure_stops_scan() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        async def replay_deferred(self, **_kwargs: Any) -> None:
+            raise AssertionError("must not invoke")
+
+    class Gateway(_ScriptedGateway):
+        async def prepare_deferred_replay(self, **_kwargs: Any) -> str:
+            raise AssertionError("must not prepare")
+
+        async def record_expired_ask(self, **_kwargs: Any) -> None:
+            raise RuntimeError("audit unavailable")
+
+    coordinator = AgentCoordinator()
+    context = {
+        "agent_id": "agent-a",
+        "coordinator": coordinator,
+        "caido_client": Client(),
+        INTERCEPTION_RULES_KEY: [_ask_rule("repeat_request")],
+        APPROVAL_GATEWAY_KEY: Gateway([]),
+        ASK_TIMEOUT_SECONDS_KEY: 0,
+    }
+    item = _FakeApprovalItem(
+        tool_name="repeat_request",
+        raw_item={"call_id": "one", "arguments": '{"request_id":"cap-1"}'},
+    )
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable"):
+        await _resolve_interruptions(_FakeInterruptedStream([item]), context=context, report=None)
+    assert isinstance(coordinator.fatal_error, AuditUnavailableError)
 
 
 @pytest.mark.asyncio
@@ -431,24 +467,87 @@ async def test_no_budget_left_denies_at_once_without_opening_an_approval(budget:
 
 
 @pytest.mark.asyncio
-async def test_expired_ask_denies_when_recording_fails() -> None:
+async def test_expired_ask_stops_when_recording_fails() -> None:
     class FailingGateway(_ScriptedGateway):
-        def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
+        async def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
             raise OSError("broker unavailable")
 
     gateway = FailingGateway([])
-    outcome = await _wait_for_human_decision(
-        gateway,
-        decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
-        tool_name="exec_command",
-        input_text="{}",
-        timeout=0,
-        report=None,
-    )
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable") as caught:
+        await _wait_for_human_decision(
+            gateway,
+            decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+            tool_name="exec_command",
+            input_text="{}",
+            timeout=0,
+            report=None,
+        )
 
-    assert outcome == "denied"
+    assert isinstance(caught.value.__cause__, OSError)
     assert gateway.requests == []
     assert gateway.polls == 0
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_waits_for_durable_handoff_before_rejecting() -> None:
+    entered, persisted = asyncio.Event(), asyncio.Event()
+
+    class WaitingGateway(_ScriptedGateway):
+        async def record_expired_ask(self, **kwargs: Any) -> None:
+            entered.set()
+            await persisted.wait()
+            await super().record_expired_ask(**kwargs)
+
+    gateway = WaitingGateway([])
+    item = _item()
+    stream = _FakeInterruptedStream(interruptions=[item])
+    context = {
+        INTERCEPTION_RULES_KEY: [_ask_rule()],
+        APPROVAL_GATEWAY_KEY: gateway,
+        ASK_TIMEOUT_SECONDS_KEY: 0,
+    }
+    task = asyncio.create_task(_resolve_interruptions(stream, context=context, report=None))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    assert not task.done()
+    assert stream._state.rejected == []
+    persisted.set()
+    state = await asyncio.wait_for(task, timeout=2)
+    assert [rejected for rejected, _ in state.rejected] == [item]
+    assert len(gateway.expired) == 1
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_stops_if_gateway_cannot_record() -> None:
+    gateway = _ScriptedGateway([])
+    gateway.record_expired_ask = None  # type: ignore[method-assign, assignment]
+    with pytest.raises(AuditUnavailableError, match="cannot durably record"):
+        await _wait_for_human_decision(
+            gateway,
+            decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+            tool_name="exec_command",
+            input_text="{}",
+            timeout=0,
+            report=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_stops_if_handoff_stalls(monkeypatch: pytest.MonkeyPatch) -> None:
+    class StalledGateway(_ScriptedGateway):
+        async def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(execution_module, "_AUDIT_HANDOFF_TIMEOUT_S", 0.01)
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable") as caught:
+        await _wait_for_human_decision(
+            StalledGateway([]),
+            decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+            tool_name="exec_command",
+            input_text="{}",
+            timeout=0,
+            report=None,
+        )
+    assert isinstance(caught.value.__cause__, TimeoutError)
 
 
 @pytest.mark.asyncio

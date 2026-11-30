@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -112,6 +113,11 @@ class AgentCoordinator:
         self._snapshot_run_id: str | None = None
         self._protected_inflight: set[str] = set()
         self.is_shutting_down = False
+        self.shutdown_requested = False
+        self.fatal_error: BaseException | None = None
+        self.fatal_error_event = asyncio.Event()
+        self.root_task: asyncio.Task[Any] | None = None
+        self.audit_handoffs: set[asyncio.Task[Any]] = set()
         self.root_finish_tool = "finish_scan"
         self._budget_stopped = False
         # Why the scan-wide stop was raised; the first reason wins. None until a stop.
@@ -123,6 +129,27 @@ class AgentCoordinator:
         self._budget_policy: BudgetPolicy = "stop"
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
+
+    def fail_scan(self, error: BaseException) -> None:
+        if self.fatal_error is not None:
+            return
+        self.fatal_error = error
+        self.fatal_error_event.set()
+        current = asyncio.current_task()
+        tasks = [self.root_task, *(runtime.task for runtime in self.runtimes.values())]
+        for task in tasks:
+            if (
+                task is not None
+                and task is not current
+                and not task.done()
+                and not task.cancelling()
+            ):
+                task.cancel()
+        for runtime in self.runtimes.values():
+            if runtime.stream is not None:
+                with contextlib.suppress(Exception):
+                    runtime.stream.cancel(mode="immediate")
+            runtime.wake.set()
 
     def set_snapshot_path(self, path: Path) -> None:
         binding = binding_for(path)
@@ -137,6 +164,11 @@ class AgentCoordinator:
         self._snapshot_run_id = binding[1] if binding else None
         self._snapshot_protected = protected
         self._snapshot_path = path
+
+    def request_shutdown(self) -> None:
+        self.shutdown_requested = True
+        for runtime in self.runtimes.values():
+            runtime.wake.set()
 
     def mark_shutting_down(self) -> None:
         self.is_shutting_down = True
@@ -470,6 +502,8 @@ class AgentCoordinator:
                 runtime.session = session
             if task is not None:
                 runtime.task = task
+                if self.fatal_error is not None:
+                    task.cancel()
             if interrupt_on_message is not None:
                 runtime.interrupt_on_message = interrupt_on_message
             if resumable is not None:
@@ -494,7 +528,9 @@ class AgentCoordinator:
                 and self.pending_counts.get(agent_id, 0) > runtime.stop_pending_count
                 and not runtime.user_wake_required
             )
-            if status not in {"running", "waiting"} and not followup:
+            if self.fatal_error is not None or (
+                status not in {"running", "waiting"} and not followup
+            ):
                 if runtime.guard_stopped_start:
                     runtime.turn_settled.set()
                 return False
@@ -557,7 +593,8 @@ class AgentCoordinator:
         while True:
             async with self._lock:
                 if (
-                    self.statuses.get(agent_id) != "budget_paused"
+                    self.shutdown_requested
+                    or self.statuses.get(agent_id) != "budget_paused"
                     or self._budget_stopped
                     or (self._reserve_stopped and self.parent_of.get(agent_id) is not None)
                 ):
@@ -864,7 +901,13 @@ class AgentCoordinator:
                 stopped_headless = (
                     not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
                 )
-                if self._budget_stopped or reserve_exit or pending_ready or stopped_headless:
+                if (
+                    self.shutdown_requested
+                    or self._budget_stopped
+                    or reserve_exit
+                    or pending_ready
+                    or stopped_headless
+                ):
                     return True
                 wake = runtime.wake
                 wake.clear()
@@ -1115,7 +1158,8 @@ class AgentCoordinator:
                 if task is not None and not task.done():
                     tasks.append(task)
         for task in tasks:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
