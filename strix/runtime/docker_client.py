@@ -100,9 +100,9 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
     """Pass the host devices listed in ``STRIX_DOCKER_SANDBOX_DEVICES`` through.
 
     Comma-separated device paths, each mapped to the same path in the container
-    with ``rwm`` access. A tunnel brought up inside the sandbox (OpenVPN,
-    Tailscale) needs ``/dev/net/tun``: Docker's default device cgroup denies it
-    even with ``NET_ADMIN``. Unset means no extra devices.
+    with ``rwm`` access. The sandbox has no capabilities, so a device that needs
+    one (``/dev/net/tun`` for a tunnel needs ``NET_ADMIN``) is reachable but
+    unusable. Unset means no extra devices.
     """
     devices = _sandbox_devices()
     if not devices:
