@@ -250,6 +250,15 @@ def set_global_report_state(report_state: Optional["ReportState"]) -> None:
             exploitation.reconcile_queue_with_reports()
 
 
+class ReportRevisionRollbackError(RuntimeError):
+    """A failed revision could not restore its on-disk artifacts."""
+
+    def __init__(self, report_id: str, *, cause: BaseException) -> None:
+        self.report_id = report_id
+        self.cause = cause
+        super().__init__(f"Revision of report '{report_id}' failed ({cause}); disk indexes may be stale")
+
+
 def _one_writer[**P, R](method: Callable[P, R]) -> Callable[P, R]:
     """Run a revision of a filed report alone.
 
@@ -691,6 +700,12 @@ class ReportState:
             revised.pop(dependent, None)
         revised["update_history"] = history
         revised["updated_at"] = entry["timestamp"]
+        capture_tags = revised.get("recon_evidence_captures")
+        if isinstance(capture_tags, dict) and "http_exchange_ids" in changed:
+            cited_ids = set(revised.get("http_exchange_ids") or [])
+            revised["recon_evidence_captures"] = {
+                key: value for key, value in capture_tags.items() if key in cited_ids
+            }
 
         # The signal was checked before this write, as (proving exchange, revisions so far).
         # Any revision or merge since then may have changed the proof it was checked for.
@@ -724,15 +739,16 @@ class ReportState:
                 self._sync_llm_usage_record()
                 self._write_artifacts()
                 if self.vulnerability_updated_callback:
-                    self.vulnerability_updated_callback(revised)
-            except Exception:
+                    self.vulnerability_updated_callback(report)
+            except Exception as exc:
                 report.clear()
                 report.update(original)
                 self._saved_vuln_ids.discard(report_id)
                 try:
                     self._write_artifacts()
-                except Exception:
+                except Exception as rollback_exc:
                     logger.exception("Could not restore report artifacts after failed revision")
+                    raise ReportRevisionRollbackError(report_id, cause=exc) from rollback_exc
                 raise
         else:
             self.save_run_data()
@@ -844,6 +860,8 @@ class ReportState:
             entry["replaced"] = replaced
         if merged_from_queue_item:
             entry["merged_from_queue_item"] = merged_from_queue_item
+        elif report.get("queue_item_id"):
+            entry["previous_queue_item_id"] = report["queue_item_id"]
         if merged_by_agent_id:
             entry["agent_id"] = merged_by_agent_id
         if merged_by_agent_name:
@@ -861,6 +879,7 @@ class ReportState:
             revised["promotion_exchange_ids"] = list(proof.get("http_exchange_ids") or [])
         else:
             revised.pop("promotion_exchange_ids", None)
+            revised.pop("queue_item_id", None)
         class_key = self.agent_class_keys.get(merged_by_agent_id or "")
         if class_key and not revised.get("class_key"):
             revised["class_key"] = class_key

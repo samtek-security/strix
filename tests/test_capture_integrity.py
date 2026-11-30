@@ -240,3 +240,14 @@ async def test_failed_trigger_keeps_its_identity_when_control_survives(
     assert not report.get("http_exchange_ids")
     assert report["promotion_exchange_ids"] == [_ID, control]
     assert report["evidence"].startswith("Request:\nGET /x")
+
+
+async def test_malformed_promotion_id_is_not_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invalid_id = "not a valid exchange id"
+    out, state = await _promote(_Gateway(verified=True), tmp_path, monkeypatch, invalid_id)
+    assert out["verdict"] == "lead"
+    report = state.vulnerability_reports[0]
+    assert invalid_id not in json.dumps(report)
+    assert invalid_id not in (state.get_run_dir() / "vulnerabilities.json").read_text()

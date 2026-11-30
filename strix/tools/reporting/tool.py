@@ -435,6 +435,21 @@ async def _verified_supplemental_ids(
     return retained
 
 
+def _proof_demotion(
+    reason: str | None, verified: list[str] | None, promoted: bool, required: list[str]
+) -> dict[str, Any]:
+    demotion: dict[str, Any] = {
+        "proof_status": "lead",
+        "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),
+    }
+    if reason and "capture integrity could not be verified" in reason:
+        if promoted and required and required[0] not in (verified or []):
+            demotion["http_exchange_ids"] = []
+        else:
+            demotion["http_exchange_ids"] = list(verified or [])
+    return demotion
+
+
 async def _revalidate_proof(  # noqa: PLR0911
     ctx: RunContextWrapper, report_id: str, fields: dict[str, Any]
 ) -> dict[str, Any]:
@@ -514,13 +529,7 @@ async def _revalidate_proof(  # noqa: PLR0911
         # No answer, or no source at all, is not a failed check. Refuse the update so a
         # retry can still prove it.
         raise _ProofUnavailableError(reason)
-    demotion: dict[str, Any] = {
-        "proof_status": "lead",
-        "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} {reason or ''}".strip(),
-    }
-    if not promoted and reason and "capture integrity could not be verified" in reason:
-        demotion["http_exchange_ids"] = list(verified or [])
-    return demotion
+    return _proof_demotion(reason, verified, promoted, required)
 
 
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:
@@ -963,7 +972,7 @@ def _do_update(
     if rejection is not None:
         return rejection
 
-    from strix.report.state import get_global_report_state
+    from strix.report.state import ReportRevisionRollbackError, get_global_report_state
 
     report_state = get_global_report_state()
     if report_state is None:
@@ -991,14 +1000,14 @@ def _do_update(
         )
     except Exception as e:
         logger.exception("update_vulnerability_report persistence failed")
-        return {
-            "success": False,
-            "error": (
+        if isinstance(e, ReportRevisionRollbackError):
+            error = f"Failed to revise report '{report_id}': {e!s}; inspect and retry."
+        else:
+            error = (
                 f"Failed to revise report '{report_id}': {e!s}. "
                 "The report still carries its previous content; retry the update."
-            ),
-            "report_id": report_id,
-        }
+            )
+        return {"success": False, "error": error, "report_id": report_id}
     if updated is None:
         known = [r.get("id") for r in report_state.get_existing_vulnerabilities()]
         if report_id not in known:

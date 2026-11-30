@@ -601,6 +601,7 @@ async def test_demotion_clears_replay_metadata_on_append(state: ReportState) -> 
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
     assert result["success"] is True
     assert report["proof_status"] == "lead"
+    assert report["http_exchange_ids"] == [_GOOD]
     assert all(key not in report for key in ("proof_signal", "auth_role", "authz_bypass"))
 
 
@@ -832,6 +833,9 @@ async def test_direct_merge_replaces_promotion_origin(state: ReportState) -> Non
     })
     assert report["proof_origin"] == "direct"
     assert "promotion_exchange_ids" not in report
+    assert "queue_item_id" not in report
+    assert report["update_history"][-1]["previous_queue_item_id"] == "q-1"
+    assert exploitation._report_for_item("q-1") is report
     result = await _update({_GOOD}, endpoint="/new")
     assert result["success"] is True
     assert report["proof_status"] == "exploited"
@@ -1067,3 +1071,61 @@ async def test_reconciliation_serializes_with_report_writes(
         release.set()
         await reconcile
         exploitation._queue.pop("q-1", None)
+
+
+async def test_tampered_promotion_trigger_is_not_exported(state: ReportState) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    report["proof_origin"] = "promotion"
+    report["promotion_exchange_ids"] = [_GOOD, _OTHER]
+
+    class Tampered(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            result = await super().view_request(request_id, part=part)
+            if request_id == _GOOD:
+                result.integrity_verified = False
+            return result
+
+    ctx = ToolContext(
+        context={"caido_client": Tampered({_GOOD, _OTHER})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps({
+        "report_id": "vuln-0001", "update_reason": "Retested", "poc_description": "Replay",
+    })))
+    assert result["success"] is True
+    assert report["proof_status"] == "lead"
+    assert report["http_exchange_ids"] == []
+    assert report["promotion_exchange_ids"] == [_GOOD, _OTHER]
+
+
+async def test_demotion_prunes_capture_metadata_before_notification(state: ReportState) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    report["recon_evidence_captures"] = {_GOOD: "tag-a", _OTHER: "tag-b"}
+    seen = []
+
+    def notify(updated: dict[str, Any]) -> None:
+        disk = json.loads((state.get_run_dir() / "vulnerabilities.json").read_text())
+        seen.append((updated["recon_evidence_captures"], disk[0]["recon_evidence_captures"]))
+        updated["recon_evidence_captures"] = dict(updated["recon_evidence_captures"])
+
+    state.vulnerability_updated_callback = notify
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[])
+    assert result["success"] is True
+    assert seen == [({}, {})]
+    assert report["recon_evidence_captures"] == {}
+
+
+async def test_failed_revision_rollback_warns_that_disk_may_be_stale(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "_write_artifacts", fail)
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[])
+    assert result["success"] is False
+    assert "disk indexes may be stale" in result["error"]
