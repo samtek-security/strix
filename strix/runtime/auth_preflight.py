@@ -346,6 +346,21 @@ def _direct_status(log: str, probe: str) -> int | None:
         return None
 
 
+def _landing_status(log: str, requested: str, final: str) -> int | None:
+    """Return the final document response for the target's single navigation chain."""
+    try:
+        documents = json.loads(log)["data"]["requests"]
+        starts = [d for d in documents if _page_of(d.get("url", "")) == _page_of(requested)]
+        if len(starts) != 1:
+            return None
+        hops = [d for d in documents if d["requestId"] == starts[0]["requestId"]]
+        if not hops or _page_of(hops[-1].get("url", "")) != _page_of(final):
+            return None
+        return int(hops[-1]["status"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 # The only environment classes the hand-off may run in. Fail closed: a missing, blank or
 # unrecognized RECON_ENV_CLASS (including staging, which runs production-like infrastructure) is
 # NOT a safe class - an env var alone must never enable credential submission in production.
@@ -587,9 +602,7 @@ async def _read_state(session: Any, session_name: str, state_path: str) -> str:
 # Query visibility in the browser. Its count command treats unsupported selectors as zero.
 _LOGIN_FORM_JS = (
     'Array.from(document.querySelectorAll("input[type=password]"))'
-    r'.some(x => (!x.form || !Array.from(x.form.elements).some(y => y.type === "password" && '
-    r'y.autocomplete.toLowerCase().split(/\s+/).includes("new-password"))) && '
-    'x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
+    '.some(x => x.getClientRects().length > 0 && getComputedStyle(x).visibility !== "hidden")'
 )
 
 
@@ -671,7 +684,7 @@ async def _verify(
         await _settle(session, session_name)
         got, url = await _run(session, *browser, "get", "url")
         listed, log = await _run(session, *browser, "network", "requests", "--type", "document", "--json")
-        status = _direct_status(log, url) if cleared and listed and got else None
+        status = _landing_status(log, target_url, url) if cleared and listed and got else None
         target_ok = status is not None and 200 <= status < 400
         login_route = bool(_LOGIN_PAGE_RE.search(url or "")) or _on_login_page(url, _text(flow, "login_url"))
         route_allowed = not login_route

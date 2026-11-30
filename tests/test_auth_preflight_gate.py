@@ -557,7 +557,7 @@ def test_login_origin_normalizes_default_ports(actual: str, configured: str) -> 
 
 def test_visible_form_query_includes_form_associated_passwords() -> None:
     assert 'document.querySelectorAll("input[type=password]")' in ap._LOGIN_FORM_JS
-    assert "!x.form ||" in ap._LOGIN_FORM_JS
+    assert "getClientRects()" in ap._LOGIN_FORM_JS
 
 
 def test_in_place_login_accepts_fresh_api_proof() -> None:
@@ -688,6 +688,36 @@ def test_passwordless_login_probe_does_not_reuse_url_proof() -> None:
 def test_formless_visible_password_is_a_sign_in_screen() -> None:
     script = (
         "global.document = {querySelectorAll: () => [{form: null, getClientRects: () => [1]}]};"
+        'global.getComputedStyle = () => ({visibility: "visible"});'
+        "console.log(" + ap._LOGIN_FORM_JS + ");"
+    )
+    node = shutil.which("node")
+    assert node is not None
+    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)  # noqa: S603 - fixed test script
+    assert result.stdout.strip() == "true"
+
+
+def test_protected_probe_accepts_in_scope_redirect() -> None:
+    dashboard = TARGET + "/dashboard"
+    browser = FakeBrowser(after_login=dashboard, redirects={TARGET: dashboard})
+    result = _run(browser, "element_present:Sign out")
+    assert result["authenticated"] is True
+
+
+def test_protected_probe_refuses_redirect_to_denied_page() -> None:
+    dashboard = TARGET + "/dashboard"
+    browser = FakeBrowser(
+        after_login=dashboard, redirects={TARGET: dashboard}, statuses={dashboard: 401}
+    )
+    result = _run(browser, "element_present:Sign out")
+    assert result["authenticated"] is False
+
+
+def test_hidden_new_password_does_not_hide_visible_password() -> None:
+    script = (
+        'const fields = [{autocomplete:"current-password",getClientRects:()=>[1]},'
+        '{autocomplete:"new-password",getClientRects:()=>[]}];'
+        "global.document = {querySelectorAll: () => fields};"
         'global.getComputedStyle = () => ({visibility: "visible"});'
         "console.log(" + ap._LOGIN_FORM_JS + ");"
     )
