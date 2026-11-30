@@ -120,7 +120,7 @@ _UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
 _SANDBOX_USER = "1000:1000"
 
 
-def _is_local_only(image: str) -> bool:
+def is_local_only_image(image: str) -> bool:
     """True when ``image`` names no explicit registry host, the way Docker reads a reference.
 
     Docker would pull such a name from Docker Hub, which is not where Recon images come from.
@@ -282,7 +282,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         if not self.image_exists(image):
             # Delta from the SDK body: a name with no registry is a local build, so a pull would
             # only fetch an unrelated image that could carry the label without being Recon's.
-            if _is_local_only(image):
+            if is_local_only_image(image):
                 raise RuntimeError(
                     f"sandbox image {image!r} is not built on this Docker host; build it with "
                     "Recon's engine/build-sandbox-image.sh"

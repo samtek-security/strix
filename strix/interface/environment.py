@@ -193,6 +193,12 @@ def check_docker_installed() -> None:
 def _pull_image(client: Any, image: str, status: Any) -> None:
     from docker.errors import DockerException
 
+    from strix.runtime.docker_client import is_local_only_image
+
+    # A name with no registry host is a local build: a pull would fetch an unrelated Docker Hub
+    # image that the runtime would then treat as the local one.
+    if is_local_only_image(image):
+        raise DockerException(f"{image} names no registry, so it is built locally, never pulled")
     layers_info: dict[str, str] = {}
     last_update = ""
     for line in client.api.pull(image, stream=True, decode=True):

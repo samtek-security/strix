@@ -693,7 +693,7 @@ async def test_sandbox_refuses_an_image_built_before_the_unprivileged_entrypoint
     ],
 )
 def test_a_sandbox_image_without_a_registry_is_local_only(image: str, local: bool) -> None:
-    assert docker_client._is_local_only(image) is local
+    assert docker_client.is_local_only_image(image) is local
 
 
 @pytest.mark.asyncio
