@@ -100,8 +100,7 @@ def test_api_ok_needs_a_2xx_status(status: int, ok: bool) -> None:
     result = _run(FakeBrowser(statuses={TARGET + "/api/me": status}), "api_ok:/api/me")
 
     assert result["checks"]["success_condition"] is ok
-    # An API answer names no element on the landing, so it cannot land the probe.
-    assert result["checks"]["probe_success_element_declared"] is False
+    # The fake API answers every session alike, so its 2xx proves nothing.
     assert result["authenticated"] is False
 
 
@@ -686,7 +685,7 @@ def test_url_condition_cannot_land_the_probe() -> None:
     browser = FakeBrowser(after_login=TARGET + "/dashboard")
     result = _run(browser, "url_contains:/dashboard")
     assert result["checks"]["success_condition"] is True
-    assert result["checks"]["probe_success_element_declared"] is False
+    assert result["checks"]["probe_success_proof_declared"] is False
     assert result["checks"]["protected_probe"] is False
     assert result["authenticated"] is False
 
@@ -727,7 +726,9 @@ def test_protected_target_accepts_trailing_slash_redirect() -> None:
 
 
 # The final URL must be the configured target; a hash route the target does not name differs.
-@pytest.mark.parametrize(("landing", "expected"), [("/", True), ("/#/dashboard", False), ("/#/login", False)])
+@pytest.mark.parametrize(
+    ("landing", "expected"), [("/", True), ("/#/dashboard", False), ("/#/login", False)]
+)
 def test_protected_target_without_fragment_checks_hash_route(landing: str, expected: bool) -> None:
     browser = FakeBrowser(redirects={TARGET + "/": TARGET + landing})
     flow = {"role": "admin", "login_url": TARGET + "/#/login",
@@ -1157,3 +1158,76 @@ def test_passwordless_email_entry_on_the_target_is_refused() -> None:
         result = _run(SignInScreens(screens=(TARGET,)), condition)
         assert result["checks"]["protected_probe"] is False, condition
         assert result["authenticated"] is False, condition
+
+
+class SessionApi(FakeBrowser):
+    """The API at ``/api/me`` answers the signed-in session with ``signed_in`` (in turn) and a
+    session that never signed in with ``anonymous``."""
+
+    def __init__(
+        self, signed_in: tuple[int, ...] = (200,), anonymous: int = 401, **kwargs: Any
+    ) -> None:
+        super().__init__(**kwargs)
+        self.signed_in = list(signed_in)
+        self.anonymous = anonymous
+        self.session = ""
+
+    async def exec(self, *command: str, shell: bool = False, **kwargs: Any) -> _Result:
+        if command[:2] == ("recon-browser", "--session"):
+            self.session = command[2]
+        return await super().exec(*command, shell=shell, **kwargs)
+
+    def _browser(self, args: tuple[str, ...]) -> _Result:
+        if args[:2] == ("open", TARGET + "/api/me"):
+            anonymous = self.session.endswith("-anon")
+            if anonymous:
+                status = self.anonymous
+            else:
+                status = self.signed_in.pop(0) if len(self.signed_in) > 1 else self.signed_in[0]
+            request = str(len(self.requests))
+            self.requests.append({"url": args[1], "requestId": request, "status": status})
+            if status != 204:
+                self.url = args[1]
+            return _Result(code=1 if status == 204 else 0)
+        return super()._browser(args)
+
+
+def _api_sessions(browser: FakeBrowser) -> list[str]:
+    return [c[2] for c in browser.calls
+            if c[0] == "recon-browser" and c[3:5] == ("open", TARGET + "/api/me")]
+
+
+@pytest.mark.parametrize("anonymous", [401, 403])
+def test_api_ok_lands_on_fresh_differential_proof(anonymous: int) -> None:
+    browser = SessionApi(anonymous=anonymous)
+    result = _run(browser, "api_ok:/api/me")
+    assert result["checks"]["probe_api_ok"] is True
+    assert result["checks"]["probe_api_refuses_anonymous"] is True
+    assert result["authenticated"] is True
+    # The success check, then this probe's own signed-in and anonymous requests.
+    assert _api_sessions(browser) == ["recon-admin", "recon-admin", "recon-admin-anon"]
+    anonymous_calls = [c[3:] for c in browser.calls
+                       if c[0] == "recon-browser" and c[2] == "recon-admin-anon"]
+    assert anonymous_calls[0] == ("close",)
+    assert anonymous_calls[-1] == ("close",)
+
+
+@pytest.mark.parametrize("anonymous", [200, 204, 302, 404, 500])
+def test_api_ok_answering_without_credentials_proves_nothing(anonymous: int) -> None:
+    result = _run(SessionApi(anonymous=anonymous), "api_ok:/api/me")
+    assert result["checks"]["probe_api_refuses_anonymous"] is False
+    assert result["authenticated"] is False
+
+
+@pytest.mark.parametrize("later", [401, 403, 500])
+def test_api_ok_is_asked_again_in_the_probe(later: int) -> None:
+    result = _run(SessionApi(signed_in=(200, later)), "api_ok:/api/me")
+    assert result["checks"]["success_condition"] is True
+    assert result["checks"]["probe_api_ok"] is False
+    assert result["authenticated"] is False
+
+
+def test_api_ok_probe_still_needs_the_target_landing() -> None:
+    result = _run(SessionApi(statuses={TARGET: 401}), "api_ok:/api/me")
+    assert "probe_api_ok" not in result["checks"]
+    assert result["authenticated"] is False

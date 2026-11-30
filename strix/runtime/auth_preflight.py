@@ -336,6 +336,28 @@ async def _api_ok(
                 and _landing_in_scope(final, flow) and not _is_known_provider_url(final, flow))
 
 
+async def _api_refuses_anonymous(
+    session: Any, flow: dict[str, Any], session_name: str, probe: str,
+    url_allowed: UrlAllowed | None,
+) -> bool:
+    """A browser session that never signed in asks for ``probe`` and gets 401 or 403. If it gets
+    anything else, the API answers without credentials and its 2xx proves nothing."""
+    if not _may_open(probe, url_allowed):
+        return False
+    browser = ("recon-browser", "--session", f"{session_name}-anon")
+    # Start empty, and leave nothing behind for a later check to reuse.
+    await _run(session, *browser, "close")
+    try:
+        cleared, _ = await _run(session, *browser, "network", "requests", "--clear")
+        await _run(session, *browser, "open", probe)
+        listed, out = await _run(
+            session, *browser, "network", "requests", "--type", "document", "--json")
+        status = _direct_status(out, probe) if cleared and listed else None
+        return status in (401, 403) and _landing_in_scope(probe, flow)
+    finally:
+        await _run(session, *browser, "close")
+
+
 def _direct_status(log: str, probe: str) -> int | None:
     """The status of the one load of ``probe`` in the request log, or None when there is not exactly
     one or it was redirected. The hops of a redirect share one request id, so a chain that leaves
@@ -782,20 +804,28 @@ async def _verify(
                          and _fragment(url) == _fragment(target_url))
         checks["probe_chain_on_target_origin"] = _chain_on_origin(log, target_url)
         checks["probe_on_target"] = on_target
-        # Only a page element the operator named can show the session on the landing itself.
-        checks["probe_success_element_declared"] = kind == "element_present" and bool(val)
+        # Only proof taken now counts: an element the operator named on the landing, or the
+        # configured API answering this session and refusing a session without credentials.
+        checks["probe_success_proof_declared"] = kind in ("element_present", "api_ok") and bool(val)
         form_absent = await visible_sign_in_form(session, session_name) is False
         probe_ok = bool(ok and got and status is not None and 200 <= status < 300
                         and status_matches and on_target
                         and checks["probe_chain_on_target_origin"]
-                        and checks["probe_success_element_declared"]
+                        and checks["probe_success_proof_declared"]
                         and not _sign_in_view(url, _text(flow, "login_url"), target_url)
                         and not _redirected_to_login(log, _text(flow, "login_url"), target_url)
                         and not _is_known_provider_url(url, flow)
                         and _landing_in_scope(url, flow) and form_absent)
-        if probe_ok:
+        if probe_ok and kind == "element_present":
             fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
             probe_ok = fresh and val.lower() in snapshot.lower()
+        elif probe_ok and kind == "api_ok":
+            api_url = _api_ok_url(target_url, val)
+            checks["probe_api_ok"] = await _api_ok(
+                session, flow, session_name, api_url, url_allowed)
+            checks["probe_api_refuses_anonymous"] = await _api_refuses_anonymous(
+                session, flow, session_name, api_url, url_allowed)
+            probe_ok = checks["probe_api_ok"] and checks["probe_api_refuses_anonymous"]
     checks["protected_probe"] = probe_ok
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none
