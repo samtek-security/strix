@@ -340,6 +340,9 @@ class _AskDeadlineError(Exception):
     """The ask's deadline passed while waiting on the approval gateway."""
 
 
+_AUDIT_HANDOFF_TIMEOUT_S = 10.0
+
+
 async def _within(deadline: float, awaitable: Awaitable[Any]) -> Any:
     """Await ``awaitable`` for no longer than the time left before ``deadline``
     (a ``time.monotonic()`` instant). Every gateway call goes through here, so one
@@ -378,13 +381,14 @@ async def _record_expired_ask(
     if not callable(record_expired):
         raise AuditUnavailableError("interception ask: gateway cannot durably record timeout")
     try:
-        await record_expired(
-            dedup_key=_dedup_key(tool_name, input_text),
-            tool_name=tool_name,
-            tool_input_summary=_bounded_summary(input_text),
-            rule_id=decision.rule.id,
-            rule_description=decision.rule.description,
-        )
+        async with asyncio.timeout(_AUDIT_HANDOFF_TIMEOUT_S):
+            await record_expired(
+                dedup_key=_dedup_key(tool_name, input_text),
+                tool_name=tool_name,
+                tool_input_summary=_bounded_summary(input_text),
+                rule_id=decision.rule.id,
+                rule_description=decision.rule.description,
+            )
     except Exception as exc:
         raise AuditUnavailableError("interception ask: timeout audit unavailable") from exc
 
