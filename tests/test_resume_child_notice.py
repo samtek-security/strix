@@ -1,5 +1,6 @@
 """A restored child sees the new sandbox before its first resumed turn."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -166,7 +167,8 @@ async def test_stopped_interactive_child_can_process_peer_followup():
     assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
     await coordinator.request_stop("child")
     assert not await coordinator.start_cycle("child")
-    assert not await coordinator.wait_for_message("child", timeout=0.01)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(coordinator.wait_for_message("child", timeout=0.01), 0.03)
 
     assert await coordinator.send("child", {"from": "root", "content": "Continue"})
     assert await coordinator.wait_for_message("child", timeout=0.1)
@@ -184,6 +186,7 @@ async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch, parked
     await coordinator.request_stop("child")
     assert await coordinator.join_stopped("child", timeout=0.01)
     session = execution.open_agent_session("child", tmp_path / "agents.db")
+    await session.add_items([{"role": "assistant", "content": "saved evidence"}])
     monkeypatch.setattr(execution, "open_agent_session", lambda *_: session)
     run_loop = AsyncMock()
     monkeypatch.setattr(execution, "run_agent_loop", run_loop)
@@ -207,7 +210,9 @@ async def test_stop_before_attachment_skips_notice(tmp_path, monkeypatch, parked
         restored_status="waiting" if parked else "running",
         resume_instruction="Sandbox recreated.",
     )
-    assert await session.get_items() == []
+    assert await coordinator.session_items("child") == [
+        {"role": "assistant", "content": "saved evidence"}
+    ]
     assert coordinator.runtimes["child"].task is None
     assert not await coordinator.send("child", {"from": "root", "content": "Continue"})
     run_loop.assert_not_awaited()
@@ -222,7 +227,8 @@ async def test_parked_child_waits_for_message_after_startup_stop():
     await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
     assert await coordinator.send("child", {"from": "root", "content": "Before stop"})
     await coordinator.request_stop("child")
-    assert not await coordinator.wait_for_message("child", timeout=0.01)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(coordinator.wait_for_message("child", timeout=0.01), 0.03)
     assert await coordinator.send("child", {"from": "root", "content": "After stop"})
     assert await coordinator.wait_for_message("child", timeout=0.1)
     await coordinator.consume_pending("child")
@@ -241,8 +247,49 @@ async def test_startup_stop_cutoff_survives_snapshot_restore():
 
     restored = AgentCoordinator()
     await restored.restore(await coordinator.snapshot())
-    assert not await restored.wait_for_message("child", timeout=0.01)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(restored.wait_for_message("child", timeout=0.01), 0.03)
     assert await restored.send("child", {"from": "root", "content": "After stop"})
     assert await restored.wait_for_message("child", timeout=0.1)
     await restored.consume_pending("child")
     assert await restored.start_cycle("child")
+
+
+@pytest.mark.asyncio
+async def test_startup_stop_suppresses_existing_wait_timeout():
+    coordinator = AgentCoordinator()
+    await coordinator.register("child", "child", None)
+    await coordinator.attach_runtime("child", resumable=True, guard_stopped_start=True)
+    waiter = asyncio.create_task(coordinator.wait_for_message("child", timeout=0.02))
+    await asyncio.sleep(0)
+    await coordinator.request_stop("child")
+    await asyncio.sleep(0.04)
+    assert not waiter.done()
+    assert await coordinator.send("child", {"from": "user", "content": "Continue"})
+    assert await asyncio.wait_for(waiter, 0.1)
+
+
+@pytest.mark.asyncio
+async def test_second_stop_during_mailbox_write_does_not_restart(tmp_path, monkeypatch):
+    coordinator = AgentCoordinator()
+    await coordinator.register("child", "child", None)
+    session = execution.open_agent_session("child", tmp_path / "agents.db")
+    await coordinator.attach_runtime(
+        "child", session=session, resumable=True, guard_stopped_start=True
+    )
+    await coordinator.request_stop("child")
+    assert await coordinator.send("child", {"from": "user", "content": "Continue"})
+    assert await coordinator.wait_for_message("child", timeout=0.1)
+    original_add = session.add_items
+
+    async def stop_during_write(items):
+        await coordinator.request_stop("child")
+        assert not await coordinator.join_stopped("child", timeout=0.01)
+        await original_add(items)
+
+    monkeypatch.setattr(session, "add_items", stop_during_write)
+    await coordinator.consume_pending("child")
+    assert not await coordinator.start_cycle("child")
+    assert coordinator.statuses["child"] == "stopped"
+    assert await coordinator.join_stopped("child", timeout=0.1)
+    session.close()
