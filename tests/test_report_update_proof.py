@@ -879,8 +879,85 @@ async def test_integrity_lock_timeout_and_recovery(
         result = await _update({_GOOD, _OTHER}, impact="Updated impact")
         assert result["success"] is True
         assert report["proof_status"] == "exploited"
-        assert "proof_status_reason" not in report
+        assert report["proof_status_reason"].startswith("proof_revalidated:")
         assert exploitation._queue["q-1"]["status"] == "exploited"
         assert exploitation._queue["q-1"]["verdict_reason"] is None
+    finally:
+        exploitation._queue.pop("q-1", None)
+
+
+async def test_unavailable_append_preserves_verified_proof_and_context(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    report.update(proof_signal={"body_marker": "proof"}, auth_role="user", authz_bypass=True)
+    third = "gw-0123456789ab-" + "c" * 32
+
+    async def lookup(_ctx: Any, ids: list[str]) -> set[str]:
+        if ids == [third]:
+            raise TimeoutError("unavailable")
+        return set(ids)
+
+    monkeypatch.setattr(reporting_tool, "existing_request_ids", lookup)
+    result = await _update({_GOOD, _OTHER, third}, http_exchange_ids=[_GOOD, _OTHER, third])
+    assert result["success"] is True
+    assert report["proof_status"] == "lead"
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
+    assert report["proof_signal"] == {"body_marker": "proof"}
+    assert report["auth_role"] == "user"
+    assert report["authz_bypass"] is True
+
+    result = await _update({_GOOD, _OTHER}, impact="Retry")
+    assert result["success"] is True
+    assert report["proof_status"] == "exploited"
+    assert report["auth_role"] == "user"
+
+
+async def test_integrity_failure_survives_later_timeout(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _promote(state)
+    monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.05)
+
+    class Mixed(_Capture):
+        async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+            if request_id == _OTHER:
+                await asyncio.Event().wait()
+            result = await super().view_request(request_id, part=part)
+            result.integrity_verified = False
+            return result
+
+    ctx = ToolContext(
+        context={"caido_client": Mixed({_GOOD, _OTHER})},
+        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+    )
+    args = {"report_id": "vuln-0001", "update_reason": "Correction", "poc_description": "new"}
+    result = json.loads(await asyncio.wait_for(
+        update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)), 1
+    ))
+    assert result["success"] is True
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "lead"
+    assert "integrity could not be verified" in report["proof_status_reason"]
+    assert _GOOD not in report.get("http_exchange_ids", [])
+
+
+async def test_unrelated_proof_does_not_restore_old_queue_verdict(state: ReportState) -> None:
+    _promote(state)
+    report = state.vulnerability_reports[0]
+    exploitation._queue["q-1"] = {
+        "id": "q-1", "status": "lead", "report_id": "vuln-0001",
+        "verdict_reason": "proof_unavailable: source down",
+    }
+    try:
+        report["proof_status"] = "lead"
+        report["proof_status_reason"] = "proof_invalidated: evidence replaced"
+        state.merge_proof_into_report(
+            report["id"], {"proof_status": "exploited", "http_exchange_ids": [_OTHER]},
+            merged_from_queue_item="q-2",
+        )
+        exploitation.reconcile_queue_with_reports()
+        assert exploitation._queue["q-1"]["status"] == "lead"
     finally:
         exploitation._queue.pop("q-1", None)

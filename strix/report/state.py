@@ -633,9 +633,13 @@ class ReportState:
             and report.get(dependent) not in (None, "", [], {})
         }
         if changed.get("proof_status") == "lead":
-            superseded.update(key for key in _PROOF_BOUND_FIELDS if report.get(key))
+            if not str(changed.get("proof_status_reason") or "").startswith("proof_unavailable:"):
+                superseded.update(key for key in _PROOF_BOUND_FIELDS if report.get(key))
             for key in _PROOF_BOUND_FIELDS:
                 changed.pop(key, None)
+        if (changed and str(report.get("proof_status_reason") or "").startswith("proof_revalidated:")
+            and "proof_status_reason" not in changed):
+            superseded.add("proof_status_reason")
 
         # A signal write states the whole proof: a role or bypass it leaves out does not apply.
         if fields.get("proof_signal") and changed.get("proof_status") != "lead":

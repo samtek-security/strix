@@ -405,7 +405,7 @@ def _touches_proof(report: dict[str, Any], fields: dict[str, Any]) -> bool:
     return any(_replaces(report, fields, name) for name in _PROOF_BEARING_FIELDS)
 
 
-async def _revalidate_proof(  # noqa: PLR0911, PLR0912
+async def _revalidate_proof(  # noqa: PLR0911
     ctx: RunContextWrapper, report_id: str, fields: dict[str, Any]
 ) -> dict[str, Any]:
     """Proof fields to write with a revision of a proven report.
@@ -455,7 +455,6 @@ async def _revalidate_proof(  # noqa: PLR0911, PLR0912
             ),
         }
     from strix.tools.exploitation.tool import (
-        _PROOF_LOOKUP_DEADLINE_SECONDS,
         NO_EXCHANGE_SOURCE_REASON,
         assess_proof_with_integrity,
     )
@@ -468,20 +467,9 @@ async def _revalidate_proof(  # noqa: PLR0911, PLR0912
             "proof_status_reason": f"{PROOF_INVALIDATED_PREFIX} no exchange id remains",
         }
     # A promoted report was filed on trigger plus control, so every id must still verify.
-    try:
-        if promoted:
-            async with asyncio.timeout(_PROOF_LOOKUP_DEADLINE_SECONDS):
-                verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
-                    ctx, list(cited or []), require_all=True
-                )
-        else:
-            verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
-                ctx, list(cited or []), require_all=False
-            )
-    except TimeoutError:
-        verified, status, reason, source, sha, stamp = (
-            None, "lead", "the exchange source could not be queried", None, None, None
-        )
+    verified, status, reason, source, sha, stamp = await assess_proof_with_integrity(
+        ctx, list(cited or []), require_all=promoted
+    )
     if status == "exploited":
         # The hash and capture time describe the capture now cited, not the one replaced.
         kept: dict[str, Any] = {
@@ -491,6 +479,7 @@ async def _revalidate_proof(  # noqa: PLR0911, PLR0912
         }
         if recovering:
             kept["proof_status"] = "exploited"
+            kept["proof_status_reason"] = "proof_revalidated: required exchanges verified"
         if verified and list(verified) != list(cited):
             # A capture that failed its hash must not stay linked as evidence beside one that
             # passed, as at filing.
@@ -967,6 +956,10 @@ def _do_update(
     if class_error is not None:
         return class_error
     if proof:
+        if str(proof.get("proof_status_reason") or "").startswith(PROOF_UNAVAILABLE_PREFIX):
+            # Preserve the last checked proof while the source is unavailable.
+            for key in (*_PROOF_BEARING_FIELDS, "proof_signal", "auth_role", "authz_bypass"):
+                changes.pop(key, None)
         # Written with the revision, so a demotion never trails the content it judges.
         changes.update(proof)
 
