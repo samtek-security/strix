@@ -285,19 +285,23 @@ async def test_second_stop_during_mailbox_write_does_not_restart(tmp_path, monke
     await coordinator.register("child", "child", None)
     session = execution.open_agent_session("child", tmp_path / "agents.db")
     await coordinator.attach_runtime(
-        "child", session=session, resumable=True, guard_stopped_start=True
+        "child",
+        session=session,
+        task=asyncio.current_task(),
+        resumable=True,
+        guard_stopped_start=True,
     )
     await coordinator.request_stop("child")
     assert await coordinator.send("child", {"from": "user", "content": "Continue"})
     assert await coordinator.wait_for_message("child", timeout=0.1)
-    original_add = session.add_items
+    original_add = session.add_mailbox_messages
 
-    async def stop_during_write(items):
+    async def stop_during_write(items, ids):
         await coordinator.request_stop("child")
         assert not await coordinator.join_stopped("child", timeout=0.01)
-        await original_add(items)
+        return await original_add(items, ids)
 
-    monkeypatch.setattr(session, "add_items", stop_during_write)
+    monkeypatch.setattr(session, "add_mailbox_messages", stop_during_write)
     await coordinator.consume_pending("child")
     assert not await coordinator.start_cycle("child")
     assert coordinator.statuses["child"] == "stopped"

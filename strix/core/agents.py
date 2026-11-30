@@ -957,7 +957,9 @@ class AgentCoordinator:
             and runtime.task is None
         )
 
-    async def _consume_strict(self, agent_id: str, *, include_items: bool) -> tuple[int, list[Any]]:
+    async def _consume_strict(  # noqa: PLR0912
+        self, agent_id: str, *, include_items: bool
+    ) -> tuple[int, list[Any]]:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if agent_id in self._protected_inflight:
@@ -980,6 +982,8 @@ class AgentCoordinator:
                 queued = list(runtime.mailbox)
                 # The IDs must survive a crash after the session commit.
                 self._write_snapshot(self._snapshot_locked())
+            if runtime.guard_stopped_start:
+                runtime.turn_settled.clear()
             self._protected_inflight.add(agent_id)
         items = [self._message_to_session_item(message) for message in queued]
         try:
@@ -992,6 +996,11 @@ class AgentCoordinator:
                         await session.add_items(items)
             async with self._lock:
                 self._finish_mailbox_delivery_locked(agent_id, runtime, queued, count, stop_epoch)
+        except BaseException:
+            async with self._lock:
+                if self.statuses.get(agent_id) == "stopped":
+                    runtime.turn_settled.set()
+            raise
         finally:
             async with self._lock:
                 self._protected_inflight.discard(agent_id)
