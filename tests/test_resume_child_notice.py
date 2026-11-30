@@ -321,6 +321,8 @@ async def test_stop_before_attachment_survives_another_restore():
     restored = AgentCoordinator()
     await restored.restore(await coordinator.snapshot())
     assert restored.statuses["child"] == "stopped"
+    assert restored.runtimes["child"].stop_pending_count == 1
+    assert [m["content"] for m in restored.runtimes["child"].mailbox] == ["Before stop"]
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(restored.wait_for_message("child", timeout=0.01), 0.03)
 
@@ -440,3 +442,15 @@ async def test_stop_before_specialist_attachment_releases_slot(monkeypatch):
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_peer_message_after_pre_attachment_stop_is_rejected():
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", "root")
+    assert await coordinator.send("child", {"from": "root", "content": "queued"})
+    await coordinator.request_stop("child")
+    assert not await coordinator.send("child", {"from": "root", "content": "too late"})
+    assert [m["content"] for m in coordinator.runtimes["child"].mailbox] == ["queued"]
+    assert not await coordinator.attach_runtime("child", guard_stopped_start=True)
