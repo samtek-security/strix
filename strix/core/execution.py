@@ -1384,6 +1384,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 finally:
                     await coordinator.detach_stream(agent_id, stream)
 
+                if coordinator.fatal_error is not None:
+                    raise coordinator.fatal_error  # noqa: TRY301
                 if not getattr(stream, "interruptions", None):
                     break
                 # The SDK paused this turn for one or more gated tool calls (see
@@ -1392,8 +1394,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 # one), then resume the SAME turn with the decisions applied.
                 # Not a new _run_cycle iteration — the outer retry/recovery
                 # counters below must not see this as a fresh attempt.
-                if coordinator.fatal_error is not None:
-                    raise coordinator.fatal_error  # noqa: TRY301
                 resumed_state = await _resolve_interruptions(stream, context=context, report=report)
                 if coordinator.fatal_error is not None:
                     raise coordinator.fatal_error  # noqa: TRY301

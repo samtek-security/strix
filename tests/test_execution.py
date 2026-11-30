@@ -1928,6 +1928,46 @@ async def test_child_audit_failure_stops_active_root(
 
 
 @pytest.mark.asyncio
+async def test_audit_failure_survives_swallowed_stream_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    started = asyncio.Event()
+
+    class Stream:
+        run_loop_exception = None
+
+        def __init__(self) -> None:
+            self.interruptions: list[Any] = []
+
+        async def stream_events(self):
+            started.set()
+            try:  # noqa: SIM105
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                pass
+            if False:
+                yield None
+
+        def cancel(self, mode: str) -> None:
+            pass
+
+    monkeypatch.setattr(execution.Runner, "run_streamed", lambda *_a, **_kw: Stream())
+    cycle = asyncio.create_task(
+        execution._run_cycle(
+            MagicMock(), coordinator, "root", input_data="task", run_config=MagicMock(),
+            context={}, max_turns=5, session=None, interactive=True, event_sink=None, hooks=None,
+        )
+    )
+    await coordinator.attach_runtime("root", task=cycle)
+    await started.wait()
+    coordinator.fail_scan(AuditUnavailableError("audit unavailable"))
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        await asyncio.wait_for(cycle, timeout=1)
+
+
+@pytest.mark.asyncio
 async def test_root_rechecks_audit_failure_during_watcher_cleanup() -> None:
     coordinator = AgentCoordinator()
 
