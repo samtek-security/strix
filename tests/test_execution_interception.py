@@ -21,6 +21,7 @@ from strix.core.interception import (
     ASK_DEADLINE_AT_KEY,
     ASK_TIMEOUT_SECONDS_KEY,
     INTERCEPTION_RULES_KEY,
+    AuditUnavailableError,
     InterceptionDecision,
     InterceptionRule,
 )
@@ -69,7 +70,7 @@ class _ScriptedGateway:
         self.closed: list[str] = []
         self.expired: list[dict[str, Any]] = []
 
-    def record_expired_ask(self, **kwargs: Any) -> None:
+    async def record_expired_ask(self, **kwargs: Any) -> None:
         self.expired.append(kwargs)
 
     async def request(
@@ -290,24 +291,68 @@ async def test_no_budget_left_denies_at_once_without_opening_an_approval(budget:
 
 
 @pytest.mark.asyncio
-async def test_expired_ask_denies_when_recording_fails() -> None:
+async def test_expired_ask_stops_when_recording_fails() -> None:
     class FailingGateway(_ScriptedGateway):
-        def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
+        async def record_expired_ask(self, **kwargs: Any) -> None:  # noqa: ARG002
             raise OSError("broker unavailable")
 
     gateway = FailingGateway([])
-    outcome = await _wait_for_human_decision(
-        gateway,
-        decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
-        tool_name="exec_command",
-        input_text="{}",
-        timeout=0,
-        report=None,
-    )
+    with pytest.raises(AuditUnavailableError, match="timeout audit unavailable") as caught:
+        await _wait_for_human_decision(
+            gateway,
+            decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+            tool_name="exec_command",
+            input_text="{}",
+            timeout=0,
+            report=None,
+        )
 
-    assert outcome == "denied"
+    assert isinstance(caught.value.__cause__, OSError)
     assert gateway.requests == []
     assert gateway.polls == 0
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_waits_for_durable_handoff_before_rejecting() -> None:
+    entered, persisted = asyncio.Event(), asyncio.Event()
+
+    class WaitingGateway(_ScriptedGateway):
+        async def record_expired_ask(self, **kwargs: Any) -> None:
+            entered.set()
+            await persisted.wait()
+            await super().record_expired_ask(**kwargs)
+
+    gateway = WaitingGateway([])
+    item = _item()
+    stream = _FakeInterruptedStream(interruptions=[item])
+    context = {
+        INTERCEPTION_RULES_KEY: [_ask_rule()],
+        APPROVAL_GATEWAY_KEY: gateway,
+        ASK_TIMEOUT_SECONDS_KEY: 0,
+    }
+    task = asyncio.create_task(_resolve_interruptions(stream, context=context, report=None))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    assert not task.done()
+    assert stream._state.rejected == []
+    persisted.set()
+    state = await asyncio.wait_for(task, timeout=2)
+    assert [rejected for rejected, _ in state.rejected] == [item]
+    assert len(gateway.expired) == 1
+
+
+@pytest.mark.asyncio
+async def test_expired_ask_stops_if_gateway_cannot_record() -> None:
+    gateway = _ScriptedGateway([])
+    gateway.record_expired_ask = None  # type: ignore[method-assign, assignment]
+    with pytest.raises(AuditUnavailableError, match="cannot durably record"):
+        await _wait_for_human_decision(
+            gateway,
+            decision=InterceptionDecision(rule=_ask_rule(), action="ask"),
+            tool_name="exec_command",
+            input_text="{}",
+            timeout=0,
+            report=None,
+        )
 
 
 @pytest.mark.asyncio
