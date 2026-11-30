@@ -113,6 +113,7 @@ class AgentCoordinator:
         self._snapshot_run_id: str | None = None
         self._protected_inflight: set[str] = set()
         self.is_shutting_down = False
+        self.shutdown_requested = False
         self.fatal_error: BaseException | None = None
         self.fatal_error_event = asyncio.Event()
         self.root_task: asyncio.Task[Any] | None = None
@@ -163,6 +164,11 @@ class AgentCoordinator:
         self._snapshot_run_id = binding[1] if binding else None
         self._snapshot_protected = protected
         self._snapshot_path = path
+
+    def request_shutdown(self) -> None:
+        self.shutdown_requested = True
+        for runtime in self.runtimes.values():
+            runtime.wake.set()
 
     def mark_shutting_down(self) -> None:
         self.is_shutting_down = True
@@ -587,7 +593,8 @@ class AgentCoordinator:
         while True:
             async with self._lock:
                 if (
-                    self.statuses.get(agent_id) != "budget_paused"
+                    self.shutdown_requested
+                    or self.statuses.get(agent_id) != "budget_paused"
                     or self._budget_stopped
                     or (self._reserve_stopped and self.parent_of.get(agent_id) is not None)
                 ):
@@ -894,7 +901,13 @@ class AgentCoordinator:
                 stopped_headless = (
                     not runtime.resumable and self.statuses.get(agent_id) in TERMINAL_STATUSES
                 )
-                if self._budget_stopped or reserve_exit or pending_ready or stopped_headless:
+                if (
+                    self.shutdown_requested
+                    or self._budget_stopped
+                    or reserve_exit
+                    or pending_ready
+                    or stopped_headless
+                ):
                     return True
                 wake = runtime.wake
                 wake.clear()

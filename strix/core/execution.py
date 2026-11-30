@@ -786,6 +786,8 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
         return result
 
     while True:
+        if coordinator.shutdown_requested:
+            raise asyncio.CancelledError
         resumed_budget = await coordinator.wait_for_restored_budget(agent_id)
         if resumed_budget:
             woke = True
@@ -796,6 +798,8 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
             except asyncio.CancelledError:
                 return result
 
+        if coordinator.shutdown_requested:
+            raise asyncio.CancelledError
         if coordinator.budget_stopped:
             await coordinator.set_status(agent_id, "stopped")
             raise BudgetExceededError("scan budget reached")
@@ -1386,6 +1390,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
 
                 if coordinator.fatal_error is not None:
                     raise coordinator.fatal_error  # noqa: TRY301
+                if coordinator.shutdown_requested:
+                    raise asyncio.CancelledError  # noqa: TRY301
                 if not getattr(stream, "interruptions", None):
                     break
                 # The SDK paused this turn for one or more gated tool calls (see

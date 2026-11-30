@@ -451,6 +451,8 @@ async def _run_root_until_fatal(
         if isinstance(exc, AuditUnavailableError):
             coordinator.fail_scan(exc)
     finally:
+        if not root.done():
+            coordinator.request_shutdown()
         for task in (root, fatal):
             if not task.done() and not task.cancelling():
                 task.cancel()
