@@ -406,6 +406,19 @@ def _sign_in_view(url: str, login_url: str, target_url: str = "") -> bool:
                 and any(_SIGN_IN_HOST_LABEL_RE.fullmatch(label) for label in host.split("."))))
 
 
+def _chain_on_origin(log: str, target_url: str) -> bool:
+    """Every document the probe loaded is on the target's origin (scheme, host and port)."""
+    try:
+        documents = json.loads(log)["data"]["requests"]
+        target = _page_of(target_url)
+        if target is None or not isinstance(documents, list) or not documents:
+            return False
+        pages = [_page_of(d["url"]) for d in documents]
+        return all(page is not None and page[:3] == target[:3] for page in pages)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _redirected_to_login(log: str, login_url: str, target_url: str = "") -> bool:
     try:
         documents = json.loads(log)["data"]["requests"]
@@ -760,21 +773,27 @@ async def _verify(
                       and 200 <= status < 400 and _page_of(url) == _page_of(target_url)
                       and _fragment(url) == _fragment(target_url)
                       and kind == "element_present" and success_ok is True)
+        # Positive proof only: the probe lands when it can show it reached the protected
+        # target signed in, never because it failed to spot a sign-in screen.
         final_page, target_page = _page_of(url), _page_of(target_url)
-        # A target without a fragment may settle on any hash route; the login check covers
-        # a hash route back to the login page.
-        target_route = _route(target_url)
-        same_target = bool(final_page and target_page and final_page[:3] == target_page[:3]
-                           and _route(url)[0] == target_route[0]
-                           and (not urlsplit(target_url).fragment or _route(url) == target_route))
+        on_target = bool(final_page and target_page and final_page[:3] == target_page[:3]
+                         and _route(url)[0] == _route(target_url)[0]
+                         and final_page[4] == target_page[4]
+                         and _fragment(url) == _fragment(target_url))
+        checks["probe_chain_on_target_origin"] = _chain_on_origin(log, target_url)
+        checks["probe_on_target"] = on_target
+        # Only a page element the operator named can show the session on the landing itself.
+        checks["probe_success_element_declared"] = kind == "element_present" and bool(val)
         form_absent = await visible_sign_in_form(session, session_name) is False
         probe_ok = bool(ok and got and status is not None and 200 <= status < 300
-                        and status_matches and same_target
+                        and status_matches and on_target
+                        and checks["probe_chain_on_target_origin"]
+                        and checks["probe_success_element_declared"]
                         and not _sign_in_view(url, _text(flow, "login_url"), target_url)
                         and not _redirected_to_login(log, _text(flow, "login_url"), target_url)
                         and not _is_known_provider_url(url, flow)
                         and _landing_in_scope(url, flow) and form_absent)
-        if probe_ok and kind == "element_present" and val:
+        if probe_ok:
             fresh, snapshot = await _run(session, *browser, "snapshot", "-i")
             probe_ok = fresh and val.lower() in snapshot.lower()
     checks["protected_probe"] = probe_ok
