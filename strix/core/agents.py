@@ -63,6 +63,7 @@ class AgentRuntime:
     # later message. A non-interactive loop returns instead, so once such an
     # agent is terminal nothing will ever read its mailbox again.
     resumable: bool = True
+    guard_stopped_start: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     mailbox: list[dict[str, Any]] = field(default_factory=list)
     user_wake_required: bool = False
@@ -449,11 +450,14 @@ class AgentCoordinator:
         interrupt_on_message: bool | None = None,
         resumable: bool | None = None,
         unsettled: bool = False,
+        guard_stopped_start: bool = False,
     ) -> None:
         async with self._lock:
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if unsettled:
                 runtime.turn_settled.clear()
+            if guard_stopped_start:
+                runtime.guard_stopped_start = True
             if session is not None:
                 runtime.session = session
             if task is not None:
@@ -472,9 +476,13 @@ class AgentCoordinator:
     async def start_cycle(self, agent_id: str) -> bool:
         """Claim a cycle without reviving an agent stopped during setup."""
         async with self._lock:
+            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if self.statuses.get(agent_id) not in {"running", "waiting"}:
+                if runtime.guard_stopped_start:
+                    runtime.turn_settled.set()
                 return False
-            self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
+            runtime.guard_stopped_start = False
+            runtime.turn_settled.clear()
             self._set_running_locked(agent_id)
         await self._maybe_snapshot()
         return True
