@@ -4,6 +4,7 @@
 import logging
 import shutil
 import sys
+from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -189,6 +190,18 @@ def check_docker_installed() -> None:
     logger.debug("Docker CLI present")
 
 
+def _pull_image(client: Any, image: str, status: Any) -> None:
+    from docker.errors import DockerException
+
+    layers_info: dict[str, str] = {}
+    last_update = ""
+    for line in client.api.pull(image, stream=True, decode=True):
+        last_update = process_pull_line(line, layers_info, status, last_update)
+    # Docker streams some pull failures as records rather than raising.
+    if not image_exists(client, image):
+        raise DockerException(f"pull finished without {image}")
+
+
 def pull_docker_image() -> None:
     from docker.errors import DockerException
 
@@ -209,11 +222,7 @@ def pull_docker_image() -> None:
 
     with console.status("[bold cyan]Downloading image layers...", spinner="dots") as status:
         try:
-            layers_info: dict[str, str] = {}
-            last_update = ""
-
-            for line in client.api.pull(image, stream=True, decode=True):
-                last_update = process_pull_line(line, layers_info, status, last_update)
+            _pull_image(client, image, status)
 
         except DockerException as e:
             logger.debug("Failed to pull docker image %s", image, exc_info=True)
