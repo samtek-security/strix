@@ -9,7 +9,6 @@ review what's been filed so far across the whole scan.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import re
@@ -31,6 +30,8 @@ from strix.tools.reporting.proof_signal import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from strix.report.state import ReportState
 
 
@@ -938,10 +939,6 @@ def _report_by_id(report_id: str) -> dict[str, Any]:
     return next((r for r in reports if r.get("id") == report_id), {})
 
 
-def _cited_ids(report_id: str) -> list[str]:
-    return list(_report_by_id(report_id).get("http_exchange_ids") or [])
-
-
 async def _capture_added_proof(
     ctx: RunContextWrapper, report_id: str, added: list[str], versions: dict[str, int]
 ) -> None:
@@ -976,12 +973,14 @@ def _do_update(
     agent_name: str | None = None,
     signal_checked_against: tuple[str, int] | None = None,
     proof_checked_revision: int | None = None,
+    on_saved: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Apply an agent's own revision to a report it can name.
 
     Editing a finding is its own operation and the only way a filed finding
     changes. Deduplication never reaches this path: it only decides whether a
-    new candidate is a finding already on file.
+    new candidate is a finding already on file. ``on_saved`` reads the saved
+    report before any other revision or merge can land on it.
     """
     report_id = (report_id or "").strip()
     changes, rejection = _read_revision(report_id, update_reason, fields)
@@ -1004,26 +1003,29 @@ def _do_update(
         # Written with the revision, so a demotion never trails the content it judges.
         changes.update(proof)
 
-    try:
-        updated = report_state.update_vulnerability_report(
-            report_id,
-            changes,
-            update_reason=update_reason,
-            updated_by_agent_id=agent_id,
-            updated_by_agent_name=agent_name,
-            signal_checked_against=signal_checked_against,
-            proof_checked_revision=proof_checked_revision,
-        )
-    except Exception as e:
-        logger.exception("update_vulnerability_report persistence failed")
-        if isinstance(e, ReportRevisionRollbackError):
-            error = f"Failed to revise report '{report_id}': {e!s}; inspect and retry."
-        else:
-            error = (
-                f"Failed to revise report '{report_id}': {e!s}. "
-                "The report still carries its previous content; retry the update."
+    with report_state._revision_lock:
+        try:
+            updated = report_state.update_vulnerability_report(
+                report_id,
+                changes,
+                update_reason=update_reason,
+                updated_by_agent_id=agent_id,
+                updated_by_agent_name=agent_name,
+                signal_checked_against=signal_checked_against,
+                proof_checked_revision=proof_checked_revision,
             )
-        return {"success": False, "error": error, "report_id": report_id}
+        except Exception as e:
+            logger.exception("update_vulnerability_report persistence failed")
+            if isinstance(e, ReportRevisionRollbackError):
+                error = f"Failed to revise report '{report_id}': {e!s}; inspect and retry."
+            else:
+                error = (
+                    f"Failed to revise report '{report_id}': {e!s}. "
+                    "The report still carries its previous content; retry the update."
+                )
+            return {"success": False, "error": error, "report_id": report_id}
+        if updated is not None and on_saved is not None:
+            on_saved(updated)
     if updated is None:
         known = [r.get("id") for r in report_state.get_existing_vulnerabilities()]
         if report_id not in known:
@@ -2273,11 +2275,15 @@ async def update_vulnerability_report(
 
         state = get_global_report_state()
         revision = None
+        cited_before: list[str] = []
         if state is not None:
+            # One read: the update applies only at this revision, so these are the citations
+            # it replaces.
             with state._revision_lock:
                 report = _stored_report((report_id or "").strip())
                 if report is not None:
                     revision = len(report.get("update_history") or [])
+                    cited_before = list(report.get("http_exchange_ids") or [])
         checked, rejection = await _check_revised_signal(
             ctx, report_id, proof_signal, http_exchange_ids, authz_bypass
         )
@@ -2299,7 +2305,25 @@ async def update_vulnerability_report(
             )
 
         agent_id, agent_name = _caller_identity(ctx)
-        cited_before = _cited_ids(report_id)
+        pending: list[str] = []
+        versions: dict[str, int] = {}
+
+        def retain_from(saved_report: dict[str, Any]) -> None:
+            # Runs under the write's lock, so a merge cannot land between the write and this read.
+            nonlocal pending, versions
+            if state is None:
+                return
+            saved = state.proof_captures.get(saved_report["id"], {})
+            cited_after = list(saved_report.get("http_exchange_ids") or [])
+            if cited_after != cited_before:
+                pending = [item for item in cited_after if item not in cited_before]
+            elif proof:
+                pending = [item for item in cited_after if not saved.get(item, {}).get("request")]
+            versions = {
+                item: state._citation_versions.get((saved_report["id"], item), 0)
+                for item in pending
+            }
+
         result = await asyncio.to_thread(
             _do_update,
             signal_checked_against=checked,
@@ -2310,21 +2334,10 @@ async def update_vulnerability_report(
             proof=proof,
             agent_id=agent_id,
             agent_name=agent_name,
+            on_saved=retain_from,
         )
-        with state._revision_lock if state is not None else contextlib.nullcontext():
-            cited_after = _cited_ids(report_id)
+        if not result.get("success"):
             pending = []
-            versions: dict[str, int] = {}
-            if state is not None and result.get("success"):
-                saved = state.proof_captures.get(report_id, {})
-                if cited_after != cited_before:
-                    pending = [item for item in cited_after if item not in cited_before]
-                elif proof:
-                    pending = [
-                        item for item in cited_after if not saved.get(item, {}).get("request")
-                    ]
-                versions = {item: state._citation_versions.get((report_id, item), 0)
-                            for item in pending}
     if pending:
         await _capture_added_proof(ctx, report_id, pending, versions)
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
