@@ -731,6 +731,20 @@ def test_protected_target_refuses_query_selected_sign_in_view(view: str) -> None
     assert _run(browser, "url_contains:/dashboard")["authenticated"] is False
 
 
+@pytest.mark.parametrize("provider", ["https://login.partner.test/", "https://signin.partner.test/start"])
+def test_redirect_through_unknown_provider_host_is_refused(provider: str) -> None:
+    class ProviderHop(FakeBrowser):
+        def _browser(self, args: tuple[str, ...]) -> _Result:
+            result = super()._browser(args)
+            if args[:2] == ("open", TARGET):
+                request = self.requests[-1]["requestId"]
+                self.requests.insert(-1, {"url": provider, "requestId": request, "status": 302})
+            return result
+
+    assert ap._sign_in_view(provider, LOGIN) is True
+    assert _run(ProviderHop(), "element_present:Sign out")["authenticated"] is False
+
+
 def test_protected_target_refuses_different_hash_route() -> None:
     target = TARGET + "/#/settings"
     browser = FakeBrowser(redirects={target: TARGET + "/#/home"})

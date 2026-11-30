@@ -388,9 +388,9 @@ def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
 
 
 def _sign_in_view(url: str, login_url: str) -> bool:
-    """The login page, or a sign-in view a query selects (``/?view=login``, ``/#/?view=login``)."""
-    parts = urlsplit(url or "")
-    return _on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(f"{parts.query}#{parts.fragment}"))
+    """The login page, or any URL that names sign-in: an identity provider's host
+    (``login.idp.test``), or a view a query selects (``/?view=login``, ``/#/?view=login``)."""
+    return _on_login_page(url, login_url) or bool(_LOGIN_PAGE_RE.search(url or ""))
 
 
 def _redirected_to_login(log: str, login_url: str) -> bool:
