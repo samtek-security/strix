@@ -2002,3 +2002,59 @@ async def test_audit_failure_overrides_root_error_during_cleanup() -> None:
 
     with pytest.raises(AuditUnavailableError, match="audit unavailable"):
         await runner._run_root_until_fatal(coordinator, root(), "root")
+
+
+@pytest.mark.asyncio
+async def test_interrupted_stream_attachment_cancels_and_joins_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    attaching = asyncio.Event()
+    settled = asyncio.Event()
+
+    async def background() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            settled.set()
+
+    class Stream:
+        def __init__(self) -> None:
+            self.run_loop_task = asyncio.create_task(background())
+
+        def cancel(self, mode: str) -> None:
+            assert mode == "immediate"
+            self.run_loop_task.cancel()
+
+    stream = Stream()
+    monkeypatch.setattr(execution.Runner, "run_streamed", lambda *_a, **_kw: stream)
+
+    async def attach(*_args: Any) -> None:
+        attaching.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(coordinator, "attach_stream", attach)
+    cycle = asyncio.create_task(
+        execution._run_cycle(
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=None,
+            interactive=False,
+            event_sink=None,
+            hooks=None,
+        )
+    )
+    await attaching.wait()
+    await asyncio.sleep(0)
+    cycle.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cycle
+    assert settled.is_set()
+    assert stream.run_loop_task.done()

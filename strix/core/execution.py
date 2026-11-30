@@ -1244,6 +1244,17 @@ async def _run_cycle_parked(
         return None
 
 
+async def _cancel_stream(stream: Any) -> None:
+    stream.cancel(mode="immediate")
+    tasks = [
+        task
+        for name in ("run_loop_task", "_input_guardrails_task", "_output_guardrails_task")
+        if isinstance(task := getattr(stream, name, None), asyncio.Task)
+    ]
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def _run_cycle(  # noqa: PLR0912, PLR0915
     agent: Any,
     coordinator: AgentCoordinator,
@@ -1297,7 +1308,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             report = context.get("status_sink")
             report = report if callable(report) else None
             while True:
-                await coordinator.attach_stream(agent_id, stream)
+                try:
+                    await coordinator.attach_stream(agent_id, stream)
+                except BaseException:
+                    await _cancel_stream(stream)
+                    raise
                 try:
                     try:
                         async for event in stream.stream_events():
@@ -1332,6 +1347,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             agent_id,
                             exc_info=True,
                         )
+                except asyncio.CancelledError:
+                    await _cancel_stream(stream)
+                    raise
                 finally:
                     await coordinator.detach_stream(agent_id, stream)
 
