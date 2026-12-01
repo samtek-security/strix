@@ -1259,36 +1259,6 @@ async def test_gateway_required_lookup_has_full_shared_deadline(
     assert "not found" in reason
 
 
-async def test_stale_capture_result_cannot_overwrite_readded_capture(
-    state: ReportState, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    calls = 0
-
-    async def fetch(_ctx: Any, request_id: str, *, require_integrity: bool = False) -> Any:
-        nonlocal calls
-        assert require_integrity
-        if request_id == _OTHER:
-            calls += 1
-            if calls == 1:
-                entered.set()
-                await release.wait()
-                return None, None
-        return "GET /new", "HTTP/1.1 200 OK"
-
-    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
-    first = asyncio.create_task(_update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD]))["success"]
-        assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))["success"]
-        assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "GET /new"
-    finally:
-        release.set()
-        await first
-    assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "GET /new"
-
 async def test_gateway_missing_lookup_runs_while_another_stalls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1306,57 +1276,6 @@ async def test_gateway_missing_lookup_runs_while_another_stalls(
     ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
     assert ids is None
     assert "not found" in reason
-
-async def test_appending_capture_does_not_refetch_existing_pair(
-    state: ReportState, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    state.proof_captures["vuln-0001"] = {
-        _GOOD: {"request": "old request", "response": "old response"},
-    }
-    fetched = []
-
-    async def fetch(_ctx: Any, request_id: str, *, require_integrity: bool = False) -> Any:
-        assert require_integrity
-        fetched.append(request_id)
-        return "new request", "new response"
-
-    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
-    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
-    assert result["success"] is True
-    assert fetched == [_OTHER]
-    assert state.proof_captures["vuln-0001"][_GOOD]["request"] == "old request"
-
-
-async def test_same_ids_revalidation_reschedules_pending_capture(
-    state: ReportState, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    calls = 0
-
-    async def fetch(_ctx: Any, request_id: str, *, require_integrity: bool = False) -> Any:
-        nonlocal calls
-        assert require_integrity
-        if request_id == _OTHER:
-            calls += 1
-            if calls == 1:
-                entered.set()
-                await release.wait()
-                return None, None
-        return "request", "response"
-
-    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
-    first = asyncio.create_task(_update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        result = await _update({_GOOD, _OTHER}, poc_description="Revalidated steps")
-        assert result["success"] is True
-        assert calls == 2
-    finally:
-        release.set()
-        await first
-    assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "request"
-
 
 async def test_merge_rechecks_changed_report_and_keeps_new_proof(state: ReportState) -> None:
     report = state.vulnerability_reports[0]
@@ -1460,3 +1379,51 @@ async def test_capture_retention_reads_the_revision_it_wrote(
     assert state.vulnerability_reports[0]["http_exchange_ids"] == [_GOOD, third, _OTHER]
     assert state.vulnerability_reports[0]["update_history"][-1]["kind"] == "proof_merge"
     assert retained == [([third], {third: 1})]
+
+
+def _fetches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    fetched: list[str] = []
+
+    async def fetch(_ctx: Any, request_id: str, **_kwargs: Any) -> Any:
+        fetched.append(request_id)
+        return "new request", "new response"
+
+    monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
+    return fetched
+
+
+async def test_an_update_records_a_newly_cited_exchange_unavailable_without_fetching(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state.proof_captures["vuln-0001"] = {
+        _GOOD: {"request": "old request", "response": "old response"},
+    }
+    fetched = _fetches(monkeypatch)
+    result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
+    assert result["success"] is True
+    assert fetched == []
+    assert state.proof_captures["vuln-0001"] == {
+        _GOOD: {"request": "old request", "response": "old response"},
+        _OTHER: {"unavailable": "the exchange could not be fetched"},
+    }
+
+
+async def test_a_resumed_reports_evidence_link_survives_an_update(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A resumed run holds no capture bytes in memory, while the host still holds the stored
+    # evidence link for _GOOD; any entry written for _GOOD would make the host drop that link.
+    kept: list[tuple[str, dict[str, str]]] = []
+    keep = state.keep_proof_capture
+
+    def watch(report_id: str, exchange_id: str, entry: dict[str, str]) -> None:
+        kept.append((exchange_id, entry))
+        keep(report_id, exchange_id, entry)
+
+    monkeypatch.setattr(state, "keep_proof_capture", watch)
+    fetched = _fetches(monkeypatch)
+    assert (await _update({_GOOD}, poc_description="Revalidated steps"))["success"] is True
+    assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))["success"]
+    assert fetched == []
+    assert kept == [(_OTHER, {"unavailable": "the exchange could not be fetched"})]
+    assert _GOOD not in state.proof_captures.get("vuln-0001", {})
