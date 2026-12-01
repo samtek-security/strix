@@ -714,6 +714,7 @@ async def create_agent(
     inherit_context: bool = True,
     skills: list[str] | None = None,
     class_key: str | None = None,
+    tier: Literal["large", "medium"] | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -762,6 +763,10 @@ async def create_agent(
             scan plan names one. Lower-case key exactly as the plan lists
             it. Every report the child (or its own children) files is
             recorded under it. Omit for work that spans classes.
+        tier: Model tier for the child. Omit to take the scan's default
+            for children. ``medium`` suits focused probing; ``large`` is
+            granted only when the scan allows it, and a child never runs
+            above its parent.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -810,6 +815,7 @@ async def create_agent(
             skills=skill_list,
             parent_history=parent_history,
             **({"class_key": key} if key else {}),
+            **({"tier": tier} if tier else {}),
         )
     except Exception as e:
         logger.exception("create_agent: scan runner failed to spawn child '%s'", name)
