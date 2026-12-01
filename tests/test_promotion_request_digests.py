@@ -487,3 +487,17 @@ def test_a_claim_joins_only_a_report_claiming_the_same_request(
     matched = {"request_digests": theirs} if theirs else {}
     assert _same_claimed_request({"request_digests": claim}, matched) is joins
     assert _same_claimed_request({"request_digests": None}, matched) is True
+
+
+def test_a_changed_capture_hash_drops_the_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    rs = ReportState("run")
+    report_id = _claimed_report(rs)
+    rs.vulnerability_reports[0]["capture_integrity_sha256"] = "a" * 64
+    same = rs.update_vulnerability_report(report_id, {"capture_integrity_sha256": "a" * 64})
+    assert same is None or "request_digests" in same
+    revised = rs.update_vulnerability_report(report_id, {"capture_integrity_sha256": "b" * 64})
+    assert revised is not None
+    assert "request_digests" not in revised and "evidence_source" not in revised

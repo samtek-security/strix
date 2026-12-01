@@ -696,6 +696,11 @@ class ReportState:
             and not (dependent in _PROOF_BOUND_FIELDS and fields.get("proof_signal"))
             and report.get(dependent) not in (None, "", [], {})
         }
+        # A new hash for the proving capture means the stored evidence was read under another one,
+        # so the receipt claim no longer describes it.
+        old_sha = report.get("capture_integrity_sha256")
+        if old_sha and changed.get("capture_integrity_sha256") not in (None, old_sha):
+            superseded.update(k for k in _CAPTURE_CLAIM if report.get(k) and k not in changed)
         if changed.get("proof_status") == "lead":
             superseded.update(key for key in _PROOF_BOUND_FIELDS if report.get(key))
             for key in _PROOF_BOUND_FIELDS:
