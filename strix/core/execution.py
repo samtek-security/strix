@@ -851,6 +851,24 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
             )
 
 
+def _tiered_child(
+    factory: Any,
+    run_config: RunConfig,
+    run_config_for: Callable[[str | None], RunConfig] | None,
+    *,
+    name: str,
+    skills: list[str],
+    tier: str | None,
+) -> tuple[Any, RunConfig]:
+    """The child agent and run config for a capped tier. Both follow the tier the coordinator
+    granted, never the one the agent asked for."""
+    if tier is None:
+        return factory(name=name, skills=skills), run_config
+    if run_config_for is None:
+        raise RuntimeError("STRIX_CHILD_MODEL_TIER is set, but this runner cannot apply a tier")
+    return factory(name=name, skills=skills, tier=tier), run_config_for(tier)
+
+
 async def spawn_child_agent(
     *,
     coordinator: AgentCoordinator,
@@ -867,6 +885,7 @@ async def spawn_child_agent(
     parent_history: list[Any],
     class_key: str | None = None,
     tier: str | None = None,
+    run_config_for: Callable[[str | None], RunConfig] | None = None,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -890,14 +909,16 @@ async def spawn_child_agent(
 
     try:
         await coordinator._maybe_snapshot()
-        child_agent = factory(name=name, skills=skills, **({"tier": granted} if granted else {}))
+        child_agent, child_config = _tiered_child(
+            factory, run_config, run_config_for, name=name, skills=skills, tier=granted
+        )
 
         await _start_child_runner(
             parent_ctx=parent_ctx,
             coordinator=coordinator,
             agents_db_path=agents_db_path,
             sessions_to_close=sessions_to_close,
-            run_config=run_config,
+            run_config=child_config,
             max_turns=max_turns,
             interactive=interactive,
             child_agent=child_agent,
@@ -946,6 +967,7 @@ async def respawn_subagents(
     parent_ctx: dict[str, Any],
     root_id: str,
     resume_instruction: str = "",
+    run_config_for: Callable[[str | None], RunConfig] | None = None,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> None:
@@ -987,13 +1009,15 @@ async def respawn_subagents(
 
             child_skills = list(md.get("skills") or [])
             tier = await coordinator.restored_tier(child_id)
-            child_agent = factory(name=name, skills=child_skills, **({"tier": tier} if tier else {}))
+            child_agent, child_config = _tiered_child(
+                factory, run_config, run_config_for, name=name, skills=child_skills, tier=tier
+            )
             await _start_child_runner(
                 parent_ctx=parent_ctx,
                 coordinator=coordinator,
                 agents_db_path=agents_db_path,
                 sessions_to_close=sessions_to_close,
-                run_config=run_config,
+                run_config=child_config,
                 max_turns=max_turns,
                 interactive=interactive,
                 child_agent=child_agent,

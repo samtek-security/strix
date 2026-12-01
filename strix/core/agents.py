@@ -449,7 +449,9 @@ class AgentCoordinator:
             self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
         return None
 
-    def _child_tier_locked(self, agent_id: str, parent_id: str | None, requested: str | None) -> Tier | None:
+    def _child_tier_locked(
+        self, agent_id: str, parent_id: str | None, requested: str | None
+    ) -> Tier | None:
         """The tier ``agent_id`` runs at: what it asked for, capped by the host's child tier and
         by its parent's tier. A request the cap lowers is logged."""
         if self.child_tier is None:
@@ -463,7 +465,9 @@ class AgentCoordinator:
         if requested is None:
             return TIERS[allowed]
         if requested not in TIERS or TIERS.index(requested) > allowed:
-            logger.warning("agent %s asked for tier %s; running at %s", agent_id, requested, TIERS[allowed])
+            logger.warning(
+                "agent %s asked for tier %s; running at %s", agent_id, requested, TIERS[allowed]
+            )
             return TIERS[allowed]
         return cast("Tier", requested)
 
@@ -471,7 +475,9 @@ class AgentCoordinator:
         """The tier a respawned agent resumes at: its recorded tier under today's cap."""
         async with self._lock:
             md = self.metadata.setdefault(agent_id, {})
-            granted = self._child_tier_locked(agent_id, self.parent_of.get(agent_id), md.pop("tier", None))
+            granted = self._child_tier_locked(
+                agent_id, self.parent_of.get(agent_id), md.pop("tier", None)
+            )
             if granted:
                 md["tier"] = granted
             return granted
