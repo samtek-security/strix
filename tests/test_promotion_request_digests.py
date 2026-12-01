@@ -20,7 +20,7 @@ from agents.tool_context import ToolContext
 
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as ex
-from strix.tools.reporting.tool import create_vulnerability_report
+from strix.tools.reporting.tool import _same_claimed_request, create_vulnerability_report
 
 
 if TYPE_CHECKING:
@@ -207,34 +207,56 @@ async def test_an_unverified_capture_carries_no_claim(
     assert host == []
 
 
-class _SwappedOnFirstRead(_Gateway):
-    """The read that supplies the evidence fails its hash; every later read verifies."""
+class _Reads(_Gateway):
+    """A gateway whose reads verify, or carry a hash, as scripted per read; later reads verify."""
 
-    def __init__(self) -> None:
+    def __init__(self, script: list[tuple[bool, str]]) -> None:
         super().__init__()
+        self.script = script
         self.reads = 0
 
     async def view_request(self, request_id: str, *, part: str = "request") -> Any:
-        self.reads += 1
         got = await super().view_request(request_id, part=part)
-        got.integrity_verified = self.reads > 1
+        if self.reads < len(self.script):
+            got.integrity_verified, got.integrity_sha256 = self.script[self.reads]
+        self.reads += 1
         return got
 
 
 @pytest.mark.asyncio
-async def test_evidence_from_an_unverified_read_carries_no_claim(
-    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "script",
+    [
+        [(False, _SHA), (False, _SHA)],  # the evidence reads never verify
+        [(True, "f" * 64)],  # the evidence read verified a different hash
+    ],
+)
+async def test_evidence_not_bound_to_the_checked_hash_files_a_lead(
+    script: list[tuple[bool, str]],
+    host: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    gateway = _SwappedOnFirstRead()
+    gateway = _Reads(script)
     out, rs = await _promote(gateway, tmp_path, monkeypatch)
     assert out["verdict"] == "lead", out
     assert "integrity could not be verified" in out["reason"]
     report = rs.vulnerability_reports[0]
-    assert gateway.reads > 1, "the proof read verified"
     assert report["proof_status"] == "lead"
     assert "evidence_source" not in report and "request_digests" not in report
     assert "capture_integrity_sha256" not in report and "http_exchange_ids" not in report
     assert host == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("host")
+async def test_a_transient_evidence_read_failure_is_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, rs = await _promote(_Reads([(False, _SHA)]), tmp_path, monkeypatch)
+    assert out["verdict"] == "exploited", out
+    report = rs.vulnerability_reports[0]
+    assert report["evidence_source"] == "gateway_capture" and "request_digests" in report
 
 
 @pytest.mark.asyncio
@@ -437,3 +459,31 @@ def test_a_standalone_claim_lasts_while_its_trigger_is_cited(
     swapped = rs.update_vulnerability_report(report_id, {"http_exchange_ids": ["other"]})
     assert swapped is not None
     assert "evidence_source" not in swapped
+
+
+def test_rewording_the_poc_keeps_the_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    rs = ReportState("run")
+    report_id = _claimed_report(rs)
+    revised = rs.update_vulnerability_report(report_id, {"poc_description": "Reworded."})
+    assert revised is not None
+    assert revised["evidence_source"] == "gateway_capture" and "request_digests" in revised
+    moved = rs.update_vulnerability_report(report_id, {"endpoint": "/y"})
+    assert moved is not None and "request_digests" not in moved
+
+
+@pytest.mark.parametrize(
+    ("theirs", "joins"),
+    [
+        (None, False),
+        ({"path": "1" * 64, "query": "9" * 64, "capture_id": "old"}, False),
+        ({"path": "1" * 64, "query": "2" * 64, "capture_id": "old"}, True),
+    ],
+)
+def test_a_claim_joins_only_a_report_claiming_the_same_request(
+    theirs: dict[str, str] | None, joins: bool
+) -> None:
+    claim = {"path": "1" * 64, "query": "2" * 64, "capture_id": "new"}
+    matched = {"request_digests": theirs} if theirs else {}
+    assert _same_claimed_request({"request_digests": claim}, matched) is joins
+    assert _same_claimed_request({"request_digests": None}, matched) is True

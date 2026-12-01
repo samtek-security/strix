@@ -1174,6 +1174,22 @@ def _same_identity(candidate: dict[str, Any], cwe: str | None, matched: dict[str
     return mine is not None and mine == origin_of(matched.get("target"))
 
 
+def _same_claimed_request(proof: dict[str, Any], matched: dict[str, Any]) -> bool:
+    """Whether a promotion's receipt claim may join the matched report.
+
+    Endpoints are compared after redaction, so two requests can share a displayed endpoint. A
+    claim joins only a report whose own claim states the same path and query; otherwise the
+    promotion files on its own rather than lend its receipt to another request.
+    """
+    claim = proof.get("request_digests")
+    if not isinstance(claim, dict):
+        return True
+    theirs = matched.get("request_digests")
+    return isinstance(theirs, dict) and all(
+        claim.get(k) is not None and claim.get(k) == theirs.get(k) for k in ("path", "query")
+    )
+
+
 def _merge_stronger_proof(
     report_state: Any,
     existing: list[dict[str, Any]],
@@ -1206,7 +1222,9 @@ def _merge_stronger_proof(
             if current is None or not _proof_is_stronger(proof.get("proof_status"), current):
                 conflict = {"success": False, "retriable": True, "error": "Report changed; retry."}
                 return conflict, None
-            if not _same_identity(report_fields, report_fields.get("cwe"), current):
+            if not _same_identity(
+                report_fields, report_fields.get("cwe"), current
+            ) or not _same_claimed_request(proof, current):
                 return None, duplicate_id
             merged = report_state.merge_proof_into_report(
                 duplicate_id,

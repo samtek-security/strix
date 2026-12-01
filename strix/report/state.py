@@ -163,9 +163,10 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "severity": ("severity_change_conditions",),
     "cvss": ("cvss_breakdown",),
     "code_locations": ("fix_verification",),
+    # The receipt claim is about the request, so rewording the PoC leaves it in place.
+    **dict.fromkeys(("poc_description", "poc_script_code"), _PROOF_BOUND_FIELDS),
     **dict.fromkeys(
-        ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
-        (*_PROOF_BOUND_FIELDS, *_CAPTURE_CLAIM),
+        ("target", "endpoint", "method", "evidence"), (*_PROOF_BOUND_FIELDS, *_CAPTURE_CLAIM)
     ),
     "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
     # The hash and capture time belong to the cited capture, so a revision that replaces the
