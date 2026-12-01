@@ -18,6 +18,7 @@ import inspect
 import io
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -41,7 +42,7 @@ from strix.config.models import (
     uses_chat_completions_tool_schema,
 )
 from strix.config.settings import DEFAULT_MAX_TURNS
-from strix.core.agents import AgentCoordinator, BudgetPolicy
+from strix.core.agents import AgentCoordinator, BudgetPolicy, parse_child_tier
 from strix.core.execution import (
     respawn_subagents,
     run_agent_loop,
@@ -599,6 +600,12 @@ async def _run_scan(
 
     if not isinstance(interception_deny_first, bool):
         raise ValueError("interception_deny_first must be a boolean")  # noqa: TRY004
+    # Checked before the scan log opens or anything runs. The child factory cannot build a
+    # tiered agent yet, so a cap is refused rather than failing at the first child.
+    if parse_child_tier(os.environ.get("STRIX_CHILD_MODEL_TIER")) is not None or (
+        coordinator is not None and coordinator.child_tier is not None
+    ):
+        raise ValueError("STRIX_CHILD_MODEL_TIER is set, but this runtime cannot apply model tiers")
 
     def report(phase: str) -> None:
         if status_sink is not None:

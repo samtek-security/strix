@@ -13,8 +13,8 @@ import pytest
 from agents import RunConfig
 from agents.tool_context import ToolContext
 
-from strix.core import execution
-from strix.core.agents import AgentCoordinator
+from strix.core import execution, runner
+from strix.core.agents import AgentCoordinator, parse_child_tier
 from strix.tools.agents_graph.tools import create_agent
 
 
@@ -53,18 +53,14 @@ def _config_for(tier: str | None) -> RunConfig:
     return RunConfig(workflow_name=f"{tier}-config")
 
 
-async def _coordinator(monkeypatch: pytest.MonkeyPatch, tier: str | None) -> AgentCoordinator:
-    if tier is None:
-        monkeypatch.delenv("STRIX_CHILD_MODEL_TIER", raising=False)
-    else:
-        monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", tier)
-    coordinator = AgentCoordinator()
+async def _coordinator(tier: str | None) -> AgentCoordinator:
+    coordinator = AgentCoordinator(child_tier=tier)
     await coordinator.register("root", "root", None)
     return coordinator
 
 
 async def test_tiering_off_ignores_a_requested_tier(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, None)
+    coordinator = await _coordinator(None)
     result, built = await _spawn(coordinator, tmp_path, monkeypatch, "root", tier="large")
     assert "tier" not in coordinator.metadata[result["agent_id"]]
     assert built == [{"name": "specialist", "skills": []}]
@@ -73,7 +69,7 @@ async def test_tiering_off_ignores_a_requested_tier(tmp_path, monkeypatch):
 
 
 async def test_children_default_to_the_host_tier(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "medium")
+    coordinator = await _coordinator("medium")
     result, built = await _spawn(coordinator, tmp_path, monkeypatch, "root")
     assert coordinator.metadata[result["agent_id"]]["tier"] == "medium"
     assert built[0]["tier"] == "medium"
@@ -81,7 +77,7 @@ async def test_children_default_to_the_host_tier(tmp_path, monkeypatch):
 
 
 async def test_a_child_cannot_raise_its_own_tier(tmp_path, monkeypatch, caplog):
-    coordinator = await _coordinator(monkeypatch, "medium")
+    coordinator = await _coordinator("medium")
     with caplog.at_level(logging.WARNING, logger="strix.core.agents"):
         result, built = await _spawn(coordinator, tmp_path, monkeypatch, "root", tier="large")
     assert built[0]["tier"] == "medium"
@@ -91,18 +87,18 @@ async def test_a_child_cannot_raise_its_own_tier(tmp_path, monkeypatch, caplog):
 
 
 async def test_a_runner_that_cannot_apply_a_tier_refuses_the_child(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "medium")
+    coordinator = await _coordinator("medium")
     with pytest.raises(RuntimeError, match="cannot apply a tier"):
         await _spawn(coordinator, tmp_path, monkeypatch, "root", run_config_for=None)
     assert list(coordinator.statuses) == ["root"]
 
 
-async def test_a_resume_that_cannot_apply_a_tier_changes_no_saved_state(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "large")
+async def test_a_resume_that_cannot_apply_a_tier_changes_no_saved_state(tmp_path):
+    coordinator = await _coordinator("large")
     await coordinator.register_specialist(
         "a", "a", "root", task="t", skills=[], class_key=None, tier="medium"
     )
-    restored = await _coordinator(monkeypatch, "medium")
+    restored = await _coordinator("medium")
     await restored.restore(json.loads(json.dumps(await coordinator.snapshot())))
     with pytest.raises(RuntimeError, match="cannot apply a tier"):
         await execution.respawn_subagents(
@@ -121,7 +117,7 @@ async def test_a_resume_that_cannot_apply_a_tier_changes_no_saved_state(tmp_path
 
 
 async def test_a_cheaper_request_is_honoured_and_binds_grandchildren(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "large")
+    coordinator = await _coordinator("large")
     child, _ = await _spawn(coordinator, tmp_path, monkeypatch, "root", tier="medium")
     assert child["tier"] == "medium"
     grandchild, built = await _spawn(
@@ -131,16 +127,35 @@ async def test_a_cheaper_request_is_honoured_and_binds_grandchildren(tmp_path, m
     assert built[0]["tier"] == "medium"
 
 
-def test_an_unknown_host_tier_refuses_the_run(monkeypatch):
-    monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", "xl")
+def test_an_unknown_host_tier_is_refused():
     with pytest.raises(ValueError, match="STRIX_CHILD_MODEL_TIER"):
-        AgentCoordinator()
+        parse_child_tier("xl")
+    with pytest.raises(ValueError, match="STRIX_CHILD_MODEL_TIER"):
+        AgentCoordinator(child_tier="xl")
+    assert parse_child_tier(" Medium ") == "medium"
+    assert parse_child_tier("") is None
+
+
+@pytest.mark.parametrize("value", ["medium", "large", "xl"])
+async def test_the_runner_refuses_a_tier_cap_before_it_starts(monkeypatch, value):
+    def no_log(*_: Any) -> None:
+        raise AssertionError("the scan log opened")
+
+    monkeypatch.setattr(runner, "setup_scan_logging", no_log)
+    monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", value)
+    with pytest.raises(ValueError, match="STRIX_CHILD_MODEL_TIER"):
+        await runner.run_strix_scan(scan_config={}, image="unused")
+    monkeypatch.delenv("STRIX_CHILD_MODEL_TIER")
+    with pytest.raises(ValueError, match="cannot apply model tiers"):
+        await runner.run_strix_scan(
+            scan_config={}, image="unused", coordinator=AgentCoordinator(child_tier="medium")
+        )
 
 
 async def _respawned_tiers(
     snapshot: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch, tier: str | None
 ) -> dict[str, Any]:
-    restored = await _coordinator(monkeypatch, tier)
+    restored = await _coordinator(tier)
     await restored.restore(snapshot)
     built: dict[str, Any] = {}
     start = AsyncMock()
@@ -165,7 +180,7 @@ async def _respawned_tiers(
 
 
 async def test_a_respawned_child_keeps_its_tier(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "large")
+    coordinator = await _coordinator("large")
     await coordinator.register_specialist(
         "a", "a", "root", task="t", skills=[], class_key=None, tier="medium"
     )
@@ -179,7 +194,7 @@ async def test_a_respawned_child_keeps_its_tier(tmp_path, monkeypatch):
 
 
 async def test_resume_applies_todays_cap_to_a_recorded_tier(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "large")
+    coordinator = await _coordinator("large")
     await coordinator.register_specialist(
         "a", "a", "root", task="t", skills=[], class_key=None, tier="large"
     )
@@ -191,14 +206,14 @@ async def test_resume_applies_todays_cap_to_a_recorded_tier(tmp_path, monkeypatc
     assert await _respawned_tiers(snapshot, tmp_path, monkeypatch, None) == {"a": None}
 
 
-async def test_create_agent_passes_the_requested_tier(monkeypatch):
+async def test_create_agent_passes_the_requested_tier():
     seen: dict[str, Any] = {}
 
     async def spawner(**kwargs: Any) -> dict[str, Any]:
         seen.update(kwargs)
         return {"success": True, "agent_id": "c1"}
 
-    coordinator = await _coordinator(monkeypatch, "medium")
+    coordinator = await _coordinator("medium")
     ctx = ToolContext(
         context={"agent_id": "root", "coordinator": coordinator, "spawn_child_agent": spawner},
         tool_name=create_agent.name,
@@ -213,11 +228,11 @@ async def test_create_agent_passes_the_requested_tier(monkeypatch):
 
 
 async def test_resuming_with_tiering_off_keeps_the_recorded_grant(tmp_path, monkeypatch):
-    coordinator = await _coordinator(monkeypatch, "large")
+    coordinator = await _coordinator("large")
     await coordinator.register_specialist(
         "a", "a", "root", task="t", skills=[], class_key=None, tier="medium"
     )
-    off = await _coordinator(monkeypatch, None)
+    off = await _coordinator(None)
     await off.restore(json.loads(json.dumps(await coordinator.snapshot())))
     assert await off.restored_tier("a") is None
     snapshot = json.loads(json.dumps(await off.snapshot()))

@@ -86,10 +86,18 @@ class AgentRuntime:
     turn_settled: asyncio.Event = field(default_factory=_settled_event)
 
 
+def parse_child_tier(raw: str | None) -> Tier | None:
+    """The host's child tier cap from ``STRIX_CHILD_MODEL_TIER``: unset or blank is None."""
+    value = (raw or "").strip().lower()
+    if value and value not in TIERS:
+        raise ValueError("STRIX_CHILD_MODEL_TIER must be large or medium")
+    return cast("Tier", value) if value else None
+
+
 class AgentCoordinator:
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
-    def __init__(self) -> None:
+    def __init__(self, child_tier: Tier | None = None) -> None:
         raw_limit = os.environ.get("STRIX_MAX_DIRECT_SPECIALISTS", "4")
         try:
             self.specialist_limit = int(raw_limit)
@@ -99,11 +107,8 @@ class AgentCoordinator:
             raise ValueError("STRIX_MAX_DIRECT_SPECIALISTS must be an integer from 1 to 8")
         logger.info("Direct specialist limit: %d", self.specialist_limit)
         # The host sets the children's tier; an agent can ask for a cheaper one, never a dearer one.
-        # Unset keeps every agent on the run-wide model, as before tiering.
-        raw_tier = os.environ.get("STRIX_CHILD_MODEL_TIER", "").strip().lower()
-        if raw_tier and raw_tier not in TIERS:
-            raise ValueError("STRIX_CHILD_MODEL_TIER must be large or medium")
-        self.child_tier: Tier | None = cast("Tier", raw_tier) if raw_tier else None
+        # None keeps every agent on the run-wide model, as before tiering.
+        self.child_tier = parse_child_tier(child_tier)
         self.statuses: dict[str, Status] = {}
         self.parent_of: dict[str, str | None] = {}
         self.names: dict[str, str] = {}
