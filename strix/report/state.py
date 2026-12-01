@@ -1,4 +1,5 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+import asyncio
 import copy
 import functools
 import json
@@ -312,6 +313,8 @@ class ReportState:
         # embedding host to read. Held in memory only: no run file, record or checkpoint has them,
         # so a resumed run starts empty.
         self.proof_captures: dict[str, dict[str, dict[str, str]]] = {}
+        # The tasks still keeping those captures; the runner drains them before teardown.
+        self.capture_tasks: set[asyncio.Task[None]] = set()
         self._citation_versions: dict[tuple[str, str], int] = {}
         self.final_scan_result: str | None = None
         # agent id -> the vulnerability class its parent spawned it to work on

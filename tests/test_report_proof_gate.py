@@ -110,6 +110,7 @@ async def _file(client: Any, **over: Any) -> dict[str, Any]:
     out = await create_vulnerability_report.on_invoke_tool(
         _ctx(client), json.dumps(_report_args(**over))
     )
+    await exploitation.drain_proof_captures()
     result = json.loads(out)
     assert result["success"] is True, result
     return result
@@ -240,6 +241,7 @@ async def _promote(
     ctx = _ctx(client, "promote_finding")
     try:
         await exploitation.promote_finding.on_invoke_tool(ctx, json.dumps(args))
+        await exploitation.drain_proof_captures()
         assert len(state.vulnerability_reports) == 1
         return state.vulnerability_reports[0]
     finally:
@@ -572,13 +574,78 @@ async def test_a_hung_capture_fetch_hits_the_deadline_and_the_report_still_files
     assert list(pairs[_OTHER]) == ["unavailable"]
 
 
+_THIRD = "gw-0123456789ab-" + "c" * 32
+
+
+class _Mixed(_Marked):
+    """After the proof check, _OTHER's kept read fails its integrity check and _THIRD's hangs."""
+
+    def __init__(self, known: set[str]) -> None:
+        super().__init__(known)
+        self.reads: dict[str, int] = {}
+
+    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+        self.reads[request_id] = self.reads.get(request_id, 0) + 1
+        result = await super().view_request(request_id, part=part)
+        if self.reads[request_id] > 1 and request_id == _OTHER:
+            result.integrity_verified = False
+            result.response.raw = b"HTTP/1.1 200\r\n\r\nunverified-bytes"
+        if self.reads[request_id] > 1 and request_id == _THIRD:
+            await asyncio.Event().wait()
+        return result
+
+
+@pytest.mark.asyncio
+async def test_a_drained_run_keeps_only_bytes_it_verified(report_state: ReportState) -> None:
+    out = await create_vulnerability_report.on_invoke_tool(
+        _ctx(_Mixed({_GOOD, _OTHER, _THIRD})),
+        json.dumps(_report_args(http_exchange_ids=[_GOOD, _OTHER, _THIRD])),
+    )
+    assert json.loads(out)["success"] is True
+    report = _filed(report_state)
+    pairs = report_state.proof_captures[report["id"]]
+    # The tool answered before any capture was fetched, and the record claims no bytes yet.
+    assert pairs == {i: {"unavailable": "the exchange could not be fetched"} for i in pairs}
+    assert set(pairs) == {_GOOD, _OTHER, _THIRD}
+
+    await exploitation.drain_proof_captures(0.5)
+
+    assert _MARKER in pairs[_GOOD]["response"]
+    assert list(pairs[_OTHER]) == ["unavailable"]
+    assert list(pairs[_THIRD]) == ["unavailable"]
+    assert "unverified-bytes" not in json.dumps(report_state.proof_captures)
+    assert not report_state.capture_tasks
+
+
+@pytest.mark.asyncio
+async def test_a_hung_capture_cannot_hold_the_filing_tool(report_state: ReportState) -> None:
+    async with asyncio.timeout(2):
+        out = await create_vulnerability_report.on_invoke_tool(
+            _ctx(_HangsOnKeep({_GOOD})), json.dumps(_report_args(http_exchange_ids=[_GOOD]))
+        )
+    assert json.loads(out)["success"] is True
+    assert len(report_state.capture_tasks) == 1
+    await exploitation.drain_proof_captures(0)
+    assert list(report_state.proof_captures[_filed(report_state)["id"]][_GOOD]) == ["unavailable"]
+
+
+class _HangsOnKeep(_Marked):
+    other_reads = 0
+
+    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+        self.other_reads += 1
+        if self.other_reads > 1:
+            await asyncio.Event().wait()
+        return await super().view_request(request_id, part=part)
+
+
 @pytest.mark.asyncio
 async def test_promotion_finalizes_as_lead_if_report_demoted_during_capture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from strix.report.state import get_global_report_state  # noqa: PLC0415
 
-    async def demote(*_args: Any, **_kwargs: Any) -> None:
+    def demote(*_args: Any, **_kwargs: Any) -> None:
         state = get_global_report_state()
         assert state is not None
         state.update_vulnerability_report(
@@ -586,7 +653,7 @@ async def test_promotion_finalizes_as_lead_if_report_demoted_during_capture(
             {"proof_status": "lead", "proof_status_reason": "proof_invalidated: changed"},
         )
 
-    monkeypatch.setattr(exploitation, "keep_proof_captures", demote)
+    monkeypatch.setattr(exploitation, "schedule_proof_captures", demote)
     report = await _promote(
         _Marked({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, control_id=_OTHER
     )

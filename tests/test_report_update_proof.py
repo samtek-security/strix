@@ -99,6 +99,13 @@ async def _update(known: set[str], **fields: Any) -> dict[str, Any]:
     return json.loads(await _invoke(known, **fields))
 
 
+async def _until(done: Any) -> None:
+    """Wait for a capture task the test cannot drain, since another one is held open."""
+    async with asyncio.timeout(2):
+        while not done():
+            await asyncio.sleep(0.01)
+
+
 async def test_clearing_the_ids_drops_an_exploited_report_to_a_lead(state: ReportState) -> None:
     result = await _update({_GOOD}, http_exchange_ids=[])
 
@@ -1283,10 +1290,13 @@ async def test_stale_capture_result_cannot_overwrite_readded_capture(
         await asyncio.wait_for(entered.wait(), 2)
         assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD]))["success"]
         assert (await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER]))["success"]
-        assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "GET /new"
+        await _until(
+            lambda: state.proof_captures["vuln-0001"][_OTHER].get("request") == "GET /new"
+        )
     finally:
         release.set()
         await first
+        await exploitation.drain_proof_captures()
     assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "GET /new"
 
 async def test_gateway_missing_lookup_runs_while_another_stalls(
@@ -1322,6 +1332,7 @@ async def test_appending_capture_does_not_refetch_existing_pair(
 
     monkeypatch.setattr(exploitation, "_fetch_caido_raw", fetch)
     result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_GOOD, _OTHER])
+    await exploitation.drain_proof_captures()
     assert result["success"] is True
     assert fetched == [_OTHER]
     assert state.proof_captures["vuln-0001"][_GOOD]["request"] == "old request"
@@ -1351,10 +1362,11 @@ async def test_same_ids_revalidation_reschedules_pending_capture(
         await asyncio.wait_for(entered.wait(), 2)
         result = await _update({_GOOD, _OTHER}, poc_description="Revalidated steps")
         assert result["success"] is True
-        assert calls == 2
+        await _until(lambda: calls == 2)
     finally:
         release.set()
         await first
+        await exploitation.drain_proof_captures()
     assert state.proof_captures["vuln-0001"][_OTHER]["request"] == "request"
 
 

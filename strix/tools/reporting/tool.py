@@ -944,7 +944,7 @@ async def _capture_added_proof(
 ) -> None:
     """Retain verified captures only while their scheduling citation remains current."""
     from strix.report.state import get_global_report_state
-    from strix.tools.exploitation.tool import keep_proof_captures
+    from strix.tools.exploitation.tool import schedule_proof_captures
 
     state = get_global_report_state()
     if state is None:
@@ -959,7 +959,7 @@ async def _capture_added_proof(
         )
 
     if added:
-        await keep_proof_captures(ctx, report_id, added, check=True, valid=valid)
+        schedule_proof_captures(ctx, report_id, added, check=True, valid=valid)
 
 
 
@@ -2091,9 +2091,9 @@ async def create_vulnerability_report(
         agent_name=agent_name,
     )
     if result.get("success") and proof_fields.get("proof_status") == "exploited":
-        from strix.tools.exploitation.tool import keep_proof_captures
+        from strix.tools.exploitation.tool import schedule_proof_captures
 
-        await keep_proof_captures(ctx, result.get("report_id"), http_exchange_ids or [])
+        schedule_proof_captures(ctx, result.get("report_id"), http_exchange_ids or [])
     warnings = " ".join(w for w in (http_exchange_warning, signal_warning) if w)
     return json.dumps(_with_warning(result, warnings), ensure_ascii=False, default=str)
 
