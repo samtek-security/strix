@@ -940,11 +940,15 @@ def _report_by_id(report_id: str) -> dict[str, Any]:
 
 
 async def _capture_added_proof(
-    ctx: RunContextWrapper, report_id: str, added: list[str], versions: dict[str, int]
+    _ctx: RunContextWrapper, report_id: str, added: list[str], versions: dict[str, int]
 ) -> None:
-    """Retain verified captures only while their scheduling citation remains current."""
+    """Record each exchange an update newly cites as unavailable, without fetching it.
+
+    The update's checks before the save can use most of its 60-second call, so a fetch here
+    could time out a change that already landed. An existing entry is never replaced: on a
+    resumed run it may stand for an evidence link the host has already stored.
+    """
     from strix.report.state import get_global_report_state
-    from strix.tools.exploitation.tool import keep_proof_captures
 
     state = get_global_report_state()
     if state is None:
@@ -958,8 +962,12 @@ async def _capture_added_proof(
             and state._citation_versions.get((report_id, exchange_id), 0) == versions[exchange_id]
         )
 
-    if added:
-        await keep_proof_captures(ctx, report_id, added, check=True, valid=valid)
+    for exchange_id in added:
+        with state._revision_lock:
+            if valid(exchange_id) and exchange_id not in state.proof_captures.get(report_id, {}):
+                state.keep_proof_capture(
+                    report_id, exchange_id, {"unavailable": "the exchange could not be fetched"}
+                )
 
 
 
@@ -2358,12 +2366,8 @@ async def update_vulnerability_report(
             nonlocal pending, versions
             if state is None:
                 return
-            saved = state.proof_captures.get(saved_report["id"], {})
             cited_after = list(saved_report.get("http_exchange_ids") or [])
-            if cited_after != cited_before:
-                pending = [item for item in cited_after if item not in cited_before]
-            elif proof:
-                pending = [item for item in cited_after if not saved.get(item, {}).get("request")]
+            pending = [item for item in cited_after if item not in cited_before]
             versions = {
                 item: state._citation_versions.get((saved_report["id"], item), 0)
                 for item in pending
