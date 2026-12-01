@@ -866,6 +866,7 @@ async def spawn_child_agent(
     skills: list[str],
     parent_history: list[Any],
     class_key: str | None = None,
+    tier: str | None = None,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -881,13 +882,15 @@ async def spawn_child_agent(
         task=task,
         skills=skills,
         class_key=class_key,
+        tier=tier,
     )
     if error:
         return {"success": False, "agent_id": None, "error": error}
+    granted = coordinator.metadata.get(child_id, {}).get("tier")
 
     try:
         await coordinator._maybe_snapshot()
-        child_agent = factory(name=name, skills=skills)
+        child_agent = factory(name=name, skills=skills, **({"tier": granted} if granted else {}))
 
         await _start_child_runner(
             parent_ctx=parent_ctx,
@@ -926,6 +929,7 @@ async def spawn_child_agent(
         "agent_id": child_id,
         "name": name,
         "parent_id": parent_id,
+        **({"tier": granted} if granted else {}),
         "message": f"Spawned '{name}' ({child_id}) running in parallel.",
     }
 
@@ -982,7 +986,8 @@ async def respawn_subagents(
                 )
 
             child_skills = list(md.get("skills") or [])
-            child_agent = factory(name=name, skills=child_skills)
+            tier = await coordinator.restored_tier(child_id)
+            child_agent = factory(name=name, skills=child_skills, **({"tier": tier} if tier else {}))
             await _start_child_runner(
                 parent_ctx=parent_ctx,
                 coordinator=coordinator,

@@ -1,0 +1,153 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""A child's model tier comes from the host's cap, survives resume, and never exceeds its parent's."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from agents import RunConfig
+from agents.tool_context import ToolContext
+
+from strix.core import execution
+from strix.core.agents import AgentCoordinator
+from strix.tools.agents_graph.tools import create_agent
+
+
+async def _spawn(
+    coordinator: AgentCoordinator, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, parent: str, **extra: Any
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    built: list[dict[str, Any]] = []
+    monkeypatch.setattr(execution, "_start_child_runner", AsyncMock())
+    result = await execution.spawn_child_agent(
+        coordinator=coordinator,
+        factory=lambda **kw: built.append(kw) or object(),
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        parent_ctx={"agent_id": parent},
+        name="specialist",
+        task="probe it",
+        skills=[],
+        parent_history=[],
+        **extra,
+    )
+    return result, built
+
+
+async def _coordinator(monkeypatch: pytest.MonkeyPatch, tier: str | None) -> AgentCoordinator:
+    if tier is None:
+        monkeypatch.delenv("STRIX_CHILD_MODEL_TIER", raising=False)
+    else:
+        monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", tier)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    return coordinator
+
+
+async def test_tiering_off_ignores_a_requested_tier(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, None)
+    result, built = await _spawn(coordinator, tmp_path, monkeypatch, "root", tier="large")
+    assert "tier" not in coordinator.metadata[result["agent_id"]]
+    assert built == [{"name": "specialist", "skills": []}]
+    assert "tier" not in result
+
+
+async def test_children_default_to_the_host_tier(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, "medium")
+    result, built = await _spawn(coordinator, tmp_path, monkeypatch, "root")
+    assert coordinator.metadata[result["agent_id"]]["tier"] == "medium"
+    assert built[0]["tier"] == "medium"
+    assert result["tier"] == "medium"
+
+
+async def test_a_child_cannot_raise_its_own_tier(tmp_path, monkeypatch, caplog):
+    coordinator = await _coordinator(monkeypatch, "medium")
+    with caplog.at_level(logging.WARNING, logger="strix.core.agents"):
+        result, built = await _spawn(coordinator, tmp_path, monkeypatch, "root", tier="large")
+    assert built[0]["tier"] == "medium"
+    assert any("asked for tier large; running at medium" in r.message for r in caplog.records)
+    assert result["success"]
+
+
+async def test_a_cheaper_request_is_honoured_and_binds_grandchildren(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, "large")
+    child, _ = await _spawn(coordinator, tmp_path, monkeypatch, "root", tier="medium")
+    assert child["tier"] == "medium"
+    grandchild, built = await _spawn(coordinator, tmp_path, monkeypatch, child["agent_id"], tier="large")
+    assert grandchild["tier"] == "medium"
+    assert built[0]["tier"] == "medium"
+
+
+def test_an_unknown_host_tier_refuses_the_run(monkeypatch):
+    monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", "xl")
+    with pytest.raises(ValueError, match="STRIX_CHILD_MODEL_TIER"):
+        AgentCoordinator()
+
+
+async def _respawned_tiers(snapshot: dict[str, Any], tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+                           tier: str | None) -> dict[str, Any]:
+    restored = await _coordinator(monkeypatch, tier)
+    await restored.restore(snapshot)
+    built: dict[str, Any] = {}
+    start = AsyncMock()
+    monkeypatch.setattr(execution, "_start_child_runner", start)
+    await execution.respawn_subagents(
+        coordinator=restored,
+        factory=lambda **kw: built.setdefault(kw["name"], kw.get("tier")) or object(),
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        parent_ctx={},
+        root_id="root",
+    )
+    assert start.await_count == len(built)
+    return {name: tier for name, tier in built.items()}
+
+
+async def test_a_respawned_child_keeps_its_tier(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, "large")
+    await coordinator.register_specialist("a", "a", "root", task="t", skills=[], class_key=None, tier="medium")
+    await coordinator.register_specialist("b", "b", "root", task="t", skills=[], class_key=None)
+    snapshot = json.loads(json.dumps(await coordinator.snapshot()))
+    assert snapshot["metadata"]["a"]["tier"] == "medium"
+    assert await _respawned_tiers(snapshot, tmp_path, monkeypatch, "large") == {"a": "medium", "b": "large"}
+
+
+async def test_resume_applies_todays_cap_to_a_recorded_tier(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, "large")
+    await coordinator.register_specialist("a", "a", "root", task="t", skills=[], class_key=None, tier="large")
+    snapshot = json.loads(json.dumps(await coordinator.snapshot()))
+    snapshot["metadata"]["a"]["tier"] = "large"
+    assert await _respawned_tiers(snapshot, tmp_path, monkeypatch, "medium") == {"a": "medium"}
+    snapshot["metadata"]["a"]["tier"] = "huge"
+    assert await _respawned_tiers(snapshot, tmp_path, monkeypatch, "large") == {"a": "large"}
+    assert await _respawned_tiers(snapshot, tmp_path, monkeypatch, None) == {"a": None}
+
+
+async def test_create_agent_passes_the_requested_tier(monkeypatch):
+    seen: dict[str, Any] = {}
+
+    async def spawner(**kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"success": True, "agent_id": "c1"}
+
+    coordinator = await _coordinator(monkeypatch, "medium")
+    ctx = ToolContext(
+        context={"agent_id": "root", "coordinator": coordinator, "spawn_child_agent": spawner},
+        tool_name=create_agent.name,
+        tool_call_id="call-1",
+        tool_arguments="{}",
+    )
+    args = {"name": "x", "task": "t", "skills": [], "tier": "medium"}
+    out = json.loads(await create_agent.on_invoke_tool(ctx, json.dumps(args)))
+    assert out["success"] and seen["tier"] == "medium"
+    bad = await create_agent.on_invoke_tool(ctx, json.dumps({**args, "tier": "huge"}))
+    assert "huge" not in seen.values() and "error" in bad.lower()

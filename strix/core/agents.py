@@ -40,6 +40,10 @@ TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "stopped", "crashed"
 # a scan is not finished while one exists, and it can be stopped like any other.
 ACTIVE_STATUSES: frozenset[str] = frozenset({"running", "waiting", "budget_paused"})
 
+Tier = Literal["large", "medium"]
+# Ordered cheapest first; an agent never runs above the tier the host allows its children.
+TIERS: tuple[Tier, ...] = ("medium", "large")
+
 # Why an agent parked. The user can message any agent, so this - not the agent's
 # position in the tree - decides whether waiting is bounded: only an agent waiting
 # on other agents is re-checked on a timer.
@@ -94,6 +98,12 @@ class AgentCoordinator:
         if not 1 <= self.specialist_limit <= 8:
             raise ValueError("STRIX_MAX_DIRECT_SPECIALISTS must be an integer from 1 to 8")
         logger.info("Direct specialist limit: %d", self.specialist_limit)
+        # The host sets the children's tier; an agent can ask for a cheaper one, never a dearer one.
+        # Unset keeps every agent on the run-wide model, as before tiering.
+        raw_tier = os.environ.get("STRIX_CHILD_MODEL_TIER", "").strip().lower()
+        if raw_tier and raw_tier not in TIERS:
+            raise ValueError("STRIX_CHILD_MODEL_TIER must be large or medium")
+        self.child_tier: Tier | None = cast("Tier", raw_tier) if raw_tier else None
         self.statuses: dict[str, Status] = {}
         self.parent_of: dict[str, str | None] = {}
         self.names: dict[str, str] = {}
@@ -419,6 +429,7 @@ class AgentCoordinator:
         task: str,
         skills: list[str],
         class_key: str | None,
+        tier: str | None = None,
     ) -> str | None:
         async with self._lock:
             error = self._admission_error_locked(parent_id)
@@ -432,8 +443,38 @@ class AgentCoordinator:
             key = class_key or self.metadata.get(parent_id, {}).get("class_key")
             if key:
                 self.metadata[agent_id]["class_key"] = key
+            granted = self._child_tier_locked(agent_id, parent_id, tier)
+            if granted:
+                self.metadata[agent_id]["tier"] = granted
             self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
         return None
+
+    def _child_tier_locked(self, agent_id: str, parent_id: str | None, requested: str | None) -> Tier | None:
+        """The tier ``agent_id`` runs at: what it asked for, capped by the host's child tier and
+        by its parent's tier. A request the cap lowers is logged."""
+        if self.child_tier is None:
+            if requested:
+                logger.info("agent %s asked for tier %s; tiering is off", agent_id, requested)
+            return None
+        allowed = TIERS.index(self.child_tier)
+        parent_tier = self.metadata.get(parent_id, {}).get("tier") if parent_id else None
+        if parent_tier in TIERS:
+            allowed = min(allowed, TIERS.index(parent_tier))
+        if requested is None:
+            return TIERS[allowed]
+        if requested not in TIERS or TIERS.index(requested) > allowed:
+            logger.warning("agent %s asked for tier %s; running at %s", agent_id, requested, TIERS[allowed])
+            return TIERS[allowed]
+        return cast("Tier", requested)
+
+    async def restored_tier(self, agent_id: str) -> Tier | None:
+        """The tier a respawned agent resumes at: its recorded tier under today's cap."""
+        async with self._lock:
+            md = self.metadata.setdefault(agent_id, {})
+            granted = self._child_tier_locked(agent_id, self.parent_of.get(agent_id), md.pop("tier", None))
+            if granted:
+                md["tier"] = granted
+            return granted
 
     async def validate_restored_specialists(self, root_id: str) -> None:
         """Reject a restored live graph that cannot satisfy this run's limits."""
