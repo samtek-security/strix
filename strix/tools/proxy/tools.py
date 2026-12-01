@@ -89,15 +89,17 @@ def use_background_reads() -> None:
 async def _call[T](client: Client, fn: Callable[[Client], Awaitable[T]]) -> T:
     """Run ``fn`` against the shared client, serialized under ``_CAIDO_CALL_LOCK``.
 
-    A background read on the gateway capture client takes no lock: each of its calls is a
-    separate exec, so overlapping calls are safe. On Caido it waits its turn among background
-    reads, then holds the lock for at most ``BACKGROUND_READ_SECONDS``.
+    Background reads run one at a time. On the gateway capture client they take no Caido lock:
+    each call is a separate exec under its own timeout, and one at a time keeps a stalled exec
+    from tying up more than one worker thread that report saves also need. On Caido a background
+    read holds the lock for at most ``BACKGROUND_READ_SECONDS``.
     """
     if not _background_reads.get():
         async with _CAIDO_CALL_LOCK:
             return await fn(client)
     if caido_api.is_gateway_client(client):
-        return await fn(client)
+        async with _BACKGROUND_READ_LOCK:
+            return await fn(client)
     # Entered in order, so the cap starts once this read's turn among background reads comes.
     async with _BACKGROUND_READ_LOCK, asyncio.timeout(BACKGROUND_READ_SECONDS), _CAIDO_CALL_LOCK:
         return await fn(client)

@@ -650,6 +650,9 @@ async def test_a_cancelled_drain_still_cancels_its_capture_tasks(report_state: R
 async def test_a_stalled_background_read_gives_the_proxy_lock_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Locks of this test's own loop: the module's are bound to whichever loop used them first.
+    monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
+    monkeypatch.setattr(proxy_tools, "_BACKGROUND_READ_LOCK", asyncio.Lock())
     monkeypatch.setattr(proxy_tools, "BACKGROUND_READ_SECONDS", 0.2)
 
     async def stall(_client: Any) -> None:
@@ -673,7 +676,11 @@ async def test_a_stalled_background_read_gives_the_proxy_lock_back(
 
 
 @pytest.mark.asyncio
-async def test_a_background_gateway_read_takes_no_proxy_lock() -> None:
+async def test_a_background_gateway_read_takes_no_proxy_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
+    monkeypatch.setattr(proxy_tools, "_BACKGROUND_READ_LOCK", asyncio.Lock())
     gateway = types.SimpleNamespace(_is_gateway_capture=True)
 
     async def read(_client: Any) -> str:
@@ -685,6 +692,30 @@ async def test_a_background_gateway_read_takes_no_proxy_lock() -> None:
 
     async with proxy_tools._CAIDO_CALL_LOCK, asyncio.timeout(1):
         assert await asyncio.create_task(background()) == "read"
+
+
+@pytest.mark.asyncio
+async def test_background_gateway_reads_run_one_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(proxy_tools, "_BACKGROUND_READ_LOCK", asyncio.Lock())
+    gateway = types.SimpleNamespace(_is_gateway_capture=True)
+    running = 0
+    peak = 0
+
+    async def read(_client: Any) -> None:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+
+    async def background() -> None:
+        proxy_tools.use_background_reads()
+        await proxy_tools._call(gateway, read)
+
+    await asyncio.gather(*(background() for _ in range(4)))
+    assert peak == 1
 
 
 class _HangsOnKeep(_Marked):
