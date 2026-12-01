@@ -15,6 +15,7 @@ from agents.tool_context import ToolContext
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, PROOF_FAILED_PREFIX
+from strix.tools.proxy import tools as proxy_tools
 from strix.tools.reporting.tool import (
     _HTTP_EXCHANGE_UNVERIFIED_WARNING,
     _do_delete,
@@ -627,6 +628,63 @@ async def test_a_hung_capture_cannot_hold_the_filing_tool(report_state: ReportSt
     assert len(report_state.capture_tasks) == 1
     await exploitation.drain_proof_captures(0)
     assert list(report_state.proof_captures[_filed(report_state)["id"]][_GOOD]) == ["unavailable"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_drain_still_cancels_its_capture_tasks(report_state: ReportState) -> None:
+    out = await create_vulnerability_report.on_invoke_tool(
+        _ctx(_HangsOnKeep({_GOOD})), json.dumps(_report_args(http_exchange_ids=[_GOOD]))
+    )
+    assert json.loads(out)["success"] is True
+    [capture] = report_state.capture_tasks
+    drain = asyncio.create_task(exploitation.drain_proof_captures(60))
+    await asyncio.sleep(0.05)
+    drain.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await drain
+    assert capture.cancelled()
+    assert list(report_state.proof_captures[_filed(report_state)["id"]][_GOOD]) == ["unavailable"]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_background_read_gives_the_proxy_lock_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(proxy_tools, "BACKGROUND_READ_SECONDS", 0.2)
+
+    async def stall(_client: Any) -> None:
+        await asyncio.Event().wait()
+
+    async def checked(_client: Any) -> str:
+        return "checked"
+
+    async def background() -> None:
+        proxy_tools.use_background_reads()
+        await proxy_tools._call(object(), stall)
+
+    held = asyncio.create_task(background())
+    await asyncio.sleep(0.05)
+    assert proxy_tools._CAIDO_CALL_LOCK.locked()
+    # Another report's proof check waits out at most the background read's cap, not the stall.
+    async with asyncio.timeout(1):
+        assert await proxy_tools._call(object(), checked) == "checked"
+    with pytest.raises(TimeoutError):
+        await held
+
+
+@pytest.mark.asyncio
+async def test_a_background_gateway_read_takes_no_proxy_lock() -> None:
+    gateway = types.SimpleNamespace(_is_gateway_capture=True)
+
+    async def read(_client: Any) -> str:
+        return "read"
+
+    async def background() -> str:
+        proxy_tools.use_background_reads()
+        return await proxy_tools._call(gateway, read)
+
+    async with proxy_tools._CAIDO_CALL_LOCK, asyncio.timeout(1):
+        assert await asyncio.create_task(background()) == "read"
 
 
 class _HangsOnKeep(_Marked):

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import functools
 import json
@@ -70,9 +71,35 @@ async def _ctx_client(ctx: RunContextWrapper) -> Client | None:
     return client
 
 
+# Reads made after a tool call has answered (proof capture retention) are optional, so they must
+# not hold the shared lock long enough to eat another report's proof check. They queue behind
+# one another, and each holds the Caido lock for at most this long.
+BACKGROUND_READ_SECONDS = 3.0
+_BACKGROUND_READ_LOCK = asyncio.Lock()
+_background_reads: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "strix_background_proxy_reads", default=False
+)
+
+
+def use_background_reads() -> None:
+    """Mark the current task's proxy calls as background reads (see ``_call``)."""
+    _background_reads.set(True)
+
+
 async def _call[T](client: Client, fn: Callable[[Client], Awaitable[T]]) -> T:
-    """Run ``fn`` against the shared client, serialized under ``_CAIDO_CALL_LOCK``."""
-    async with _CAIDO_CALL_LOCK:
+    """Run ``fn`` against the shared client, serialized under ``_CAIDO_CALL_LOCK``.
+
+    A background read on the gateway capture client takes no lock: each of its calls is a
+    separate exec, so overlapping calls are safe. On Caido it waits its turn among background
+    reads, then holds the lock for at most ``BACKGROUND_READ_SECONDS``.
+    """
+    if not _background_reads.get():
+        async with _CAIDO_CALL_LOCK:
+            return await fn(client)
+    if caido_api.is_gateway_client(client):
+        return await fn(client)
+    # Entered in order, so the cap starts once this read's turn among background reads comes.
+    async with _BACKGROUND_READ_LOCK, asyncio.timeout(BACKGROUND_READ_SECONDS), _CAIDO_CALL_LOCK:
         return await fn(client)
 
 
