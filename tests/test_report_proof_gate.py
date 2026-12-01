@@ -647,32 +647,23 @@ async def test_a_cancelled_drain_still_cancels_its_capture_tasks(report_state: R
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_background_read_gives_the_proxy_lock_back(
+async def test_a_background_read_never_touches_the_caido_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Locks of this test's own loop: the module's are bound to whichever loop used them first.
     monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
-    monkeypatch.setattr(proxy_tools, "_BACKGROUND_READ_LOCK", asyncio.Lock())
-    monkeypatch.setattr(proxy_tools, "BACKGROUND_READ_SECONDS", 0.2)
+    reads: list[str] = []
 
-    async def stall(_client: Any) -> None:
-        await asyncio.Event().wait()
-
-    async def checked(_client: Any) -> str:
-        return "checked"
+    async def read(_client: Any) -> None:
+        reads.append("read")
 
     async def background() -> None:
         proxy_tools.use_background_reads()
-        await proxy_tools._call(object(), stall)
+        await proxy_tools._call(object(), read)
 
-    held = asyncio.create_task(background())
-    await asyncio.sleep(0.05)
-    assert proxy_tools._CAIDO_CALL_LOCK.locked()
-    # Another report's proof check waits out at most the background read's cap, not the stall.
-    async with asyncio.timeout(1):
-        assert await proxy_tools._call(object(), checked) == "checked"
-    with pytest.raises(TimeoutError):
-        await held
+    async with proxy_tools._CAIDO_CALL_LOCK, asyncio.timeout(1):
+        with pytest.raises(proxy_tools.BackgroundReadRefusedError):
+            await asyncio.create_task(background())
+    assert reads == []
 
 
 @pytest.mark.asyncio
@@ -680,7 +671,6 @@ async def test_a_background_gateway_read_takes_no_proxy_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
-    monkeypatch.setattr(proxy_tools, "_BACKGROUND_READ_LOCK", asyncio.Lock())
     gateway = types.SimpleNamespace(_is_gateway_capture=True)
 
     async def read(_client: Any) -> str:
@@ -694,28 +684,62 @@ async def test_a_background_gateway_read_takes_no_proxy_lock(
         assert await asyncio.create_task(background()) == "read"
 
 
+class _CountingGateway:
+    _is_gateway_capture = True
+
+    def __init__(self) -> None:
+        self.running = 0
+        self.peak = 0
+
+    async def enter(self) -> None:
+        self.running += 1
+        self.peak = max(self.peak, self.running)
+        await asyncio.sleep(0.02)
+        self.running -= 1
+
+    async def capture_exists(self, _request_id: str) -> bool:
+        await self.enter()
+        return True
+
+
 @pytest.mark.asyncio
-async def test_background_gateway_reads_run_one_at_a_time(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(proxy_tools, "_BACKGROUND_READ_LOCK", asyncio.Lock())
+async def test_background_gateway_reads_and_lookups_run_one_at_a_time() -> None:
+    gateway = _CountingGateway()
+    ctx = types.SimpleNamespace(context={"caido_client": gateway})
+
+    async def read() -> None:
+        proxy_tools.use_background_reads()
+        await proxy_tools._call(gateway, lambda client: client.enter())
+
+    async def lookup() -> None:
+        proxy_tools.use_background_reads()
+        assert await proxy_tools.existing_request_ids(ctx, [_GOOD]) == {_GOOD}
+
+    await asyncio.gather(read(), lookup(), read(), lookup())
+    assert gateway.peak == 1
+
+    # A foreground lookup is not held behind background work.
+    foreground = _CountingGateway()
+    ctx = types.SimpleNamespace(context={"caido_client": foreground})
+    await asyncio.gather(*(proxy_tools.existing_request_ids(ctx, [_GOOD]) for _ in range(3)))
+    assert foreground.peak == 3
+
+
+def test_the_background_read_lock_belongs_to_each_event_loop() -> None:
     gateway = types.SimpleNamespace(_is_gateway_capture=True)
-    running = 0
-    peak = 0
 
     async def read(_client: Any) -> None:
-        nonlocal running, peak
-        running += 1
-        peak = max(peak, running)
-        await asyncio.sleep(0.02)
-        running -= 1
+        await asyncio.sleep(0.01)
 
-    async def background() -> None:
-        proxy_tools.use_background_reads()
-        await proxy_tools._call(gateway, read)
+    async def contended() -> None:
+        async def background() -> None:
+            proxy_tools.use_background_reads()
+            await proxy_tools._call(gateway, read)
 
-    await asyncio.gather(*(background() for _ in range(4)))
-    assert peak == 1
+        await asyncio.gather(background(), background())
+
+    asyncio.run(contended())
+    asyncio.run(contended())
 
 
 class _HangsOnKeep(_Marked):
