@@ -475,6 +475,10 @@ class AgentCoordinator:
         """The tier a respawned agent resumes at: its recorded tier under today's cap."""
         async with self._lock:
             md = self.metadata.setdefault(agent_id, {})
+            if self.child_tier is None:
+                # Kept for a later resume under a cap, so turning tiering off and on again
+                # never moves a child to a dearer tier than it was granted.
+                return None
             granted = self._child_tier_locked(
                 agent_id, self.parent_of.get(agent_id), md.pop("tier", None)
             )

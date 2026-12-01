@@ -94,8 +94,30 @@ async def test_a_runner_that_cannot_apply_a_tier_refuses_the_child(tmp_path, mon
     coordinator = await _coordinator(monkeypatch, "medium")
     with pytest.raises(RuntimeError, match="cannot apply a tier"):
         await _spawn(coordinator, tmp_path, monkeypatch, "root", run_config_for=None)
-    (child,) = [aid for aid in coordinator.statuses if aid != "root"]
-    assert coordinator.statuses[child] == "failed"
+    assert list(coordinator.statuses) == ["root"]
+
+
+async def test_a_resume_that_cannot_apply_a_tier_changes_no_saved_state(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, "large")
+    await coordinator.register_specialist(
+        "a", "a", "root", task="t", skills=[], class_key=None, tier="medium"
+    )
+    restored = await _coordinator(monkeypatch, "medium")
+    await restored.restore(json.loads(json.dumps(await coordinator.snapshot())))
+    with pytest.raises(RuntimeError, match="cannot apply a tier"):
+        await execution.respawn_subagents(
+            coordinator=restored,
+            factory=lambda **_: object(),
+            agents_db_path=tmp_path / "agents.db",
+            sessions_to_close=[],
+            run_config=RunConfig(),
+            max_turns=1,
+            interactive=False,
+            parent_ctx={},
+            root_id="root",
+        )
+    assert restored.metadata["a"]["tier"] == "medium"
+    assert restored.statuses["a"] == "running"
 
 
 async def test_a_cheaper_request_is_honoured_and_binds_grandchildren(tmp_path, monkeypatch):
@@ -188,3 +210,16 @@ async def test_create_agent_passes_the_requested_tier(monkeypatch):
     assert out["success"] and seen["tier"] == "medium"
     bad = await create_agent.on_invoke_tool(ctx, json.dumps({**args, "tier": "huge"}))
     assert "huge" not in seen.values() and "error" in bad.lower()
+
+
+async def test_resuming_with_tiering_off_keeps_the_recorded_grant(tmp_path, monkeypatch):
+    coordinator = await _coordinator(monkeypatch, "large")
+    await coordinator.register_specialist(
+        "a", "a", "root", task="t", skills=[], class_key=None, tier="medium"
+    )
+    off = await _coordinator(monkeypatch, None)
+    await off.restore(json.loads(json.dumps(await coordinator.snapshot())))
+    assert await off.restored_tier("a") is None
+    snapshot = json.loads(json.dumps(await off.snapshot()))
+    assert snapshot["metadata"]["a"]["tier"] == "medium"
+    assert await _respawned_tiers(snapshot, tmp_path, monkeypatch, "large") == {"a": "medium"}
