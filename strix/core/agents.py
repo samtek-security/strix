@@ -91,7 +91,7 @@ def parse_child_tier(raw: str | None) -> Tier | None:
     value = (raw or "").strip().lower()
     if value and value not in TIERS:
         raise ValueError("STRIX_CHILD_MODEL_TIER must be large or medium")
-    return cast("Tier", value) if value else None
+    return value or None
 
 
 class AgentCoordinator:
@@ -474,7 +474,7 @@ class AgentCoordinator:
                 "agent %s asked for tier %s; running at %s", agent_id, requested, TIERS[allowed]
             )
             return TIERS[allowed]
-        return cast("Tier", requested)
+        return requested
 
     async def restored_tier(self, agent_id: str) -> Tier | None:
         """The tier a respawned agent resumes at: its recorded tier under today's cap."""
