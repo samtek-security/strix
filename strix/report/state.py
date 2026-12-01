@@ -125,11 +125,21 @@ MERGEABLE_PROOF_FIELDS = frozenset(
         "assumptions",
         "capture_integrity_sha256",
         "captured_at",
+        "request_digests",
+        "evidence_source",
         "proof_signal",
         "auth_role",
         "authz_bypass",
     }
 )
+
+# A promotion whose request evidence is the cited capture's own bytes is marked so, with keyed
+# digests of the endpoint it claims, which the host stated before redaction. Both describe that
+# exact proof, so they never outlive it: any change to the request or the proof drops them, and
+# the host then reads the finding as claiming nothing.
+_REQUEST_DIGESTS = "request_digests"
+_EVIDENCE_SOURCE = "evidence_source"
+_CAPTURE_CLAIM = (_REQUEST_DIGESTS, _EVIDENCE_SOURCE)
 
 # The hash and the capture time describe one capture, so they move with the proof
 # as a unit and never one without the other.
@@ -153,14 +163,15 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "severity": ("severity_change_conditions",),
     "cvss": ("cvss_breakdown",),
     "code_locations": ("fix_verification",),
+    # The receipt claim is about the request, so rewording the PoC leaves it in place.
+    **dict.fromkeys(("poc_description", "poc_script_code"), _PROOF_BOUND_FIELDS),
     **dict.fromkeys(
-        ("target", "endpoint", "method", "poc_description", "poc_script_code", "evidence"),
-        _PROOF_BOUND_FIELDS,
+        ("target", "endpoint", "method", "evidence"), (*_PROOF_BOUND_FIELDS, *_CAPTURE_CLAIM)
     ),
-    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at"),
+    "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
     # The hash and capture time belong to the cited capture, so a revision that replaces the
     # ids and carries no new hash leaves none behind.
-    "http_exchange_ids": ("capture_integrity_sha256", "captured_at"),
+    "http_exchange_ids": ("capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
 }
 
 
@@ -471,6 +482,8 @@ class ReportState:
         proof_source: str | None = None,
         capture_integrity_sha256: str | None = None,
         captured_at: str | None = None,
+        request_digests: dict[str, str] | None = None,
+        evidence_source: str | None = None,
         queue_item_id: str | None = None,
         promotion_exchange_ids: list[str] | None = None,
         suspected_duplicate_of: str | None = None,
@@ -556,6 +569,10 @@ class ReportState:
                 report["capture_integrity_sha256"] = capture_integrity_sha256
             if captured_at:
                 report["captured_at"] = captured_at
+            if request_digests:
+                report[_REQUEST_DIGESTS] = dict(request_digests)
+            if evidence_source:
+                report[_EVIDENCE_SOURCE] = evidence_source
             if queue_item_id:
                 report["queue_item_id"] = queue_item_id
                 report["proof_origin"] = "promotion"
@@ -654,6 +671,15 @@ class ReportState:
         new_ids = changed.get("http_exchange_ids")
         if new_ids is not None and new_ids[: len(cited)] != cited:
             replaced_primaries.add("target")
+        # The claim names its proving exchange. A revision that keeps that exchange cited and the
+        # target as it was leaves the proof, and so the claim, intact; one that drops it does not.
+        # Without digests the claim is the original promotion's, whose trigger is cited first.
+        claimed = (report.get(_REQUEST_DIGESTS) or {}).get("capture_id") or (
+            cited[0] if cited else None
+        )
+        trigger_kept = (
+            bool(claimed) and new_ids is not None and claimed in new_ids and "target" not in changed
+        )
         superseded = {
             dependent
             for primary, dependents in _DEPENDENT_REPORT_FIELDS.items()
@@ -661,10 +687,20 @@ class ReportState:
             for dependent in dependents
             if dependent not in changed
             and not (dependent in _CAPTURE_FIELDS and fields.get(dependent))
+            and not (
+                dependent in _CAPTURE_CLAIM
+                and primary in ("http_exchange_ids", "target")
+                and trigger_kept
+            )
             # Restating the signal says it still describes the new proof.
             and not (dependent in _PROOF_BOUND_FIELDS and fields.get("proof_signal"))
             and report.get(dependent) not in (None, "", [], {})
         }
+        # A new hash for the proving capture means the stored evidence was read under another one,
+        # so the receipt claim no longer describes it.
+        old_sha = report.get("capture_integrity_sha256")
+        if old_sha and changed.get("capture_integrity_sha256") not in (None, old_sha):
+            superseded.update(k for k in _CAPTURE_CLAIM if report.get(k) and k not in changed)
         if changed.get("proof_status") == "lead":
             superseded.update(key for key in _PROOF_BOUND_FIELDS if report.get(key))
             for key in _PROOF_BOUND_FIELDS:
@@ -874,6 +910,8 @@ class ReportState:
             and report.get("confidence_rationale")
         ):
             replaced["confidence_rationale"] = report["confidence_rationale"]
+        # An earlier proof's claim must not vouch for the stronger proof's request.
+        stale_capture.extend(k for k in _CAPTURE_CLAIM if report.get(k) and not incoming.get(k))
         for key in stale_capture:
             replaced[key] = report[key]
         stale = [key for key in _PROOF_BOUND_FIELDS if key not in supplied and report.get(key)]

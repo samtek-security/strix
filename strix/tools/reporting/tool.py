@@ -1174,6 +1174,22 @@ def _same_identity(candidate: dict[str, Any], cwe: str | None, matched: dict[str
     return mine is not None and mine == origin_of(matched.get("target"))
 
 
+def _same_claimed_request(proof: dict[str, Any], matched: dict[str, Any]) -> bool:
+    """Whether a promotion's receipt claim may join the matched report.
+
+    Endpoints are compared after redaction, so two requests can share a displayed endpoint. A
+    claim joins only a report whose own claim states the same path and query; otherwise the
+    promotion files on its own rather than lend its receipt to another request.
+    """
+    claim = proof.get("request_digests")
+    if not isinstance(claim, dict):
+        return True
+    theirs = matched.get("request_digests")
+    return isinstance(theirs, dict) and all(
+        claim.get(k) is not None and claim.get(k) == theirs.get(k) for k in ("path", "query")
+    )
+
+
 def _merge_stronger_proof(
     report_state: Any,
     existing: list[dict[str, Any]],
@@ -1206,7 +1222,9 @@ def _merge_stronger_proof(
             if current is None or not _proof_is_stronger(proof.get("proof_status"), current):
                 conflict = {"success": False, "retriable": True, "error": "Report changed; retry."}
                 return conflict, None
-            if not _same_identity(report_fields, report_fields.get("cwe"), current):
+            if not _same_identity(
+                report_fields, report_fields.get("cwe"), current
+            ) or not _same_claimed_request(proof, current):
                 return None, duplicate_id
             merged = report_state.merge_proof_into_report(
                 duplicate_id,
@@ -1235,6 +1253,26 @@ def _attribute_rejected(report_state: Any, duplicate_id: str, agent_id: Any) -> 
     class_key = report_state.agent_class_keys.get(str(agent_id))
     if class_key:
         report_state.attribute_report(duplicate_id, class_key)
+
+
+def _capture_claim_errors(request_digests: Any, evidence_source: Any) -> list[str]:
+    """A promotion's capture claim: digests of the endpoint, and the mark that its request evidence
+    is the cited capture's own bytes. The host states the digests, never the agent."""
+    errors = []
+    if request_digests is not None and not (
+        isinstance(request_digests, dict)
+        and set(request_digests) == {"path", "query", "capture_id"}
+        and all(_SHA256_HEX.fullmatch(str(request_digests[k])) for k in ("path", "query"))
+        and isinstance(request_digests["capture_id"], str)
+        and 0 < len(request_digests["capture_id"]) <= 200
+    ):
+        errors.append(
+            "request_digests must map path and query to 64 lowercase hex characters "
+            "and name the proving capture_id"
+        )
+    if evidence_source not in (None, "gateway_capture"):
+        errors.append("evidence_source must be gateway_capture when set")
+    return errors
 
 
 async def _do_create(  # noqa: PLR0911, PLR0915
@@ -1272,6 +1310,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     proof_source: str | None = None,
     capture_integrity_sha256: str | None = None,
     captured_at: str | None = None,
+    request_digests: dict[str, str] | None = None,
+    evidence_source: str | None = None,
     queue_item_id: str | None = None,
     promotion_exchange_ids: list[str] | None = None,
     agent_id: str | None = None,
@@ -1335,6 +1375,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     }
     if capture_integrity_sha256 is not None and not _SHA256_HEX.fullmatch(capture_integrity_sha256):
         errors.append("capture_integrity_sha256 must be 64 lowercase hex characters")
+    errors.extend(_capture_claim_errors(request_digests, evidence_source))
     if proof_status is not None and proof_status not in _VALID_PROOF_STATUS:
         errors.append(
             f"Invalid proof_status: {proof_status!r}. Must be one of: {sorted(_VALID_PROOF_STATUS)}"
@@ -1427,6 +1468,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
                     "assumptions": assumptions,
                     "capture_integrity_sha256": capture_integrity_sha256,
                     "captured_at": captured_at,
+                    "request_digests": request_digests,
+                    "evidence_source": evidence_source,
                     **replay_fields,
                 },
                 queue_item_id=queue_item_id,
@@ -1462,6 +1505,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             proof_source=proof_source,
             capture_integrity_sha256=capture_integrity_sha256,
             captured_at=captured_at,
+            request_digests=request_digests,
+            evidence_source=evidence_source,
             queue_item_id=queue_item_id,
             promotion_exchange_ids=promotion_exchange_ids,
             suspected_duplicate_of=suspected_duplicate_of,
