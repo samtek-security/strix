@@ -96,36 +96,6 @@ async def test_a_live_child_is_settled_before_sessions_close(
     assert task.cancelled(), "the child was not cancelled cleanly on a finish"
 
 
-@pytest.mark.asyncio
-async def test_proof_captures_drain_before_the_sandbox_is_torn_down(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
-    from strix.tools.exploitation import tool as exploitation  # noqa: PLC0415
-
-    _wire_runner(monkeypatch, tmp_path)
-    order: list[str] = []
-
-    async def _drain(timeout: float) -> None:
-        order.append(f"drain {timeout:g}")
-
-    async def _cleanup(*_a: Any, **_k: Any) -> None:
-        order.append("cleanup")
-
-    async def _root_finishes(**_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(exploitation, "drain_proof_captures", _drain)
-    monkeypatch.setattr(session_manager, "cleanup", _cleanup)
-    monkeypatch.setattr(runner, "run_agent_loop", _root_finishes)
-    await runner.run_strix_scan(
-        scan_config={"targets": [], "scan_mode": "deep"},
-        scan_id="scan-drain",
-        image="img",
-        coordinator=AgentCoordinator(),
-    )
-    assert order[:2] == [f"drain {exploitation.CAPTURE_DEADLINE_SECONDS:g}", "cleanup"]
-
-
 @pytest.mark.parametrize(("root_status", "logged"), [("completed", False), ("stopped", True)])
 @pytest.mark.asyncio
 async def test_missing_finish_is_logged_only_when_root_did_not_complete(

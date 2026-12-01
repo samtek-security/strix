@@ -1229,15 +1229,6 @@ async def _run_scan(
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
         try:
-            # Proof captures still fetch through the sandbox's proxy, so they finish, or are
-            # cancelled and stay recorded unavailable, before the finally block tears it down.
-            from strix.tools.exploitation.tool import (
-                CAPTURE_DEADLINE_SECONDS,
-                drain_proof_captures,
-            )
-
-            with contextlib.suppress(Exception):
-                await drain_proof_captures(0 if scan_cancelled else CAPTURE_DEADLINE_SECONDS)
             if (
                 (audit_failed or (run_coverage_worker_on_exit and is_resume))
                 and scan_abnormal

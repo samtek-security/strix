@@ -4,13 +4,11 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import dataclasses
 import functools
 import json
 import logging
 import re
-import weakref
 from dataclasses import is_dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -72,47 +70,9 @@ async def _ctx_client(ctx: RunContextWrapper) -> Client | None:
     return client
 
 
-# Reads made after a tool call has answered (proof capture retention) are optional. They must not
-# take the shared Caido lock, where a stalled or cancelled read could cost another report its
-# proof check, so on Caido they are refused; on the gateway they run one at a time per loop.
-_background_reads: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "strix_background_proxy_reads", default=False
-)
-_background_read_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
-    weakref.WeakKeyDictionary()
-)
-
-
-class BackgroundReadRefusedError(RuntimeError):
-    """A background read would need the shared Caido client."""
-
-
-def _background_read_lock() -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
-    lock = _background_read_locks.get(loop)
-    if lock is None:
-        lock = _background_read_locks[loop] = asyncio.Lock()
-    return lock
-
-
-def use_background_reads() -> None:
-    """Mark the current task's proxy calls as background reads (see ``_call``)."""
-    _background_reads.set(True)
-
-
 async def _call[T](client: Client, fn: Callable[[Client], Awaitable[T]]) -> T:
-    """Run ``fn`` against the shared client, serialized under ``_CAIDO_CALL_LOCK``.
-
-    A background read runs only on the gateway capture client, without the Caido lock: each call
-    is a separate exec under its own timeout. Background reads run one at a time, so a stalled
-    exec ties up at most one worker thread that report saves also need.
-    """
-    if not _background_reads.get():
-        async with _CAIDO_CALL_LOCK:
-            return await fn(client)
-    if not caido_api.is_gateway_client(client):
-        raise BackgroundReadRefusedError("background proxy reads run only on the gateway capture")
-    async with _background_read_lock():
+    """Run ``fn`` against the shared client, serialized under ``_CAIDO_CALL_LOCK``."""
+    async with _CAIDO_CALL_LOCK:
         return await fn(client)
 
 
@@ -148,7 +108,7 @@ async def existing_request_ids(
     for request_id in request_ids:
         for attempt in range(1, _REQUEST_EXISTS_ATTEMPTS + 1):
             try:
-                if caido_api.is_gateway_client(client) and not _background_reads.get():
+                if caido_api.is_gateway_client(client):
                     exists = await _request_exists(client, request_id)
                 else:
                     exists = await _call(

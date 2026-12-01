@@ -15,7 +15,6 @@ from agents.tool_context import ToolContext
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, PROOF_FAILED_PREFIX
-from strix.tools.proxy import tools as proxy_tools
 from strix.tools.reporting.tool import (
     _HTTP_EXCHANGE_UNVERIFIED_WARNING,
     _do_delete,
@@ -111,7 +110,6 @@ async def _file(client: Any, **over: Any) -> dict[str, Any]:
     out = await create_vulnerability_report.on_invoke_tool(
         _ctx(client), json.dumps(_report_args(**over))
     )
-    await exploitation.drain_proof_captures()
     result = json.loads(out)
     assert result["success"] is True, result
     return result
@@ -242,7 +240,6 @@ async def _promote(
     ctx = _ctx(client, "promote_finding")
     try:
         await exploitation.promote_finding.on_invoke_tool(ctx, json.dumps(args))
-        await exploitation.drain_proof_captures()
         assert len(state.vulnerability_reports) == 1
         return state.vulnerability_reports[0]
     finally:
@@ -575,190 +572,13 @@ async def test_a_hung_capture_fetch_hits_the_deadline_and_the_report_still_files
     assert list(pairs[_OTHER]) == ["unavailable"]
 
 
-_THIRD = "gw-0123456789ab-" + "c" * 32
-
-
-class _Mixed(_Marked):
-    """After the proof check, _OTHER's kept read fails its integrity check and _THIRD's hangs."""
-
-    def __init__(self, known: set[str]) -> None:
-        super().__init__(known)
-        self.reads: dict[str, int] = {}
-
-    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
-        self.reads[request_id] = self.reads.get(request_id, 0) + 1
-        result = await super().view_request(request_id, part=part)
-        if self.reads[request_id] > 1 and request_id == _OTHER:
-            result.integrity_verified = False
-            result.response.raw = b"HTTP/1.1 200\r\n\r\nunverified-bytes"
-        if self.reads[request_id] > 1 and request_id == _THIRD:
-            await asyncio.Event().wait()
-        return result
-
-
-@pytest.mark.asyncio
-async def test_a_drained_run_keeps_only_bytes_it_verified(report_state: ReportState) -> None:
-    out = await create_vulnerability_report.on_invoke_tool(
-        _ctx(_Mixed({_GOOD, _OTHER, _THIRD})),
-        json.dumps(_report_args(http_exchange_ids=[_GOOD, _OTHER, _THIRD])),
-    )
-    assert json.loads(out)["success"] is True
-    report = _filed(report_state)
-    pairs = report_state.proof_captures[report["id"]]
-    # The tool answered before any capture was fetched, and the record claims no bytes yet.
-    assert pairs == {i: {"unavailable": "the exchange could not be fetched"} for i in pairs}
-    assert set(pairs) == {_GOOD, _OTHER, _THIRD}
-
-    await exploitation.drain_proof_captures(0.5)
-
-    assert _MARKER in pairs[_GOOD]["response"]
-    assert list(pairs[_OTHER]) == ["unavailable"]
-    assert list(pairs[_THIRD]) == ["unavailable"]
-    assert "unverified-bytes" not in json.dumps(report_state.proof_captures)
-    assert not report_state.capture_tasks
-
-
-@pytest.mark.asyncio
-async def test_a_hung_capture_cannot_hold_the_filing_tool(report_state: ReportState) -> None:
-    async with asyncio.timeout(2):
-        out = await create_vulnerability_report.on_invoke_tool(
-            _ctx(_HangsOnKeep({_GOOD})), json.dumps(_report_args(http_exchange_ids=[_GOOD]))
-        )
-    assert json.loads(out)["success"] is True
-    assert len(report_state.capture_tasks) == 1
-    await exploitation.drain_proof_captures(0)
-    assert list(report_state.proof_captures[_filed(report_state)["id"]][_GOOD]) == ["unavailable"]
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_drain_still_cancels_its_capture_tasks(report_state: ReportState) -> None:
-    out = await create_vulnerability_report.on_invoke_tool(
-        _ctx(_HangsOnKeep({_GOOD})), json.dumps(_report_args(http_exchange_ids=[_GOOD]))
-    )
-    assert json.loads(out)["success"] is True
-    [capture] = report_state.capture_tasks
-    drain = asyncio.create_task(exploitation.drain_proof_captures(60))
-    await asyncio.sleep(0.05)
-    drain.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await drain
-    assert capture.cancelled()
-    assert list(report_state.proof_captures[_filed(report_state)["id"]][_GOOD]) == ["unavailable"]
-
-
-@pytest.mark.asyncio
-async def test_a_background_read_never_touches_the_caido_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
-    reads: list[str] = []
-
-    async def read(_client: Any) -> None:
-        reads.append("read")
-
-    async def background() -> None:
-        proxy_tools.use_background_reads()
-        await proxy_tools._call(object(), read)
-
-    async with proxy_tools._CAIDO_CALL_LOCK, asyncio.timeout(1):
-        with pytest.raises(proxy_tools.BackgroundReadRefusedError):
-            await asyncio.create_task(background())
-    assert reads == []
-
-
-@pytest.mark.asyncio
-async def test_a_background_gateway_read_takes_no_proxy_lock(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(proxy_tools, "_CAIDO_CALL_LOCK", asyncio.Lock())
-    gateway = types.SimpleNamespace(_is_gateway_capture=True)
-
-    async def read(_client: Any) -> str:
-        return "read"
-
-    async def background() -> str:
-        proxy_tools.use_background_reads()
-        return await proxy_tools._call(gateway, read)
-
-    async with proxy_tools._CAIDO_CALL_LOCK, asyncio.timeout(1):
-        assert await asyncio.create_task(background()) == "read"
-
-
-class _CountingGateway:
-    _is_gateway_capture = True
-
-    def __init__(self) -> None:
-        self.running = 0
-        self.peak = 0
-
-    async def enter(self) -> None:
-        self.running += 1
-        self.peak = max(self.peak, self.running)
-        await asyncio.sleep(0.02)
-        self.running -= 1
-
-    async def capture_exists(self, _request_id: str) -> bool:
-        await self.enter()
-        return True
-
-
-@pytest.mark.asyncio
-async def test_background_gateway_reads_and_lookups_run_one_at_a_time() -> None:
-    gateway = _CountingGateway()
-    ctx = types.SimpleNamespace(context={"caido_client": gateway})
-
-    async def read() -> None:
-        proxy_tools.use_background_reads()
-        await proxy_tools._call(gateway, lambda client: client.enter())
-
-    async def lookup() -> None:
-        proxy_tools.use_background_reads()
-        assert await proxy_tools.existing_request_ids(ctx, [_GOOD]) == {_GOOD}
-
-    await asyncio.gather(read(), lookup(), read(), lookup())
-    assert gateway.peak == 1
-
-    # A foreground lookup is not held behind background work.
-    foreground = _CountingGateway()
-    ctx = types.SimpleNamespace(context={"caido_client": foreground})
-    await asyncio.gather(*(proxy_tools.existing_request_ids(ctx, [_GOOD]) for _ in range(3)))
-    assert foreground.peak == 3
-
-
-def test_the_background_read_lock_belongs_to_each_event_loop() -> None:
-    gateway = types.SimpleNamespace(_is_gateway_capture=True)
-
-    async def read(_client: Any) -> None:
-        await asyncio.sleep(0.01)
-
-    async def contended() -> None:
-        async def background() -> None:
-            proxy_tools.use_background_reads()
-            await proxy_tools._call(gateway, read)
-
-        await asyncio.gather(background(), background())
-
-    asyncio.run(contended())
-    asyncio.run(contended())
-
-
-class _HangsOnKeep(_Marked):
-    other_reads = 0
-
-    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
-        self.other_reads += 1
-        if self.other_reads > 1:
-            await asyncio.Event().wait()
-        return await super().view_request(request_id, part=part)
-
-
 @pytest.mark.asyncio
 async def test_promotion_finalizes_as_lead_if_report_demoted_during_capture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from strix.report.state import get_global_report_state  # noqa: PLC0415
 
-    def demote(*_args: Any, **_kwargs: Any) -> None:
+    async def demote(*_args: Any, **_kwargs: Any) -> None:
         state = get_global_report_state()
         assert state is not None
         state.update_vulnerability_report(
@@ -766,7 +586,7 @@ async def test_promotion_finalizes_as_lead_if_report_demoted_during_capture(
             {"proof_status": "lead", "proof_status_reason": "proof_invalidated: changed"},
         )
 
-    monkeypatch.setattr(exploitation, "schedule_proof_captures", demote)
+    monkeypatch.setattr(exploitation, "keep_proof_captures", demote)
     report = await _promote(
         _Marked({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, control_id=_OTHER
     )
