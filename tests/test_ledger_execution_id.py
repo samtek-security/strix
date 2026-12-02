@@ -1,4 +1,5 @@
 """reserve_execution_cases hands the agent each case's execution id (recon#2113)."""
+
 import asyncio
 import json
 
@@ -17,10 +18,13 @@ class _Client:
     def __init__(self, execution_ids):
         self.execution_ids = execution_ids
 
-    def reserve(self, revision_id, revision_num, case_ids, **kwargs):
+    def reserve(self, _revision_id, _revision_num, case_ids, **_kwargs):
         cases = []
         for cid in case_ids:
-            entry = {"case": {"case_id": cid}, "lease": {"generation": 1, "acquired_at": "2026-12-02T00:00:00Z"}}
+            entry = {
+                "case": {"case_id": cid},
+                "lease": {"generation": 1, "acquired_at": "2026-12-02T00:00:00Z"},
+            }
             if cid in self.execution_ids:
                 entry["execution_id"] = self.execution_ids[cid]
             cases.append(entry)
@@ -28,10 +32,12 @@ class _Client:
 
 
 def _reserve(monkeypatch, tmp_path, client, case_ids):
-    monkeypatch.setattr(ledger, "_get_agent_client", lambda ctx: client)
+    monkeypatch.setattr(ledger, "_get_agent_client", lambda _ctx: client)
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
     args = {"revision_id": "rev-1", "revision_num": 1, "case_ids": case_ids, "objective": "verify"}
-    out = asyncio.run(ledger.reserve_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args)))
+    out = asyncio.run(
+        ledger.reserve_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args))
+    )
     return json.loads(out)
 
 
