@@ -27,6 +27,7 @@ class _Client:
             }
             if cid in self.execution_ids:
                 entry["execution_id"] = self.execution_ids[cid]
+                entry["execution_tag"] = "ab" * 32
             cases.append(entry)
         return {"cases": cases}
 
@@ -46,12 +47,15 @@ def test_each_lease_carries_the_case_execution_id_the_broker_sent(monkeypatch, t
     out = _reserve(monkeypatch, tmp_path, client, ["c1", "c2"])
     by_case = {lease["case_id"]: lease for lease in out["leases"]}
     assert by_case["c1"]["execution_id"] == "ex-agent.v1-tc-0123456789abcdef"
+    assert by_case["c1"]["execution_tag"] == "ab" * 32
     # An older broker sends none, and the lease then carries none.
     assert "execution_id" not in by_case["c2"]
+    assert "execution_tag" not in by_case["c2"]
 
 
 def test_the_agent_is_told_to_stamp_only_the_request_that_settles_the_case():
     doc = ledger.reserve_execution_cases.description
     assert "X-Recon-Execution-ID" in doc
+    assert "X-Recon-Execution-Tag" in doc
     assert "exactly ONE request" in doc
-    assert "Never send it on any other request" in doc
+    assert "Never send either on any other request" in doc
