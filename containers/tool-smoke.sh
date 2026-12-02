@@ -68,29 +68,54 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
   -addext basicConstraints=critical,CA:TRUE -keyout "$work/ca.key" -out "$work/recon-egress-ca.pem" 2>/dev/null
 "${run[@]}" --rm --entrypoint cat "$image" /etc/ssl/certs/ca-certificates.crt > "$work/ca-certificates.crt"
 cat "$work/recon-egress-ca.pem" >> "$work/ca-certificates.crt"
-mkdir "$work/recon-ca" && mv "$work/recon-egress-ca.pem" "$work/recon-ca/"
+mkdir -m 0755 "$work/recon-ca" && mv "$work/recon-egress-ca.pem" "$work/recon-ca/"
 chmod 0444 "$work/recon-ca/recon-egress-ca.pem" "$work/ca-certificates.crt"
-boot() {
-  mode="$1"; shift
-  # The engine runs the sandbox with this command after the entrypoint.
-  if ! id="$(docker create "${limits[@]}" "$@" "$image" tail -f /dev/null)"; then
-    echo "FAIL  entrypoint ($mode): could not create the container"
-    return 1
-  fi
+contained=(-e RECON_EGRESS_UPSTREAM=http://gateway:8888)
+# start <files> <args...>: create a container with the given CA files copied in and start it. files
+# is none, ca (the CA alone), or trusted (the CA and the bundle that trusts it).
+start() {
+  files="$1"; shift
+  id="$(docker create "${limits[@]}" "$@" "$image" tail -f /dev/null)" || return 1
   ids+=("$id")
-  if [ "$mode" = contained ]; then
-    docker cp "$work/recon-ca" "$id:/recon-ca" >/dev/null
-    docker cp "$work/ca-certificates.crt" "$id:/etc/ssl/certs/ca-certificates.crt" >/dev/null
-  fi
+  if [ "$files" != none ]; then docker cp "$work/recon-ca" "$id:/recon-ca" >/dev/null; fi
+  if [ "$files" = trusted ]; then docker cp "$work/ca-certificates.crt" "$id:/etc/ssl/certs/ca-certificates.crt" >/dev/null; fi
   docker start "$id" >/dev/null
+}
+# ready: wait for the ready marker; false once the container stops.
+ready() {
   for _ in $(seq 1 60); do
-    if docker exec "$id" test -f /tmp/recon-agent-ready 2>/dev/null; then echo "ok    entrypoint ready ($mode)"; return 0; fi
-    if [ "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]; then break; fi
+    if docker exec "$id" test -f /tmp/recon-agent-ready 2>/dev/null; then return 0; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]; then return 1; fi
     sleep 1
   done
-  echo "FAIL  entrypoint not ready ($mode): $(docker logs "$id" 2>&1 | tail -n1)"
   return 1
 }
-boot stock || status=1
-boot contained -e RECON_EGRESS_UPSTREAM=http://gateway:8888 || status=1
+boot() {
+  mode="$1"; files="$2"; shift 2
+  # The engine runs the sandbox with this command after the entrypoint.
+  if ! start "$files" "$@"; then echo "FAIL  entrypoint ($mode): could not create the container"; return 1; fi
+  if ! ready; then echo "FAIL  entrypoint not ready ($mode): $(docker logs "$id" 2>&1 | tail -n1)"; return 1; fi
+  echo "ok    entrypoint ready ($mode)"
+}
+# refuse: contained startup without a CA the system bundle trusts must stop before ready.
+refuse() {
+  mode="$1"; files="$2"; want="$3"
+  if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not create the container"; return 1; fi
+  if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
+  if ! docker logs "$id" 2>&1 | grep -qF "$want"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
+  echo "ok    entrypoint refused ($mode)"
+}
+boot stock none || status=1
+if boot contained trusted "${contained[@]}"; then
+  # Contained mode must route through the gateway, not the in-sandbox Caido.
+  if docker exec "$id" grep -qx 'export http_proxy=http://gateway:8888' /var/lib/recon-sandbox/proxy.sh; then
+    echo "ok    contained proxy is the gateway"
+  else
+    echo "FAIL  contained proxy is not the gateway"; status=1
+  fi
+else
+  status=1
+fi
+refuse "contained, no CA" none "gateway CA is missing" || status=1
+refuse "contained, untrusted CA" ca "does not trust the egress gateway CA" || status=1
 exit $status
