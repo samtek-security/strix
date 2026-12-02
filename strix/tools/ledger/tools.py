@@ -323,6 +323,17 @@ async def reserve_execution_cases(
     already leased one of the cases, or the revision is stale), re-list and
     retry with a fresh ``lease_id``.
 
+    Each lease may also carry an ``execution_id``. Send it as the header
+    ``X-Recon-Execution-ID: <execution_id>`` on exactly ONE request: the
+    request whose response settles that case, sent to the case's own method,
+    host and path. Never send it on any other request (exploration, a
+    retry of something else, another case's request, browser traffic), never
+    change it, and never reuse one case's id for another. The gateway strips
+    the header before the target sees it and records which capture carried
+    it, so the case's verdict can be bound to that capture. A case without
+    an ``execution_id``, or settled by a request without it, stays
+    unverified in production.
+
     Args:
         revision_id: the immutable revision ID.
         revision_num: the revision number.
@@ -370,7 +381,10 @@ async def reserve_execution_cases(
                 "revision_num": revision_num,
                 "acquired_at": acquired_at,
             }
-            leases.append({"lease_id": lease_id, "case_id": cid, "generation": gen})
+            item = {"lease_id": lease_id, "case_id": cid, "generation": gen}
+            if entry.get("execution_id"):
+                item["execution_id"] = entry["execution_id"]
+            leases.append(item)
     _persist_leases()
     return _ok({"success": True, "lease_id": lease_id, "leases": leases})
 
