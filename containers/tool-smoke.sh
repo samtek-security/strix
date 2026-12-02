@@ -78,8 +78,8 @@ start() {
   files="$1"; shift
   id="$(docker create "${limits[@]}" "$@" "$image" tail -f /dev/null)" || return 1
   ids+=("$id")
-  if [ "$files" != none ]; then docker cp "$work/recon-ca" "$id:/recon-ca" >/dev/null; fi
-  if [ "$files" = trusted ]; then docker cp "$work/ca-certificates.crt" "$id:/etc/ssl/certs/ca-certificates.crt" >/dev/null; fi
+  if [ "$files" != none ]; then docker cp "$work/recon-ca" "$id:/recon-ca" >/dev/null || return 1; fi
+  if [ "$files" = trusted ]; then docker cp "$work/ca-certificates.crt" "$id:/etc/ssl/certs/ca-certificates.crt" >/dev/null || return 1; fi
   docker start "$id" >/dev/null
 }
 # ready: wait for the ready marker; false once the container stops.
@@ -94,18 +94,21 @@ ready() {
 boot() {
   mode="$1"; files="$2"; shift 2
   # The engine runs the sandbox with this command after the entrypoint.
-  if ! start "$files" "$@"; then echo "FAIL  entrypoint ($mode): could not create the container"; return 1; fi
+  if ! start "$files" "$@"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
   if ! ready; then echo "FAIL  entrypoint not ready ($mode): $(docker logs "$id" 2>&1 | tail -n1)"; return 1; fi
   echo "ok    entrypoint ready ($mode)"
 }
 # refuse: contained startup without a CA the system bundle trusts must stop before ready.
 refuse() {
   mode="$1"; files="$2"; want="$3"
-  if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not create the container"; return 1; fi
+  if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
   if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
-  # A refusal is a nonzero exit; a hang or a clean exit is not.
-  case "$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$id")" in
-    true\ *|"false 0") echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
+  # A refusal is a confirmed stop with a nonzero exit; anything else, a failed inspect included, fails.
+  state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || state=""
+  case "$state" in
+    "exited 0"|"") echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
+    "exited "*) ;;
+    *) echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
   esac
   if ! docker logs "$id" 2>&1 | grep -qF "$want"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
   echo "ok    entrypoint refused ($mode)"
