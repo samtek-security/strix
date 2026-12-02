@@ -103,6 +103,10 @@ refuse() {
   mode="$1"; files="$2"; want="$3"
   if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
   if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
+  # A refused start must never have written the ready marker, even briefly before it stopped.
+  if docker cp "$id:/tmp/recon-agent-ready" - >/dev/null 2>&1; then
+    echo "FAIL  entrypoint ($mode) signalled ready before it stopped"; return 1
+  fi
   # A refusal is a confirmed stop with a nonzero exit; anything else, a failed inspect included, fails.
   state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || state=""
   case "$state" in
