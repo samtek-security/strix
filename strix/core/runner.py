@@ -729,15 +729,17 @@ async def _run_scan(
     # Written before anything is created, so no container carries a path with no file. A later phase
     # that reuses the cached sandbox keeps feeding the file its containers' labels already name.
     cached = session_manager._SESSION_CACHE.get(scan_id) or {}
-    heartbeat = cached.get("_heartbeat")
-    started_heartbeat = heartbeat is None or heartbeat.stopped
-    if started_heartbeat:
+    heartbeat: _SandboxHeartbeat | None = cached.get("_heartbeat")
+    if heartbeat is None or heartbeat.stopped:
+        started_heartbeat = True
         _prune_heartbeats(heartbeat_dir(run_dir).parent)
         heartbeat = _SandboxHeartbeat(
             Path(cached["_heartbeat_path"])
             if cached.get("_heartbeat_path")
             else _attempt_heartbeat_path(heartbeat_dir(run_dir))
         )
+    else:
+        started_heartbeat = False
     # The active owner's liveness check stays in place until create_or_reuse has accepted this call:
     # a call it rejects (another engagement, a changed gateway policy) must not swap the callback of
     # the run that really owns the cached sandbox.

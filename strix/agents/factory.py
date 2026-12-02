@@ -408,19 +408,21 @@ def _with_function_tool_interception(
             return True
         return False
 
+    combined_needs_approval: bool | Callable[[Any, dict[str, Any], str], Awaitable[bool]]
     if own_needs_approval is False:
         combined_needs_approval = rule_needs_approval
     elif own_needs_approval is True:
         combined_needs_approval = True
     else:
 
-        async def combined_needs_approval(ctx: Any, args: dict[str, Any], call_id: str) -> bool:
+        async def combined_rule_approval(ctx: Any, args: dict[str, Any], call_id: str) -> bool:
             result = own_needs_approval(ctx, args, call_id)
-            if inspect.isawaitable(result):
-                result = await result
-            if result:
+            resolved = await result if inspect.isawaitable(result) else result
+            if resolved:
                 return True
             return await rule_needs_approval(ctx, args, call_id)
+
+        combined_needs_approval = combined_rule_approval
 
     tool.on_invoke_tool = invoke
     tool.needs_approval = combined_needs_approval
@@ -454,19 +456,21 @@ def _with_custom_tool_interception(tool: CustomTool) -> CustomTool:
         decision = _interception_decision(ctx, tool.name, raw_input, verbatim=True)
         return decision is not None and decision.action == "ask"
 
+    combined_needs_approval: bool | Callable[[Any, str, str], Awaitable[bool]]
     if own_needs_approval is False:
         combined_needs_approval = rule_needs_approval
     elif own_needs_approval is True:
         combined_needs_approval = True
     else:
 
-        async def combined_needs_approval(ctx: Any, raw_input: str, call_id: str) -> bool:
+        async def combined_rule_approval(ctx: Any, raw_input: str, call_id: str) -> bool:
             result = own_needs_approval(ctx, raw_input, call_id)
-            if inspect.isawaitable(result):
-                result = await result
-            if result:
+            resolved = await result if inspect.isawaitable(result) else result
+            if resolved:
                 return True
             return await rule_needs_approval(ctx, raw_input, call_id)
+
+        combined_needs_approval = combined_rule_approval
 
     tool.on_invoke_tool = invoke
     tool.needs_approval = combined_needs_approval
