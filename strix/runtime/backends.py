@@ -40,9 +40,9 @@ async def _docker_backend(
     bind_mounts: list[dict[str, Any]] | None = None,
     scan_id: str = "",
     heartbeat_path: str = "",
-    gateway_spec_path: str = "",
-    gateway_spec_json: str = "",
-    gateway_target_ports: tuple[int, ...] = (),
+    gateway_spec_path: str = "",  # noqa: ARG001  # Backends share this keyword.
+    gateway_spec_json: str = "",  # noqa: ARG001  # Backends share this keyword.
+    gateway_target_ports: tuple[int, ...] = (),  # noqa: ARG001  # Backends share this keyword.
     engagement_id: str = "",
 ) -> tuple[Any, Any]:
     """Bring up a session backed by the local Docker daemon.
@@ -464,7 +464,7 @@ def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
     return "recon-bench-" + hashlib.sha256(engagement_id.encode()).hexdigest()[:32]
 
 
-async def _contained_docker_backend(
+async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary checks precede allocation.
     *,
     image: str,
     manifest: Manifest,
@@ -473,8 +473,8 @@ async def _contained_docker_backend(
     scan_id: str = "",
     heartbeat_path: str = "",
     gateway_spec_path: str = "",
-    gateway_spec_json: str = "",
-    gateway_target_ports: tuple[int, ...] = (),
+    gateway_spec_json: str = "",  # noqa: ARG001  # Backends share this keyword.
+    gateway_target_ports: tuple[int, ...] = (),  # noqa: ARG001  # Backends share this keyword.
     engagement_id: str = "",
     authority_token_path: str = "",
     authority_url: str = "",
@@ -483,7 +483,8 @@ async def _contained_docker_backend(
 
     Ordering (fail-closed): create an INTERNAL-only network -> start the egress-gateway container on
     it (same recon.* labels so the reaper owns it) -> WAIT for readiness -> only then create the
-    agent joined to that network with caps dropped and no host route (docker_client.recon_contained).
+    agent joined to that network with caps dropped and no host route
+    (docker_client.recon_contained).
     The agent's proxy env is the gateway's deterministic name (set in session_manager). If the
     gateway never becomes ready this raises before the agent is created - the agent is never brought
     up with a broken/absent boundary.
@@ -500,7 +501,7 @@ async def _contained_docker_backend(
     if not _gsp:
         raise ValueError("contained docker backend requires gateway_spec_path")
     try:
-        _stat_result = os.stat(_gsp)
+        _stat_result = os.stat(_gsp)  # noqa: PTH116  # trailing-slash semantics: pathlib strips it, changing non-directory rejection
     except OSError as exc:
         raise ValueError(f"gateway_spec_path {_gsp!r} is not accessible: {exc}") from exc
     if not _stat.S_ISREG(_stat_result.st_mode):
@@ -857,7 +858,7 @@ async def _contained_docker_backend(
         await session.start()
         ready = await asyncio.to_thread(_wait_agent_ready, client, session)
         if not ready:
-            raise RuntimeError(
+            raise RuntimeError(  # noqa: TRY301  # The enclosing guard cleans up the boundary.
                 f"contained agent for {scan_id!r} did not publish its readiness marker"
             )
     except BaseException:
@@ -933,7 +934,7 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
 class _suppress:
     """contextlib.suppress(Exception) without importing contextlib at module top."""
 
-    def __enter__(self) -> "_suppress":
+    def __enter__(self) -> _suppress:
         return self
 
     def __exit__(self, *exc: object) -> bool:
