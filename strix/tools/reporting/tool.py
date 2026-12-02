@@ -410,8 +410,11 @@ def _is_promoted_proof(report: dict[str, Any]) -> bool:
     origin = report.get("proof_origin")
     if origin is not None:
         return bool(origin == "promotion")
-    merges = [entry for entry in report.get("update_history") or []
-              if isinstance(entry, dict) and entry.get("kind") == "proof_merge"]
+    merges = [
+        entry
+        for entry in report.get("update_history") or []
+        if isinstance(entry, dict) and entry.get("kind") == "proof_merge"
+    ]
     if merges:
         return bool(merges[-1].get("merged_from_queue_item"))
     return bool(report.get("queue_item_id"))
@@ -968,7 +971,6 @@ async def _capture_added_proof(
                 state.keep_proof_capture(
                     report_id, exchange_id, {"unavailable": "the exchange could not be fetched"}
                 )
-
 
 
 def _do_update(

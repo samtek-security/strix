@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlsplit
 
 from strix.runtime import gateway_staging, host_isolation, report_network
@@ -72,7 +72,9 @@ async def _docker_backend(
     client = StrixDockerSandboxClient(connect_docker())
     client.strix_bind_mounts = bind_mounts or []
     client.recon_engagement_id = engagement_id
-    client.recon_scan_id = scan_id  # stamped onto the container's recon.scan_id label for the reaper
+    client.recon_scan_id = (
+        scan_id  # stamped onto the container's recon.scan_id label for the reaper
+    )
     client.recon_heartbeat_path = heartbeat_path  # recon.heartbeat_path label (liveness signal)
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = await client.create(options=options, manifest=manifest)
@@ -336,9 +338,7 @@ def _reap_orphaned_boundary(
     if can_reap:
         volumes = [
             v
-            for v in dc.volumes.list(
-                filters={"label": [f"{k}={val}" for k, val in owner.items()]}
-            )
+            for v in dc.volumes.list(filters={"label": [f"{k}={val}" for k, val in owner.items()]})
             if _owned_by(v.attrs.get("Labels"), {**owner, "recon.role": "gateway-ca-volume"})
         ]
 
@@ -438,7 +438,8 @@ async def _contained_docker_backend(
 
     Ordering (fail-closed): create an INTERNAL-only network -> start the egress-gateway container on
     it (same recon.* labels so the reaper owns it) -> WAIT for readiness -> only then create the
-    agent joined to that network with caps dropped and no host route (docker_client.recon_contained).
+    agent joined to that network with caps dropped and no host route
+    (docker_client.recon_contained).
     The agent's proxy env is the gateway's deterministic name (set in session_manager). If the
     gateway never becomes ready this raises before the agent is created - the agent is never brought
     up with a broken/absent boundary.
@@ -530,7 +531,7 @@ async def _contained_docker_backend(
         host_isolation.require_isolated_network(net_attrs, net_name)
     except RuntimeError:
         if network_created:
-            with _suppress():
+            with _Suppress():
                 internal_net.remove()
         raise
     expected_net_labels = {**boundary_labels, "recon.role": "agent-gateway-network"}
@@ -542,7 +543,7 @@ async def _contained_docker_backend(
         or bool(net_attrs.get("Containers"))
     ):
         if network_created:
-            with _suppress():
+            with _Suppress():
                 internal_net.remove()
         raise RuntimeError(
             f"contained network {net_name!r} failed ownership/driver/isolation/attachment checks; "
@@ -555,15 +556,17 @@ async def _contained_docker_backend(
         ca_volume = dc.volumes.create(name=ca_name, labels=expected_ca_labels)
         ca_created = True
     except docker.errors.APIError as exc:
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
         raise RuntimeError(f"gateway CA volume {ca_name!r} could not be created: {exc}") from exc
     ca_volume.reload()
-    if any((ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()):
+    if any(
+        (ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()
+    ):
         if ca_created:
-            with _suppress():
+            with _Suppress():
                 ca_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
         raise RuntimeError(
             f"gateway CA volume {ca_name!r} failed ownership checks; refusing to start gateway"
@@ -573,14 +576,14 @@ async def _contained_docker_backend(
 
     def _cleanup_boundary(gateway: Any | None = None) -> None:
         if gateway is not None:
-            with _suppress():
+            with _Suppress():
                 gateway.remove(force=True)
         if stage_volume is not None:
-            with _suppress():
+            with _Suppress():
                 stage_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             ca_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
 
     # 2. Gateway container: same recon.* labels as the agent so the independent reaper tears both
@@ -610,7 +613,11 @@ async def _contained_docker_backend(
         "RECON_TARGET_HEALTH_REPORTER_URL": reporter_url,
         "RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE": token_mount,
     }
-    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in ("1", "true", "yes")
+    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     if capture_enabled:
         # The token helper lives with the Recon wrapper's Kubernetes backend,
         # which shares it; this path only runs inside the Recon engine.
@@ -638,7 +645,7 @@ async def _contained_docker_backend(
         # place. Copy them into a per-launch volume owned by the gateway's UID (mode 0400). This
         # runs after every other check that can raise, so nothing staged outlives a failure.
         try:
-            with _suppress():
+            with _Suppress():
                 gateway_staging.sweep_stale(dc, boundary_labels)
             stage_volume = gateway_staging.stage(
                 dc,
@@ -679,7 +686,9 @@ async def _contained_docker_backend(
     # the agent never starts against a gateway that cannot serve redacted evidence.
     if not _wait_gateway_ready(gw, require_capture_ready=capture_enabled):
         _cleanup_boundary(gw)
-        raise RuntimeError(f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)")
+        raise RuntimeError(
+            f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)"
+        )
 
     try:
         token_readable = _gateway_can_read_token(gw, token_mount)
@@ -773,7 +782,6 @@ async def _contained_docker_backend(
     return client, session
 
 
-
 def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOUNT) -> bool:
     """The gateway runs as an unprivileged user, so a private host file can mount yet be unreadable.
 
@@ -783,7 +791,9 @@ def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOU
     return code == 0
 
 
-def _wait_gateway_ready(container: Any, timeout_s: int = 30, require_capture_ready: bool = False) -> bool:
+def _wait_gateway_ready(
+    container: Any, timeout_s: int = 30, require_capture_ready: bool = False
+) -> bool:
     """Poll until the gateway is running with both valid policy and CA published.
 
     When ``require_capture_ready`` is set (RECON_GATEWAY_CAPTURE enabled), ALSO require the
@@ -795,7 +805,7 @@ def _wait_gateway_ready(container: Any, timeout_s: int = 30, require_capture_rea
     if require_capture_ready:
         ready_cmd += " && test -f /ca/recon-capture-ready"
     while time.monotonic() < deadline:
-        with _suppress():
+        with _Suppress():
             container.reload()
             if container.status == "running":
                 code, _ = container.exec_run(f"sh -c '{ready_cmd}'")
@@ -830,10 +840,10 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
     return False
 
 
-class _suppress:
+class _Suppress:
     """contextlib.suppress(Exception) without importing contextlib at module top."""
 
-    def __enter__(self) -> "_suppress":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -850,7 +860,11 @@ _BIND_MOUNT_BACKENDS: set[str] = {"docker", "docker-contained"}
 
 def effective_backend_name(name: str) -> str:
     """Resolve ``name`` applying the RECON_CONTAINED_EGRESS upgrade rule."""
-    if name == "docker" and os.environ.get("RECON_CONTAINED_EGRESS", "").strip().lower() in ("1", "true", "yes"):
+    if name == "docker" and os.environ.get("RECON_CONTAINED_EGRESS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
         return "docker-contained"
     return name
 

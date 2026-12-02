@@ -560,7 +560,9 @@ async def test_capture_read_failure_refuses_update(state: ReportState) -> None:
 
     ctx = ToolContext(
         context={"caido_client": Unavailable({_GOOD})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     args = {"report_id": "vuln-0001", "update_reason": "Correction", "endpoint": "/new"}
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
@@ -594,10 +596,13 @@ async def test_demotion_clears_replay_metadata_on_append(state: ReportState) -> 
     third = "gw-0123456789ab-" + "c" * 32
     ctx = ToolContext(
         context={"caido_client": Tampered({_GOOD, _OTHER, third})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     args = {
-        "report_id": "vuln-0001", "update_reason": "Add",
+        "report_id": "vuln-0001",
+        "update_reason": "Add",
         "http_exchange_ids": [_GOOD, _OTHER, third],
     }
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
@@ -611,7 +616,8 @@ async def test_demotion_reconciles_merged_promotion_queue(state: ReportState) ->
     report = state.vulnerability_reports[0]
     report["proof_status"] = "lead"
     state.merge_proof_into_report(
-        report["id"], {"proof_status": "exploited", "http_exchange_ids": [_GOOD, _OTHER]},
+        report["id"],
+        {"proof_status": "exploited", "http_exchange_ids": [_GOOD, _OTHER]},
         merged_from_queue_item="q-1",
     )
     exploitation._queue["q-1"] = {"id": "q-1", "status": "exploited", "report_id": report["id"]}
@@ -634,11 +640,15 @@ async def test_unavailable_secondary_capture_keeps_verified_direct_proof(
 
     ctx = ToolContext(
         context={"caido_client": PartlyUnavailable({_GOOD, _OTHER})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     args = {
-        "report_id": "vuln-0001", "update_reason": "Added capture",
-        "http_exchange_ids": [_GOOD, _OTHER], "endpoint": "/new",
+        "report_id": "vuln-0001",
+        "update_reason": "Added capture",
+        "http_exchange_ids": [_GOOD, _OTHER],
+        "endpoint": "/new",
     }
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
     report = state.vulnerability_reports[0]
@@ -656,7 +666,9 @@ async def test_integrity_failure_unlinks_capture_on_demotion(state: ReportState)
 
     ctx = ToolContext(
         context={"caido_client": Tampered({_GOOD})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     args = {"report_id": "vuln-0001", "update_reason": "Correction", "endpoint": "/new"}
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
@@ -692,7 +704,9 @@ async def test_promoted_mismatch_takes_precedence_over_an_unavailable_capture(
 
     ctx = ToolContext(
         context={"caido_client": Mixed({_GOOD, _OTHER})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     args = {"report_id": "vuln-0001", "update_reason": "Correction", "poc_description": "new"}
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
@@ -740,7 +754,9 @@ async def test_existence_timeout_survives_another_captures_integrity_failure(
     monkeypatch.setattr(reporting_tool, "existing_request_ids", mixed)
     ctx = ToolContext(
         context={"caido_client": Tampered({_GOOD, _OTHER})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     args = {"report_id": "vuln-0001", "update_reason": "Correction", "endpoint": "/new"}
     result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps(args)))
@@ -755,7 +771,8 @@ async def test_repeated_signal_cannot_follow_a_discarded_capture(state: ReportSt
     report["proof_signal"] = signal
     with pytest.raises(ValueError, match="proof_signal was not checked"):
         state.update_vulnerability_report(
-            report["id"], {"http_exchange_ids": [_OTHER], "proof_signal": signal},
+            report["id"],
+            {"http_exchange_ids": [_OTHER], "proof_signal": signal},
             signal_checked_against=(_GOOD, 0),
         )
     assert report["http_exchange_ids"] == [_GOOD]
@@ -797,7 +814,9 @@ async def test_required_lookup_deadline_keeps_completed_results(
     monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.05)
     ctx = ToolContext(
         context={"caido_client": _Capture({_GOOD})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     ids, reason = await asyncio.wait_for(exploitation._verify_all(ctx, [_GOOD, _OTHER]), 1)
     if missing:
@@ -812,6 +831,7 @@ async def test_proof_update_locks_are_scoped_to_report() -> None:
     first = reporting_tool._proof_update_lock("vuln-0001")
     assert first is reporting_tool._proof_update_lock("vuln-0001")
     assert first is not reporting_tool._proof_update_lock("vuln-0002")
+
 
 async def test_only_original_promotion_ids_are_required(state: ReportState) -> None:
     report = state.vulnerability_reports[0]
@@ -833,9 +853,13 @@ async def test_direct_merge_replaces_promotion_origin(state: ReportState) -> Non
     report["proof_status"] = "lead"
     report["proof_origin"] = "promotion"
     report["promotion_exchange_ids"] = [_GOOD, _OTHER]
-    state.merge_proof_into_report(report["id"], {
-        "proof_status": "exploited", "http_exchange_ids": [_GOOD],
-    })
+    state.merge_proof_into_report(
+        report["id"],
+        {
+            "proof_status": "exploited",
+            "http_exchange_ids": [_GOOD],
+        },
+    )
     assert report["proof_origin"] == "direct"
     assert "promotion_exchange_ids" not in report
     assert "queue_item_id" not in report
@@ -881,6 +905,7 @@ async def test_failed_queue_write_is_retried(
         assert exploitation._queue["q-1"]["status"] == "lead"
     finally:
         exploitation._queue.pop("q-1", None)
+
 
 async def test_later_verification_records_ids_as_checked(state: ReportState) -> None:
     report = state.vulnerability_reports[0]
@@ -934,6 +959,7 @@ async def test_required_lookup_starts_after_stalled_lock(
     assert ids is None
     assert "not found" in reason
 
+
 async def test_capture_retention_does_not_hold_report_lock(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -969,12 +995,15 @@ async def test_direct_proof_does_not_use_required_lookup_deadline(
     monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.01)
     ctx = ToolContext(
         context={"caido_client": _Capture({_GOOD})},
-        tool_name="test", tool_call_id="c", tool_arguments="{}",
+        tool_name="test",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     _, status, _, _, _, _ = await exploitation.assess_proof_with_integrity(
         ctx, [_GOOD], require_all=False
     )
     assert status == "exploited"
+
 
 async def test_slow_proof_check_does_not_block_another_report(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
@@ -1004,6 +1033,7 @@ async def test_slow_proof_check_does_not_block_another_report(
         release.set()
         await first
 
+
 async def test_tampered_supplemental_capture_is_removed_without_demoting(
     state: ReportState,
 ) -> None:
@@ -1022,11 +1052,22 @@ async def test_tampered_supplemental_capture_is_removed_without_demoting(
 
     ctx = ToolContext(
         context={"caido_client": Tampered({_GOOD, _OTHER})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
-    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps({
-        "report_id": "vuln-0001", "update_reason": "Retested", "poc_description": "Replay",
-    })))
+    result = json.loads(
+        await update_vulnerability_report.on_invoke_tool(
+            ctx,
+            json.dumps(
+                {
+                    "report_id": "vuln-0001",
+                    "update_reason": "Retested",
+                    "poc_description": "Replay",
+                }
+            ),
+        )
+    )
     assert result["success"] is True
     assert report["proof_status"] == "exploited"
     assert report["http_exchange_ids"] == [_GOOD]
@@ -1068,9 +1109,11 @@ async def test_reconciliation_serializes_with_report_writes(
     reconcile = asyncio.create_task(asyncio.to_thread(exploitation.reconcile_queue_with_reports))
     try:
         assert await asyncio.to_thread(entered.wait, 2)
-        revision = asyncio.create_task(asyncio.to_thread(
-            state.update_vulnerability_report, "vuln-0001", {"impact": "New impact"}
-        ))
+        revision = asyncio.create_task(
+            asyncio.to_thread(
+                state.update_vulnerability_report, "vuln-0001", {"impact": "New impact"}
+            )
+        )
         await asyncio.sleep(0.05)
         assert not revision.done()
         release.set()
@@ -1097,11 +1140,22 @@ async def test_tampered_promotion_trigger_is_not_exported(state: ReportState) ->
 
     ctx = ToolContext(
         context={"caido_client": Tampered({_GOOD, _OTHER})},
-        tool_name="update_vulnerability_report", tool_call_id="c", tool_arguments="{}",
+        tool_name="update_vulnerability_report",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
-    result = json.loads(await update_vulnerability_report.on_invoke_tool(ctx, json.dumps({
-        "report_id": "vuln-0001", "update_reason": "Retested", "poc_description": "Replay",
-    })))
+    result = json.loads(
+        await update_vulnerability_report.on_invoke_tool(
+            ctx,
+            json.dumps(
+                {
+                    "report_id": "vuln-0001",
+                    "update_reason": "Retested",
+                    "poc_description": "Replay",
+                }
+            ),
+        )
+    )
     assert result["success"] is True
     assert report["proof_status"] == "lead"
     assert report["http_exchange_ids"] == []
@@ -1139,6 +1193,7 @@ async def test_failed_revision_rollback_warns_that_disk_may_be_stale(
     assert result["success"] is False
     assert "disk indexes may be stale" in result["error"]
 
+
 async def test_tentative_demotion_is_hidden_until_callback_succeeds(state: ReportState) -> None:
     _promote(state)
     report = state.vulnerability_reports[0]
@@ -1151,9 +1206,9 @@ async def test_tentative_demotion_is_hidden_until_callback_succeeds(state: Repor
         raise RuntimeError("callback failed")
 
     state.vulnerability_updated_callback = reject
-    revision = asyncio.create_task(asyncio.to_thread(
-        state.update_vulnerability_report, report["id"], {"proof_status": "lead"}
-    ))
+    revision = asyncio.create_task(
+        asyncio.to_thread(state.update_vulnerability_report, report["id"], {"proof_status": "lead"})
+    )
     try:
         assert await asyncio.to_thread(entered.wait, 2)
         assert state.get_existing_vulnerabilities()[0]["proof_status"] == "exploited"
@@ -1191,6 +1246,7 @@ async def test_later_lookup_can_use_unused_deadline(monkeypatch: pytest.MonkeyPa
     assert ids is None
     assert "not found" in reason
 
+
 async def test_concurrent_save_waits_for_staged_demotion(state: ReportState) -> None:
     _promote(state)
     report = state.vulnerability_reports[0]
@@ -1202,9 +1258,9 @@ async def test_concurrent_save_waits_for_staged_demotion(state: ReportState) -> 
         assert release.wait(3)
 
     state.vulnerability_updated_callback = callback
-    revision = asyncio.create_task(asyncio.to_thread(
-        state.update_vulnerability_report, report["id"], {"proof_status": "lead"}
-    ))
+    revision = asyncio.create_task(
+        asyncio.to_thread(state.update_vulnerability_report, report["id"], {"proof_status": "lead"})
+    )
     save = None
     try:
         assert await asyncio.to_thread(entered.wait, 2)
@@ -1230,7 +1286,9 @@ async def test_direct_lookup_timeout_allows_later_proof(monkeypatch: pytest.Monk
     monkeypatch.setattr(exploitation, "_DIRECT_LOOKUP_DEADLINE_SECONDS", 0.05)
     ctx = ToolContext(
         context={"caido_client": _Capture({_OTHER})},
-        tool_name="test", tool_call_id="c", tool_arguments="{}",
+        tool_name="test",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     ids, status, _, _, _, _ = await exploitation.assess_proof_with_integrity(
         ctx, [_GOOD, _OTHER], require_all=False
@@ -1252,7 +1310,9 @@ async def test_gateway_required_lookup_has_full_shared_deadline(
     monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.12)
     ctx = ToolContext(
         context={"caido_client": _Capture({_GOOD, _OTHER})},
-        tool_name="test", tool_call_id="c", tool_arguments="{}",
+        tool_name="test",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
     assert ids is None
@@ -1271,11 +1331,14 @@ async def test_gateway_missing_lookup_runs_while_another_stalls(
     monkeypatch.setattr(exploitation, "_PROOF_LOOKUP_DEADLINE_SECONDS", 0.1)
     ctx = ToolContext(
         context={"caido_client": Stalled(set())},
-        tool_name="test", tool_call_id="c", tool_arguments="{}",
+        tool_name="test",
+        tool_call_id="c",
+        tool_arguments="{}",
     )
     ids, reason = await exploitation._verify_all(ctx, [_GOOD, _OTHER])
     assert ids is None
     assert "not found" in reason
+
 
 async def test_merge_rechecks_changed_report_and_keeps_new_proof(state: ReportState) -> None:
     report = state.vulnerability_reports[0]
@@ -1288,10 +1351,18 @@ async def test_merge_rechecks_changed_report_and_keeps_new_proof(state: ReportSt
         state,
         snapshot,
         report["id"],
-        {"target": report["target"], "endpoint": report["endpoint"], "method": report["method"],
-         "cwe": "CWE-89"},
-        proof={"proof_status": "exploited", "proof_source": "proxy_history",
-               "http_exchange_ids": ["1"], "evidence": "New proof"},
+        {
+            "target": report["target"],
+            "endpoint": report["endpoint"],
+            "method": report["method"],
+            "cwe": "CWE-89",
+        },
+        proof={
+            "proof_status": "exploited",
+            "proof_source": "proxy_history",
+            "http_exchange_ids": ["1"],
+            "evidence": "New proof",
+        },
         queue_item_id=None,
         agent_id=None,
         agent_name=None,
@@ -1324,10 +1395,18 @@ async def test_merge_retries_lost_revision_races(
         state,
         snapshot,
         report["id"],
-        {"target": report["target"], "endpoint": report["endpoint"], "method": report["method"],
-         "cwe": "CWE-89"},
-        proof={"proof_status": "exploited", "proof_source": "proxy_history",
-               "http_exchange_ids": ["1"], "evidence": "New proof"},
+        {
+            "target": report["target"],
+            "endpoint": report["endpoint"],
+            "method": report["method"],
+            "cwe": "CWE-89",
+        },
+        proof={
+            "proof_status": "exploited",
+            "proof_source": "proxy_history",
+            "http_exchange_ids": ["1"],
+            "evidence": "New proof",
+        },
         queue_item_id=None,
         agent_id=None,
         agent_name=None,

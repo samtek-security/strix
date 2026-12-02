@@ -17,14 +17,25 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _CVSS = {
-    "attack_vector": "N", "attack_complexity": "L", "privileges_required": "N",
-    "user_interaction": "N", "scope": "U", "confidentiality": "H",
-    "integrity": "H", "availability": "H",
+    "attack_vector": "N",
+    "attack_complexity": "L",
+    "privileges_required": "N",
+    "user_interaction": "N",
+    "scope": "U",
+    "confidentiality": "H",
+    "integrity": "H",
+    "availability": "H",
 }
 _FIELDS = {
-    "impact": "I", "technical_analysis": "TA", "poc_script_code": "curl x",
-    "remediation_steps": "fix", "assumptions": "A", "counterevidence": "C",
-    "severity_change_conditions": "S", "fix_effort": "low", "cvss_breakdown": _CVSS,
+    "impact": "I",
+    "technical_analysis": "TA",
+    "poc_script_code": "curl x",
+    "remediation_steps": "fix",
+    "assumptions": "A",
+    "counterevidence": "C",
+    "severity_change_conditions": "S",
+    "fix_effort": "low",
+    "cvss_breakdown": _CVSS,
     "cwe": "CWE-89",
 }
 
@@ -56,8 +67,14 @@ async def _promote(
     monkeypatch.chdir(tmp_path)  # ReportState writes recon_runs/ under the current directory
     ex.hydrate_queue_from_disk(tmp_path)
     ex._queue["q-0001"] = {
-        "id": "q-0001", "title": "SQLi", "guard_evidence": "g", "minimal_witness": "w",
-        "confidence": "high", "endpoint": "/x", "status": "queued", **item,
+        "id": "q-0001",
+        "title": "SQLi",
+        "guard_evidence": "g",
+        "minimal_witness": "w",
+        "confidence": "high",
+        "endpoint": "/x",
+        "status": "queued",
+        **item,
     }
     rs = ReportState("run")
     set_global_report_state(rs)
@@ -176,8 +193,13 @@ async def test_a_plain_lead_verdict_and_the_boundary_drain_keep_the_location(
     set_global_report_state(rs)
     try:
         ex._queue["q-0002"] = {
-            "id": "q-0002", "title": "T2", "guard_evidence": "g", "minimal_witness": "w",
-            "confidence": "low", "endpoint": "/y", "status": "queued",
+            "id": "q-0002",
+            "title": "T2",
+            "guard_evidence": "g",
+            "minimal_witness": "w",
+            "confidence": "low",
+            "endpoint": "/y",
+            "status": "queued",
             "vulnerable_code_location": "app/other.py:3-4",
         }
         assert ex.drain_pending_to_leads("boundary") == 1

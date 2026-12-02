@@ -501,8 +501,11 @@ def test_report_reads_use_published_snapshot(report_state: ReportState) -> None:
 
 def test_new_report_does_not_publish_a_partial_host_update(report_state: ReportState) -> None:
     report = {
-        "id": "vuln-0001", "title": "existing", "severity": "low",
-        "timestamp": "2026-01-01 00:00:00 UTC", "recon_evidence_captures": {},
+        "id": "vuln-0001",
+        "title": "existing",
+        "severity": "low",
+        "timestamp": "2026-01-01 00:00:00 UTC",
+        "recon_evidence_captures": {},
     }
     report_state.vulnerability_reports.append(report)
     report_state.publish_report_changes()
@@ -518,9 +521,7 @@ def test_new_report_does_not_publish_a_partial_host_update(report_state: ReportS
     assert not writer.is_alive()
     reports = report_state.get_existing_vulnerabilities()
     assert len(reports) == 2
-    assert reports[0]["recon_evidence_captures"] == {
-        "exchange": "capture"
-    }
+    assert reports[0]["recon_evidence_captures"] == {"exchange": "capture"}
 
 
 def test_report_telemetry_does_not_block_revisions(
