@@ -56,12 +56,15 @@ echo "Caido is up — host bootstraps the guest token + project via the Python S
 # target directly and has no route on a sealed network). Capture happens at the gateway (mitmproxy,
 # A2). Unset => stock behaviour (proxy through the in-container Caido).
 # The system stores stay root-owned. In contained mode the engine adds the gateway CA to the system
-# bundle before the container starts; Java gets a runtime copy of its store, loaded by proxy.sh.
-# Rebuilt from the system store on every start, so a restart does not stack copies.
+# bundle before the container starts; Java, when the image has it, gets a runtime copy of its store,
+# loaded by proxy.sh. Rebuilt from the system store on every start, so a restart does not stack copies.
 RUNTIME_DIR=/var/lib/recon-sandbox
-JAVA_TRUST="$RUNTIME_DIR/cacerts"
-cp /etc/ssl/certs/java/cacerts "$JAVA_TRUST"
-chmod 0644 "$JAVA_TRUST"
+JAVA_TRUST=""
+if [ -f /etc/ssl/certs/java/cacerts ] && command -v keytool >/dev/null 2>&1; then
+  JAVA_TRUST="$RUNTIME_DIR/cacerts"
+  cp /etc/ssl/certs/java/cacerts "$JAVA_TRUST"
+  chmod 0644 "$JAVA_TRUST"
+fi
 
 if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
   GATEWAY_CA=/recon-ca/recon-egress-ca.pem
@@ -73,8 +76,10 @@ if [ -n "${RECON_EGRESS_UPSTREAM:-}" ]; then
     echo "ERROR: the system CA bundle does not trust the egress gateway CA; refusing to start."
     exit 1
   fi
-  keytool -importcert -noprompt -keystore "$JAVA_TRUST" -storepass changeit -alias recon-egress-ca \
-    -file "$GATEWAY_CA" >/dev/null
+  if [ -n "$JAVA_TRUST" ]; then
+    keytool -importcert -noprompt -keystore "$JAVA_TRUST" -storepass changeit -alias recon-egress-ca \
+      -file "$GATEWAY_CA" >/dev/null
+  fi
   PROXY_URL="${RECON_EGRESS_UPSTREAM}"
   echo "recon: CONTAINED egress -> routing the sandbox through the gateway ${PROXY_URL} (Caido bypassed)"
 else
@@ -95,9 +100,12 @@ export NO_PROXY=localhost,127.0.0.1
 export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
-export JAVA_TOOL_OPTIONS="-Djavax.net.ssl.trustStore=${JAVA_TRUST} -Djavax.net.ssl.trustStorePassword=changeit"
 export WGETRC=${RUNTIME_DIR}/wgetrc
 EOF
+if [ -n "$JAVA_TRUST" ]; then
+  echo "export JAVA_TOOL_OPTIONS=\"-Djavax.net.ssl.trustStore=${JAVA_TRUST} -Djavax.net.ssl.trustStorePassword=changeit\"" \
+    | tee -a "$RUNTIME_DIR/proxy.sh" >/dev/null
+fi
 
 cat << EOF | tee "$RUNTIME_DIR/wgetrc"
 use_proxy=yes
