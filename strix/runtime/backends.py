@@ -152,7 +152,7 @@ def _canonical_reporter_url(raw: str) -> str:
     """
     try:
         parts = urlsplit(raw)
-        host = parts.hostname
+        host = parts.hostname or ""
         port = parts.port
     except ValueError as exc:
         raise ValueError(

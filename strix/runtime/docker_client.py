@@ -295,6 +295,9 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     # Host directories to bind-mount into the container, set by the docker
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     strix_bind_mounts: list[dict[str, Any]] | None = None
+    recon_scan_id: str
+    recon_engagement_id: str
+    recon_heartbeat_path: str
     # Contained-egress mode (P0-2): when True, the agent container joins recon_network (internal
     # only) and gets no host-gateway route. Set per-instance by the contained docker backend.
     # Both modes drop every capability.

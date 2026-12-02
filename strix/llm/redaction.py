@@ -221,7 +221,7 @@ def _redact_value(value: Any, depth: int) -> Any:
         return value
     if isinstance(value, Mapping):
         out: dict[Any, Any] = {}
-        for key, item in cast("Mapping[Any, Any]", value).items():
+        for key, item in value.items():
             safe_key = redact_text(key) if isinstance(key, str) else key
             if isinstance(safe_key, str):
                 safe_key = _dedupe_key(safe_key, out)
@@ -282,7 +282,7 @@ def _redact_value_json_aware(value: Any, depth: int) -> Any:
         return REDACTED
     if isinstance(value, Mapping):
         out: dict[Any, Any] = {}
-        for key, item in cast("Mapping[Any, Any]", value).items():
+        for key, item in value.items():
             safe_key = redact_text(key) if isinstance(key, str) else key
             if isinstance(safe_key, str):
                 safe_key = _dedupe_key(safe_key, out)
@@ -555,7 +555,7 @@ def _redact_literals_in_structure(
         out: dict[Any, Any] = {}
         changed = False
         truncated = False
-        for key, item in cast("Mapping[Any, Any]", value).items():
+        for key, item in value.items():
             new_key = key
             if isinstance(key, str):
                 new_key = redact_literals_only(key)
@@ -595,8 +595,8 @@ def redact_literals_in_structure(value: Any) -> Any:
     return redacted
 
 
-def _redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _redact_headers(headers: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for key, value in headers.items():
         safe_key = redact_text(key) if isinstance(key, str) else key
         if isinstance(safe_key, str):
