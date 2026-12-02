@@ -1,6 +1,21 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 # Digest recut after I8(b) engine-image rebuild. kali-rolling is a moving distro;
 # the digest freezes the base used for THIS sandbox image.
+# Go tools are built in their own stage on the same pinned base, so the Go toolchain and its
+# module and build caches never reach the sandbox image. Only the binaries are copied in.
+FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd08dfd328c076224a552e7332a3 AS gobuilder
+RUN apt-get update && \
+    apt-get install -y kali-archive-keyring && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends golang-go git ca-certificates
+ENV GOBIN=/out/bin
+RUN mkdir -p /out/bin && \
+    go install -v github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
+    go install -v github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
+    go install -v github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
+    go install -v github.com/jaeles-project/gospider@v1.1.6 && \
+    go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1
+
 FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd08dfd328c076224a552e7332a3
 
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
@@ -24,13 +39,12 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     wget curl git vim nano unzip tar \
     apt-transport-https ca-certificates gnupg lsb-release \
-    build-essential software-properties-common \
-    gcc libc6-dev pkg-config libpcap-dev libssl-dev \
-    python3 python3-pip python3-dev python3-venv python3-setuptools \
-    golang-go \
+    software-properties-common \
+    gcc libc6-dev \
+    python3 python3-pip python3-venv python3-setuptools \
     net-tools dnsutils whois \
     jq parallel ripgrep grep \
-    less man-db procps htop \
+    less procps htop \
     iproute2 iputils-ping netcat-traditional \
     nmap ncat ndiff \
     sqlmap nuclei subfinder naabu ffuf \
@@ -82,13 +96,7 @@ RUN set -eux; \
 USER pentester
 WORKDIR /tmp
 
-RUN go install -v github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
-    go install -v github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
-    go install -v github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
-    go install -v github.com/jaeles-project/gospider@v1.1.6 && \
-    go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1 && \
-    go clean -cache -modcache && \
-    rm -rf /home/pentester/.cache/go-build /home/pentester/go/pkg
+COPY --from=gobuilder --chown=pentester:pentester /out/bin/ /home/pentester/go/bin/
 
 # nuclei-templates v10.4.8 (2026-08-24) — checksummed GitHub archive (no -update-templates).
 RUN set -eux; \
@@ -118,7 +126,9 @@ RUN npm install -g retire@5.7.0 && \
     npm install -g @ast-grep/cli@0.45.3 && \
     npm install -g tree-sitter-cli@0.27.0 && \
     npm install -g agent-browser@0.26.0 && \
-    npm cache clean --force
+    npm cache clean --force && \
+    sg="$(find /home/pentester/.npm-global/lib/node_modules/@ast-grep -type f -name sg | head -n1)" && \
+    if [ -n "$sg" ] && cmp -s "$sg" "$(dirname "$sg")/ast-grep"; then ln -sf ast-grep "$sg"; fi
 
 # Rebrand shim: the always-loaded agent_browser skill (skills/tooling/agent_browser.md,
 # injected into EVERY agent prompt) drives the CLI as `recon-browser`, but the upstream
@@ -202,11 +212,6 @@ RUN set -eux; \
     tar -xzf /tmp/gitleaks.tgz -C /tmp; \
     install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks; \
     rm -f /tmp/gitleaks /tmp/gitleaks.tgz
-
-RUN apt-get update && \
-    apt-get install -y zaproxy && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \
     ARCH="$(uname -m)"; \
@@ -293,9 +298,15 @@ RUN npm install -g jshint && \
 
 USER root
 
+# Non-English locales, man pages and package documentation are unused at runtime. Each package's
+# copyright file stays, as the image is redistributed.
 RUN apt-get autoremove -y && \
     apt-get autoclean && \
-    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* && \
+    find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en' ! -name 'en_US' -exec rm -rf {} + && \
+    rm -rf /usr/share/man/* /usr/share/doc-base/* && \
+    find /usr/share/doc -type f ! -name copyright -delete && \
+    find /usr/share/doc -type d -empty -delete
 
 ENV PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/pentester/.npm-global/bin:/app/.venv/bin:$PATH"
 ENV VIRTUAL_ENV="/app/.venv"
