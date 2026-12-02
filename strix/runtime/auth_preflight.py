@@ -51,13 +51,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac as _hmac
 import io
 import json
 import logging
+import math
 import os
 import re
 import shlex
 import shutil
+import struct
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -943,7 +947,7 @@ def _safe_mfa_timeout(raw: str | None, default: float = 90.0) -> float:
         v = float(raw) if raw and raw.strip() else default
     except (TypeError, ValueError):
         return default
-    if v != v or v in (float("inf"), float("-inf")):  # NaN / inf
+    if not math.isfinite(v):
         return default
     return max(1.0, min(v, 600.0))
 
@@ -1057,10 +1061,6 @@ def _totp_code(
     the control plane from the data-collection form, never echoed to the agent), the code is derived
     deterministically, and the preflight fills + submits it exactly like the email-OTP path. Returns
     None on a malformed/absent seed (fail closed -> the agent prompts for it as before)."""
-    import hashlib
-    import hmac as _hmac
-    import struct
-
     raw = (seed or "").strip().replace(" ", "")
     if not raw:
         return None
@@ -1669,11 +1669,11 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
             "These roles are ALREADY authenticated and verified by the host. REUSE the named "
             "session - do NOT log in again:"
         )
-        for r in ok:
-            lines.append(
-                f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
-                f"`--session {r['session_name']}` for ALL testing as this identity."
-            )
+        lines.extend(
+            f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
+            f"`--session {r['session_name']}` for ALL testing as this identity."
+            for r in ok
+        )
     if oidc:
         lines.append(
             "These roles redirect to an external identity provider. The host could not complete "
@@ -1712,6 +1712,7 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
             "role's login steps; if that also fails, treat the role as UNAUTHENTICATED and do not "
             "make authenticated claims for it:"
         )
-        for r in bad:
-            lines.append(f"  - Role '{r['role']}': {r.get('reason') or 'preflight failed'}.")
+        lines.extend(
+            f"  - Role '{r['role']}': {r.get('reason') or 'preflight failed'}." for r in bad
+        )
     return "\n".join(lines)

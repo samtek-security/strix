@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlsplit
 
 from strix.runtime import gateway_staging, host_isolation, report_network
@@ -595,7 +595,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         host_isolation.require_isolated_network(net_attrs, net_name)
     except RuntimeError:
         if network_created:
-            with _suppress():
+            with _Suppress():
                 internal_net.remove()
         raise
     expected_net_labels = {**boundary_labels, "recon.role": "agent-gateway-network"}
@@ -607,7 +607,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         or bool(net_attrs.get("Containers"))
     ):
         if network_created:
-            with _suppress():
+            with _Suppress():
                 internal_net.remove()
         raise RuntimeError(
             f"contained network {net_name!r} failed ownership/driver/isolation/attachment checks; "
@@ -620,7 +620,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         ca_volume = dc.volumes.create(name=ca_name, labels=expected_ca_labels)
         ca_created = True
     except docker.errors.APIError as exc:
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
         raise RuntimeError(f"gateway CA volume {ca_name!r} could not be created: {exc}") from exc
     ca_volume.reload()
@@ -628,9 +628,9 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         (ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()
     ):
         if ca_created:
-            with _suppress():
+            with _Suppress():
                 ca_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
         raise RuntimeError(
             f"gateway CA volume {ca_name!r} failed ownership checks; refusing to start gateway"
@@ -640,14 +640,14 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
 
     def _cleanup_boundary(gateway: Any | None = None) -> None:
         if gateway is not None:
-            with _suppress():
+            with _Suppress():
                 gateway.remove(force=True)
         if stage_volume is not None:
-            with _suppress():
+            with _Suppress():
                 stage_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             ca_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
 
     # 2. Gateway container: same recon.* labels as the agent so the independent reaper tears both
@@ -709,7 +709,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         # place. Copy them into a per-launch volume owned by the gateway's UID (mode 0400). This
         # runs after every other check that can raise, so nothing staged outlives a failure.
         try:
-            with _suppress():
+            with _Suppress():
                 gateway_staging.sweep_stale(dc, boundary_labels)
             stage_volume = gateway_staging.stage(
                 dc,
@@ -896,7 +896,7 @@ def _wait_gateway_ready(
     if require_capture_ready:
         ready_cmd += " && test -f /ca/recon-capture-ready"
     while time.monotonic() < deadline:
-        with _suppress():
+        with _Suppress():
             container.reload()
             if container.status == "running":
                 code, _ = container.exec_run(f"sh -c '{ready_cmd}'")
@@ -931,10 +931,10 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
     return False
 
 
-class _suppress:
+class _Suppress:
     """contextlib.suppress(Exception) without importing contextlib at module top."""
 
-    def __enter__(self) -> _suppress:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> bool:
