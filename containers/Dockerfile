@@ -10,15 +10,27 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends golang-go git ca-certificates
 ENV GOBIN=/out/bin
 RUN mkdir -p /out/bin && \
-    go install -v github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
-    go install -v github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
-    go install -v github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
-    go install -v github.com/jaeles-project/gospider@v1.1.6 && \
-    go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/jaeles-project/gospider@v1.1.6 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1
 
 FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd08dfd328c076224a552e7332a3
 
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
+
+# Packages install no documentation, man pages or non-English translations, so no layer carries
+# them. Each package's copyright file is still installed, as the image is redistributed.
+RUN printf '%s\n' \
+        'path-exclude=/usr/share/doc/*' \
+        'path-include=/usr/share/doc/*/copyright' \
+        'path-exclude=/usr/share/man/*' \
+        'path-exclude=/usr/share/info/*' \
+        'path-exclude=/usr/share/locale/*' \
+        'path-include=/usr/share/locale/en*' \
+        'path-include=/usr/share/locale/locale.alias' \
+        > /etc/dpkg/dpkg.cfg.d/01-recon-slim
 
 RUN apt-get update && \
     apt-get install -y kali-archive-keyring && \
@@ -166,6 +178,7 @@ RUN set -eux; \
         url="$1"; dest="$2"; sha="$3"; \
         git clone --no-checkout "${url}" "${dest}"; \
         git -C "${dest}" checkout --detach "${sha}"; \
+        rm -rf "${dest}/.git"; \
     }; \
     pin_clone https://github.com/tree-sitter/tree-sitter-java.git "${TS_PARSER_DIR}/tree-sitter-java" e10607b45ff745f5f876bfa3e94fbcc6b44bdc11; \
     pin_clone https://github.com/tree-sitter/tree-sitter-javascript.git "${TS_PARSER_DIR}/tree-sitter-javascript" 58404d8cf191d69f2674a8fd507bd5776f46cb11; \
@@ -312,15 +325,9 @@ RUN npm install -g jshint && \
 
 USER root
 
-# Non-English locales, man pages and package documentation are unused at runtime. Each package's
-# copyright file stays, as the image is redistributed.
 RUN apt-get autoremove -y && \
     apt-get autoclean && \
-    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* && \
-    find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en' ! -name 'en_US' -exec rm -rf {} + && \
-    rm -rf /usr/share/man/* /usr/share/doc-base/* && \
-    find /usr/share/doc -type f ! -name copyright -delete && \
-    find /usr/share/doc -type d -empty -delete
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 ENV PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/pentester/.npm-global/bin:/app/.venv/bin:$PATH"
 ENV VIRTUAL_ENV="/app/.venv"
