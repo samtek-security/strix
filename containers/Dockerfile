@@ -93,6 +93,21 @@ RUN set -eux; \
     install -m 0755 /tmp/uv /usr/local/bin/uv 2>/dev/null || install -m 0755 /tmp/uv-*/uv /usr/local/bin/uv; \
     rm -rf /tmp/uv.tgz /tmp/uv /tmp/uv-*
 
+# tree-sitter CLI 0.27.0 as a checksummed release binary. The npm package is only a wrapper that
+# downloads this binary at install time, and left none in the image (recon#2142).
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64) TS_ARCH="x64"; TS_SHA="20a1f39ec1c45f2211492dcb8881c802b643b554bb196869a29ac3778277fa77" ;; \
+        aarch64|arm64) TS_ARCH="arm64"; TS_SHA="3a35a2dd961ad842384e982c75daf792c01d1a67e442fc3914d4de37bd8a59cb" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/tree-sitter.gz "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.0/tree-sitter-linux-${TS_ARCH}.gz"; \
+    echo "${TS_SHA}  /tmp/tree-sitter.gz" | sha256sum -c; \
+    gunzip -c /tmp/tree-sitter.gz > /tmp/tree-sitter; \
+    install -m 0755 /tmp/tree-sitter /usr/local/bin/tree-sitter; \
+    rm -f /tmp/tree-sitter /tmp/tree-sitter.gz; \
+    tree-sitter --version
+
 USER pentester
 WORKDIR /tmp
 
@@ -124,7 +139,6 @@ RUN npm install -g retire@5.7.0 && \
     npm install -g eslint@10.10.0 && \
     npm install -g js-beautify@2.0.3 && \
     npm install -g @ast-grep/cli@0.45.3 && \
-    npm install -g tree-sitter-cli@0.27.0 && \
     npm install -g agent-browser@0.26.0 && \
     npm cache clean --force && \
     sg="$(find /home/pentester/.npm-global/lib/node_modules/@ast-grep -type f -name sg | head -n1)" && \
@@ -167,7 +181,7 @@ RUN set -eux; \
     if [ -d "${TS_PARSER_DIR}/tree-sitter-typescript/tsx" ]; then \
         ln -sfn "${TS_PARSER_DIR}/tree-sitter-typescript/tsx" "${TS_PARSER_DIR}/tree-sitter-typescript-tsx"; \
     fi; \
-    tree-sitter init-config >/dev/null 2>&1 || true; \
+    tree-sitter init-config >/dev/null; \
     TS_CONFIG="/home/pentester/.config/tree-sitter/config.json"; \
     mkdir -p "$(dirname "${TS_CONFIG}")"; \
     [ -f "${TS_CONFIG}" ] || printf '{}\n' > "${TS_CONFIG}"; \
