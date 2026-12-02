@@ -5,7 +5,8 @@
 # are gone, and that the real entrypoint reaches ready in stock and contained mode.
 # Usage: containers/tool-smoke.sh <image>
 set -euo pipefail
-image="${1:?usage: $0 <image>}"
+# One local image for every check: never a pull, and no retag mid-run can swap the build.
+image="$(docker image inspect --format '{{.Id}}' "${1:?usage: $0 <image>}")"
 limits=(--network none --cap-drop ALL --security-opt no-new-privileges --user 1000:1000)
 run=(docker run "${limits[@]}")
 status=0
@@ -102,6 +103,10 @@ refuse() {
   mode="$1"; files="$2"; want="$3"
   if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not create the container"; return 1; fi
   if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
+  # A refusal is a nonzero exit; a hang or a clean exit is not.
+  case "$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$id")" in
+    true\ *|"false 0") echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
+  esac
   if ! docker logs "$id" 2>&1 | grep -qF "$want"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
   echo "ok    entrypoint refused ($mode)"
 }
