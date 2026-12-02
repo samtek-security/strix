@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -138,10 +139,11 @@ def sweep_stale(dc: Any, boundary_labels: dict[str, str]) -> None:
     """
     scan_id = boundary_labels.get("recon.scan_id", "")
     now = time.time()
-    for kind, listing, role in (
+    listings: tuple[tuple[str, Callable[[dict[str, list[str]]], list[Any]], str], ...] = (
         ("helper", lambda f: dc.containers.list(all=True, filters=f), HELPER_ROLE),
         ("volume", lambda f: dc.volumes.list(filters=f), STAGE_ROLE),
-    ):
+    )
+    for kind, listing, role in listings:
         for item in listing({"label": [f"recon.role={role}"]}):
             labels = _labels(item)
             if not ((scan_id and labels.get("recon.scan_id") == scan_id) or _expired(labels, now)):

@@ -11,7 +11,7 @@ import logging
 import re
 from dataclasses import is_dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
@@ -84,7 +84,7 @@ async def _request_exists(client: Client, request_id: str) -> bool:
     if caido_api.is_gateway_client(client):
         # Raises when the gateway cannot answer, so the caller retries and then
         # keeps the id with a warning instead of calling valid evidence missing.
-        return await client.capture_exists(request_id)
+        return cast("bool", await client.capture_exists(request_id))
     data = await client.graphql.query(_REQUEST_EXISTS_QUERY, {"id": request_id})
     return bool(data) and data.get("request") is not None
 
