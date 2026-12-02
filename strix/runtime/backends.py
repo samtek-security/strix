@@ -72,7 +72,9 @@ async def _docker_backend(
     client = StrixDockerSandboxClient(connect_docker())
     client.strix_bind_mounts = bind_mounts or []
     client.recon_engagement_id = engagement_id
-    client.recon_scan_id = scan_id  # stamped onto the container's recon.scan_id label for the reaper
+    client.recon_scan_id = (
+        scan_id  # stamped onto the container's recon.scan_id label for the reaper
+    )
     client.recon_heartbeat_path = heartbeat_path  # recon.heartbeat_path label (liveness signal)
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = await client.create(options=options, manifest=manifest)
@@ -125,14 +127,18 @@ def _read_authority_token(path: str) -> bytes:
         raw = os.read(fd, 4098)
         # Anything past the first read is more than a token, however much of it is whitespace.
         if len(raw) > 4097 or os.read(fd, 1):
-            raise ValueError("authority_token_path must hold one token of at most 4096 ASCII token characters")
+            raise ValueError(
+                "authority_token_path must hold one token of at most 4096 ASCII token characters"
+            )
     finally:
         os.close(fd)
     token = raw.strip()
     if not token:
         raise ValueError("authority_token_path is empty")
     if not _AUTHORITY_TOKEN_RE.fullmatch(token):
-        raise ValueError("authority_token_path must hold one token of at most 4096 ASCII token characters")
+        raise ValueError(
+            "authority_token_path must hold one token of at most 4096 ASCII token characters"
+        )
     return token
 
 
@@ -375,9 +381,7 @@ def _reap_orphaned_boundary(
     if can_reap:
         volumes = [
             v
-            for v in dc.volumes.list(
-                filters={"label": [f"{k}={val}" for k, val in owner.items()]}
-            )
+            for v in dc.volumes.list(filters={"label": [f"{k}={val}" for k, val in owner.items()]})
             if _owned_by(v.attrs.get("Labels"), {**owner, "recon.role": "gateway-ca-volume"})
         ]
 
@@ -619,7 +623,9 @@ async def _contained_docker_backend(
             internal_net.remove()
         raise RuntimeError(f"gateway CA volume {ca_name!r} could not be created: {exc}") from exc
     ca_volume.reload()
-    if any((ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()):
+    if any(
+        (ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()
+    ):
         if ca_created:
             with _suppress():
                 ca_volume.remove(force=True)
@@ -670,7 +676,11 @@ async def _contained_docker_backend(
         "RECON_TARGET_HEALTH_REPORTER_URL": reporter_url,
         "RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE": token_mount,
     }
-    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in ("1", "true", "yes")
+    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
     if capture_enabled:
         # The token helper lives with the Recon wrapper's Kubernetes backend,
         # which shares it; this path only runs inside the Recon engine.
@@ -752,7 +762,9 @@ async def _contained_docker_backend(
     # the agent never starts against a gateway that cannot serve redacted evidence.
     if not _wait_gateway_ready(gw, require_capture_ready=capture_enabled):
         _cleanup_boundary(gw)
-        raise RuntimeError(f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)")
+        raise RuntimeError(
+            f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)"
+        )
 
     try:
         token_readable = _gateway_can_read_token(gw, token_mount)
@@ -860,7 +872,6 @@ async def _contained_docker_backend(
     return client, session
 
 
-
 def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOUNT) -> bool:
     """The gateway runs as an unprivileged user, so a private host file can mount yet be unreadable.
 
@@ -870,7 +881,9 @@ def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOU
     return code == 0
 
 
-def _wait_gateway_ready(container: Any, timeout_s: int = 30, require_capture_ready: bool = False) -> bool:
+def _wait_gateway_ready(
+    container: Any, timeout_s: int = 30, require_capture_ready: bool = False
+) -> bool:
     """Poll until the gateway is running with both valid policy and CA published.
 
     When ``require_capture_ready`` is set (RECON_GATEWAY_CAPTURE enabled), ALSO require the
@@ -937,7 +950,11 @@ _BIND_MOUNT_BACKENDS: set[str] = {"docker", "docker-contained"}
 
 def effective_backend_name(name: str) -> str:
     """Resolve ``name`` applying the RECON_CONTAINED_EGRESS upgrade rule."""
-    if name == "docker" and os.environ.get("RECON_CONTAINED_EGRESS", "").strip().lower() in ("1", "true", "yes"):
+    if name == "docker" and os.environ.get("RECON_CONTAINED_EGRESS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
         return "docker-contained"
     return name
 

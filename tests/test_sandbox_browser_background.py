@@ -12,7 +12,10 @@ CONTAINERS = Path(__file__).resolve().parents[1] / "containers"
 def test_image_installs_both_files_where_chromium_reads_them() -> None:
     dockerfile = (CONTAINERS / "Dockerfile").read_text(encoding="utf-8")
 
-    assert "COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background" in dockerfile
+    assert (
+        "COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background"
+        in dockerfile
+    )
     assert (
         "COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json"
         in dockerfile

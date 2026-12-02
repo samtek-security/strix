@@ -1776,9 +1776,7 @@ def test_enclave_safe_scrubs_ids_and_mapping_keys() -> None:
 
 def test_failure_text_is_redacted(_clear_registered_secrets: None) -> None:
     redaction.register_secret(_OPAQUE_SECRET)
-    exc = RuntimeError(
-        f"auth failed key sk-ant-api03-LEAK0123456789abcdef tenant {_OPAQUE_SECRET}"
-    )
+    exc = RuntimeError(f"auth failed key sk-ant-api03-LEAK0123456789abcdef tenant {_OPAQUE_SECRET}")
     text = request_log.failure_text(exc)
     assert "sk-ant-api03-LEAK0123456789abcdef" not in text
     assert _OPAQUE_SECRET not in text
