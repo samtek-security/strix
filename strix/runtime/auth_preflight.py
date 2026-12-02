@@ -979,8 +979,10 @@ async def _complete_email_mfa(  # noqa: PLR0911  # Each unsafe MFA outcome is re
     if baseline is None or not getattr(baseline, "ok", False):
         return (
             False,
-            "email MFA: could not baseline the mailbox before login "
-            "(IMAP unreachable?) - failing closed",
+            (
+                "email MFA: could not baseline the mailbox before login "
+                "(IMAP unreachable?) - failing closed"
+            ),
         )
     query = mb.build_query(
         flow,
