@@ -118,6 +118,10 @@ RUN set -eux; \
     gunzip -c /tmp/tree-sitter.gz > /tmp/tree-sitter; \
     install -m 0755 /tmp/tree-sitter /usr/local/bin/tree-sitter; \
     rm -f /tmp/tree-sitter /tmp/tree-sitter.gz; \
+    curl -fsSL -o /tmp/tree-sitter-LICENSE "https://raw.githubusercontent.com/tree-sitter/tree-sitter/v0.27.0/LICENSE"; \
+    echo "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78  /tmp/tree-sitter-LICENSE" | sha256sum -c; \
+    install -D -m 0644 /tmp/tree-sitter-LICENSE /usr/share/doc/tree-sitter-cli/LICENSE; \
+    rm -f /tmp/tree-sitter-LICENSE; \
     tree-sitter --version
 
 USER pentester

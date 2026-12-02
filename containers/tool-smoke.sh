@@ -6,7 +6,8 @@
 # Usage: containers/tool-smoke.sh <image>
 set -euo pipefail
 image="${1:?usage: $0 <image>}"
-run=(docker run --network none --cap-drop ALL --security-opt no-new-privileges)
+limits=(--network none --cap-drop ALL --security-opt no-new-privileges --user 1000:1000)
+run=(docker run "${limits[@]}")
 status=0
 "${run[@]}" --rm --entrypoint bash "$image" -lc '
 set -u
@@ -58,31 +59,38 @@ if command -v go >/dev/null 2>&1; then echo "FAIL  the Go toolchain is still ins
 exit $fail' || status=1
 
 # The entrypoint must reach ready offline. Contained mode gets a throwaway gateway CA, added to a
-# copy of the image's system bundle, as the engine mounts both.
+# copy of the image's system bundle, as the engine provides both. The files go in with docker cp, so
+# a remote daemon works too. Only containers this run created are inspected or removed.
 work="$(mktemp -d)"
-names=()
-trap 'docker rm -f "${names[@]}" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+ids=()
+trap '[ ${#ids[@]} -eq 0 ] || docker rm -f "${ids[@]}" >/dev/null 2>&1; rm -rf "$work"' EXIT
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=smoke-gateway-ca \
   -addext basicConstraints=critical,CA:TRUE -keyout "$work/ca.key" -out "$work/recon-egress-ca.pem" 2>/dev/null
-"${run[@]}" --rm --entrypoint cat "$image" /etc/ssl/certs/ca-certificates.crt > "$work/bundle.crt"
-cat "$work/recon-egress-ca.pem" >> "$work/bundle.crt"
-chmod 0444 "$work/recon-egress-ca.pem" "$work/bundle.crt"
+"${run[@]}" --rm --entrypoint cat "$image" /etc/ssl/certs/ca-certificates.crt > "$work/ca-certificates.crt"
+cat "$work/recon-egress-ca.pem" >> "$work/ca-certificates.crt"
+mkdir "$work/recon-ca" && mv "$work/recon-egress-ca.pem" "$work/recon-ca/"
+chmod 0444 "$work/recon-ca/recon-egress-ca.pem" "$work/ca-certificates.crt"
 boot() {
   mode="$1"; shift
-  name="tool-smoke-$mode-$$"
-  names+=("$name")
   # The engine runs the sandbox with this command after the entrypoint.
-  "${run[@]}" -d --name "$name" "$@" "$image" tail -f /dev/null >/dev/null
+  if ! id="$(docker create "${limits[@]}" "$@" "$image" tail -f /dev/null)"; then
+    echo "FAIL  entrypoint ($mode): could not create the container"
+    return 1
+  fi
+  ids+=("$id")
+  if [ "$mode" = contained ]; then
+    docker cp "$work/recon-ca" "$id:/recon-ca" >/dev/null
+    docker cp "$work/ca-certificates.crt" "$id:/etc/ssl/certs/ca-certificates.crt" >/dev/null
+  fi
+  docker start "$id" >/dev/null
   for _ in $(seq 1 60); do
-    if docker exec "$name" test -f /tmp/recon-agent-ready 2>/dev/null; then echo "ok    entrypoint ready ($mode)"; return 0; fi
-    if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then break; fi
+    if docker exec "$id" test -f /tmp/recon-agent-ready 2>/dev/null; then echo "ok    entrypoint ready ($mode)"; return 0; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]; then break; fi
     sleep 1
   done
-  echo "FAIL  entrypoint not ready ($mode): $(docker logs "$name" 2>&1 | tail -n1)"
+  echo "FAIL  entrypoint not ready ($mode): $(docker logs "$id" 2>&1 | tail -n1)"
   return 1
 }
 boot stock || status=1
-boot contained -e RECON_EGRESS_UPSTREAM=http://gateway:8888 \
-  -v "$work/recon-egress-ca.pem:/recon-ca/recon-egress-ca.pem:ro" \
-  -v "$work/bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro" || status=1
+boot contained -e RECON_EGRESS_UPSTREAM=http://gateway:8888 || status=1
 exit $status
