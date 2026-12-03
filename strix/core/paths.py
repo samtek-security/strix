@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from pathlib import Path
 
 
@@ -15,6 +16,35 @@ RUN_RECORD_FILENAME = "run.json"
 def run_dir_for(run_name: str, *, cwd: Path | None = None) -> Path:
     base = cwd or Path.cwd()
     return base / RUNS_DIR_NAME / run_name
+
+
+_prepared_dir: ContextVar[tuple[Path, int, int] | None] = ContextVar(
+    "prepared_run_dir", default=None
+)
+
+
+def reserve_new_run_dir(path: Path) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError("retained run directory is read-only") from exc
+    st = path.lstat()
+    _prepared_dir.set((path.absolute(), st.st_dev, st.st_ino))
+
+
+def claim_run_state(path: Path, state: Path) -> None:
+    ticket = _prepared_dir.get()
+    _prepared_dir.set(None)
+    path.mkdir(parents=True, exist_ok=True)
+    st = path.lstat()
+    if path.is_symlink() or (
+        ticket != (path.absolute(), st.st_dev, st.st_ino) and any(path.iterdir())
+    ):
+        raise ValueError("session resume is disabled; retained run directory is read-only")
+    try:
+        state.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise ValueError("session resume is disabled; retained state is read-only") from exc
 
 
 def heartbeat_dir(run_dir: Path) -> Path:

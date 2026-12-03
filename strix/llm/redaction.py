@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -65,6 +66,8 @@ _SENSITIVE_NAMES: frozenset[str] = frozenset(
         "api-key",
         "apikey",
         "x-api-key",
+        "x-recon-execution-tag",
+        "execution-tag",
         "x-goog-api-key",
         "x-goog-iam-authorization-token",
         "openai-api-key",
@@ -87,7 +90,7 @@ _SENSITIVE_NAMES: frozenset[str] = frozenset(
 # or Authorization value can hold several ``;``-separated secrets, so redact
 # through end of line rather than stop at the first delimiter.
 _CRED_HEADER_LINE_RE = re.compile(
-    r"(?i)(?P<k>\b(?:set-cookie|cookie|authorization|proxy-authorization)\b)"
+    r"(?i)(?P<k>\b(?:set-cookie|cookie|authorization|proxy-authorization|x-recon-execution-tag)\b)"
     # Spaces/tabs only, so the separator never jumps to the next log line.
     r"(?P<sep>['\"]?[ \t]*[:=][ \t]*)"
     r"(?P<v>[^\r\n]+)"
@@ -100,7 +103,7 @@ _CRED_HEADER_LINE_RE = re.compile(
 _ASSIGNMENT_RE = re.compile(
     r"(?i)(?P<k>\b(?:x-api-key|x-goog-api-key|x-amz-security-token|api[-_]?key|"
     r"access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|"
-    r"secret[-_]?key|password|passwd|secret|token)\b)"
+    r"execution[-_]tag|secret[-_]?key|password|passwd|secret|token)\b)"
     r"(?P<sep>['\"]?[ \t]*[:=][ \t]*['\"]?)"
     r"(?P<v>(?:bearer[ \t]+|basic[ \t]+)?[^\s,;\"']+)"
 )
@@ -125,6 +128,28 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # Exact literal secrets registered at config time (the configured api_key, the
 # subscription-backend access token), redacted even when they match no shape.
 _literal_secrets: set[str] = set()
+BARE_EXECUTION_DIGEST = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+_EXECUTION_TAG = re.compile(r"rtag1_[0-9a-f]{64}")
+
+
+def redact_execution_tags(text: str) -> str:
+    return _EXECUTION_TAG.sub(REDACTED, text)
+
+
+_LEGACY_TAG_ASSIGNMENT = re.compile(
+    r"""(?i)(?P<prefix>\b(?:x-recon-execution-tag|execution[-_]tag)\b['"]?[ \t]*[:=][ \t]*['"]?)"""
+    r"""[^\s,;"']+"""
+)
+
+
+def is_execution_tag_name(key: str) -> bool:
+    return _normalize_name(key) in {"x-recon-execution-tag", "execution-tag"}
+
+
+def redact_storage_tags(text: str, *, redact_bare: bool = True) -> str:
+    text = _LEGACY_TAG_ASSIGNMENT.sub(lambda m: m["prefix"] + REDACTED, text)
+    text = redact_execution_tags(text)
+    return BARE_EXECUTION_DIGEST.sub(REDACTED, text) if redact_bare else text
 
 
 def register_secret(value: object) -> None:
@@ -175,7 +200,7 @@ def _scrub_literals(text: str) -> str:
         escaped = json.dumps(secret)[1:-1]
         if escaped != secret and escaped in text:
             text = text.replace(escaped, REDACTED)
-    return text
+    return redact_execution_tags(text)
 
 
 def redact_text(text: str) -> str:
@@ -188,6 +213,131 @@ def redact_text(text: str) -> str:
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(REDACTED, text)
     return text
+
+
+def _escaped_tag(text: str, *, redact_bare: bool) -> bool:
+    """Inspect escape spellings for credentials without modifying benign prose."""
+    for _ in range(8):
+        decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
+        if decoded == text:
+            return False
+        if redact_storage_tags(decoded, redact_bare=redact_bare) != decoded:
+            return True
+        if "execution_tag" in decoded.lower() or "execution-tag" in decoded.lower():
+            return True
+        text = decoded
+    return True
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous JSON fields")
+    return fields
+
+
+def _invalid_json_constant(_token: str) -> Any:
+    raise ValueError("non-finite JSON number")
+
+
+def _serialized(text: str) -> bool:
+    stripped = text.lstrip()
+    if stripped == REDACTED:
+        return False
+    if stripped.startswith('"'):
+        try:
+            _, end = json.JSONDecoder().raw_decode(stripped)
+        except ValueError:
+            return True
+        return not (stripped[end : end + 1].isspace() and stripped[end:].strip())
+    if stripped.startswith("{"):
+        return True
+    # Bracketed diagnostic labels can also be numeric, e.g. [404].
+    return stripped.startswith("[") and not re.match(r"^\[[^\[\]{}\r\n]+\]\s+\S", stripped)
+
+
+def _scrub_json(text: str, *, redact_bare: bool) -> str:
+    changed_number = False
+
+    def number(token: str) -> str | float | int:
+        nonlocal changed_number
+        if redact_bare and BARE_EXECUTION_DIGEST.search(token):
+            changed_number = True
+            return REDACTED
+        if not any(c in token for c in ".eE"):
+            return int(token)
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("unrepresentable JSON number")
+        return value
+
+    try:
+        decoded = json.loads(
+            text,
+            object_pairs_hook=_unique_fields,
+            parse_int=number,
+            parse_float=number,
+            parse_constant=_invalid_json_constant,
+        )
+        safe = scrub_storage_item(decoded, redact_bare=redact_bare)
+        if changed_number or safe != decoded:
+            return json.dumps(safe, allow_nan=False)
+    except (ValueError, RecursionError, OverflowError):
+        return json.dumps(REDACTED)
+    else:
+        return text
+
+
+_EMBEDDED_TAG_FIELD = re.compile(r"""(?i)["'](?:execution[-_]tag|x-recon-execution-tag)["']\s*:""")
+
+
+def _scrub_storage_text(value: str, *, redact_bare: bool) -> str:
+    if _serialized(value):
+        return _scrub_json(value, redact_bare=redact_bare)
+    if _escaped_tag(value, redact_bare=redact_bare) or _EMBEDDED_TAG_FIELD.search(value):
+        return REDACTED
+    return redact_storage_tags(value, redact_bare=redact_bare)
+
+
+def scrub_storage_item(value: Any, *, redact_bare: bool) -> Any:
+    """Inspect decoded field names and values before persistence."""
+    if isinstance(value, str):
+        return _scrub_storage_text(value, redact_bare=redact_bare)
+    if redact_bare and isinstance(value, int) and 10**63 <= abs(value) < 10**64:
+        return REDACTED
+    if isinstance(value, list):
+        return [scrub_storage_item(item, redact_bare=redact_bare) for item in value]
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            clean = scrub_storage_item(key, redact_bare=redact_bare)
+            if clean in result:
+                raise ValueError("credential redaction would overwrite a session field")
+            result[clean] = (
+                REDACTED
+                if is_execution_tag_name(key)
+                else scrub_storage_item(item, redact_bare=redact_bare)
+            )
+        return result
+    return value
+
+
+def redact_diagnostic(text: str) -> str:
+    """Scrub credentials before persisting a diagnostic, including unlabelled legacy tags."""
+    if _serialized(text):
+        if any(secret in text for secret in _literal_secrets):
+            return json.dumps(REDACTED)
+        try:
+            scrubbed = _scrub_json(text, redact_bare=True)
+            decoded = json.loads(scrubbed)
+            return json.dumps(redact_structure_json_aware(decoded), allow_nan=False)
+        except (ValueError, RecursionError, OverflowError):
+            return json.dumps(REDACTED)
+    if _EMBEDDED_TAG_FIELD.search(text):
+        return json.dumps(REDACTED)
+    if _escaped_tag(text, redact_bare=True):
+        return REDACTED
+    return BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(text))
 
 
 def _dedupe_key(key: str, out: dict[Any, Any]) -> str:
@@ -225,7 +375,7 @@ def _redact_value(value: Any, depth: int) -> Any:
             safe_key = redact_text(key) if isinstance(key, str) else key
             if isinstance(safe_key, str):
                 safe_key = _dedupe_key(safe_key, out)
-            if _normalize_name(key) in _SENSITIVE_NAMES:
+            if is_sensitive_name(key):
                 out[safe_key] = REDACTED
             else:
                 out[safe_key] = _redact_value(item, depth + 1)
@@ -286,7 +436,7 @@ def _redact_value_json_aware(value: Any, depth: int) -> Any:
             safe_key = redact_text(key) if isinstance(key, str) else key
             if isinstance(safe_key, str):
                 safe_key = _dedupe_key(safe_key, out)
-            if _normalize_name(key) in _SENSITIVE_NAMES:
+            if is_sensitive_name(key):
                 out[safe_key] = REDACTED
             else:
                 out[safe_key] = _redact_value_json_aware(item, depth + 1)
@@ -662,7 +812,7 @@ class RedactingFilter(logging.Filter):
                 message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
             if record.stack_info:
                 message = f"{message}\n{record.stack_info}"
-            record.msg = redact_text(message)
+            record.msg = redact_diagnostic(message)
             record.args = ()
             record.exc_info = None
             record.exc_text = None

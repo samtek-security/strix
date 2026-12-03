@@ -11,6 +11,7 @@ from strix.core import execution
 from strix.core.agents import AgentCoordinator, WaitKind
 from strix.core.execution import _start_child_runner, run_agent_loop
 from strix.core.hooks import BudgetExceededError, ReportUsageHooks
+from strix.core.sealed_state import fresh_launch
 from strix.core.sessions import open_agent_session
 
 
@@ -114,6 +115,7 @@ async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 5.0) ->
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_full_budget_lifecycle_reserve_then_cap(  # noqa: PLR0915
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

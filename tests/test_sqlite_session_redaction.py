@@ -15,6 +15,8 @@ session item (not parsed dicts), so the fixtures below match that shape.
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -382,12 +384,7 @@ async def test_decoded_json_scalar_string_literal_is_redacted(tmp_path: Path) ->
     assert secret not in stored[1]["output"]
 
 
-async def test_no_literal_match_preserves_raw_json_byte_for_byte(tmp_path: Path) -> None:
-    """When nothing is registered (or nothing registered appears), a
-    JSON-encoded carrier output must survive exactly as captured - a
-    reparse+reserialize round-trip would silently drop a duplicate key and
-    renormalize number/non-ASCII formatting, corrupting target evidence
-    that was never touched."""
+async def test_ambiguous_serialized_json_gets_encoded_marker(tmp_path: Path) -> None:
     session = _session(tmp_path)
     raw = '{"a": 1, "a": 2, "val": 1.50, "name": "café"}'
     await session.add_items(
@@ -397,7 +394,7 @@ async def test_no_literal_match_preserves_raw_json_byte_for_byte(tmp_path: Path)
         ]
     )
     stored = await session.get_items()
-    assert stored[1]["output"] == raw
+    assert json.loads(stored[1]["output"]) == redaction.REDACTED
 
 
 async def test_literal_hidden_by_a_duplicate_json_key_is_still_redacted(
@@ -582,3 +579,33 @@ async def test_proxy_index_and_sitemap_tools_are_not_shape_redacted(
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.asyncio
+async def test_unsealed_sqlite_scrubs_raw_headers_and_encoded_tokens(tmp_path: Path) -> None:
+
+    tag = "abc123ef" * 8
+    numeric = int("1" * 64)
+    raw = "X-Recon-Execution-Tag: legacy-sentinel"
+    escaped = r"\u0061" + tag[1:]
+    with closing(_session(tmp_path)) as session:
+        await session.add_items(
+            [
+                {"role": "user", "content": raw},
+                {
+                    "role": "user",
+                    "content": '{"text":"' + escaped + '","number":' + str(numeric) + "}",
+                },
+            ]
+        )
+        with closing(sqlite3.connect(tmp_path / "agents.db")) as db:
+            rows = [
+                json.loads(r[0])
+                for r in db.execute("SELECT message_data FROM agent_messages ORDER BY id")
+            ]
+            assert "legacy-sentinel" not in "\n".join(db.iterdump())
+        assert rows[0]["content"] == f"X-Recon-Execution-Tag: {redaction.REDACTED}"
+        assert json.loads(rows[1]["content"]) == {
+            "text": redaction.REDACTED,
+            "number": redaction.REDACTED,
+        }

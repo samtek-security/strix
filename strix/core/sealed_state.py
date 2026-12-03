@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import base64
 import threading
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Protocol
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
     from pathlib import Path
 
 
@@ -21,8 +22,50 @@ class StateSealer(Protocol):
 
 
 _PREFIX = b"sealed-state-v1:"
-_lock = threading.Lock()
+_lock = threading.RLock()
 _sealers: dict[Path, tuple[StateSealer, str]] = {}
+_opened_sessions: dict[Path, dict[Path, set[str]]] = {}
+
+
+_launch_sessions: ContextVar[dict[Path, set[str]] | None] = ContextVar("fresh_launch", default=None)
+
+
+@asynccontextmanager
+async def fresh_launch() -> AsyncIterator[None]:
+    """Share newly created databases only between agents of the current launch."""
+    databases = {}
+    token = _launch_sessions.set(databases)
+    try:
+        yield
+    finally:
+        databases.clear()
+        _launch_sessions.reset(token)
+
+
+@contextmanager
+def fresh_session(path: Path, session_id: str) -> Iterator[bool]:
+    """Serialize first creation and prohibit reopening an agent within this launch."""
+    parent = path.parent.resolve()
+    with _lock:
+        databases = _opened_sessions.get(parent)
+        if databases is None:
+            databases = _launch_sessions.get()
+        if databases is None:
+            databases = {}
+        ids = databases.get(path.absolute())
+        if ids is None:
+            files = (
+                path.with_name(path.name + suffix) for suffix in ("", "-wal", "-shm", "-journal")
+            )
+            if any(file.exists() or file.is_symlink() for file in files):
+                raise ValueError("session resume is disabled")
+            ids = set()
+        elif session_id in ids:
+            raise ValueError("session resume is disabled")
+        first = not ids
+        yield first
+        ids.add(session_id)
+        databases[path.absolute()] = ids
 
 
 def is_sealed(value: bytes) -> bool:
@@ -39,11 +82,13 @@ def protect_state(state_dir: Path, sealer: StateSealer, *, run_id: str) -> Itera
         if path in _sealers:
             raise RuntimeError("state directory already has a sealer")
         _sealers[path] = (sealer, run_id)
+        _opened_sessions[path] = {}
     try:
         yield
     finally:
         with _lock:
             del _sealers[path]
+            del _opened_sessions[path]
 
 
 def binding_for(path: Path) -> tuple[StateSealer, str] | None:

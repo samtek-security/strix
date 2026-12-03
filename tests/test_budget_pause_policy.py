@@ -18,6 +18,7 @@ from strix.core.hooks import (
     ReportUsageHooks,
     recomputed_budget_flags,
 )
+from strix.core.sealed_state import fresh_launch
 from strix.core.sessions import open_agent_session
 
 
@@ -232,6 +233,7 @@ class _Scan:
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_pause_policy_parks_every_agent_at_the_limit_and_resumes_in_place(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -287,6 +289,7 @@ async def test_pause_policy_parks_every_agent_at_the_limit_and_resumes_in_place(
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_pause_policy_operator_pause_and_resume_without_a_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -326,6 +329,7 @@ async def test_pause_policy_operator_pause_and_resume_without_a_limit(
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_pause_policy_keeps_in_flight_overshoot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -553,6 +557,7 @@ def _pause_flags(coordinator: AgentCoordinator) -> tuple[bool, bool]:
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_operator_pause_holds_under_the_stop_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -596,6 +601,7 @@ async def test_operator_pause_holds_under_the_stop_policy(
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_a_resume_that_lands_before_the_park_still_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
