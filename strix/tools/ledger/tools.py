@@ -12,16 +12,13 @@ leases it holds and the broker's view (e.g. after a crash/restart).
 Tools
 -----
 - ``list_execution_cases`` — list assigned/eligible cases for an exact revision.
-- ``reserve_execution_cases`` — reserve a bounded set of cases under one lease.
+- ``reserve_execution_cases`` — refuse acquisition while issuance is held.
 - ``record_execution_verdict`` — finalize one case with a verdict/finding receipt.
 - ``reconcile_execution_leases`` — read-only diff of the local cache vs broker.
 
 Binding contracts honoured
 --------------------------
-- ``reserve`` threads ``(revision_id, revision_num, case_ids, lease_id,
-  objective, ttl_seconds, idempotency_key)`` to the client; ``owner`` comes
-  exclusively from the client constructor (agent identity), never from model
-  arguments (principal-confusion defence).
+- The acquisition hold applies before client lookup or reservation.
 - Finalization accepts ONLY ``outcome="verdict"`` with ``verdict`` in
   ``("passed", "finding")``. ``not_applicable`` is a host-owned pre-dispatch
   applicability decision and is deliberately NOT exposed here.
@@ -229,6 +226,22 @@ def _exc_match() -> tuple[type[Exception], ...]:
     return classes if classes else (Exception,)
 
 
+def _safe_broker_reply(reply: Any) -> bool:
+    """Reject the complete broker reply if it contains an execution credential field."""
+    if not isinstance(reply, dict):
+        return False
+    pending = [reply]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if any(key.lower() in {"execution_tag", "x-recon-execution-tag"} for key in node):
+                return False
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return True
+
+
 def _ok(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
@@ -279,9 +292,10 @@ async def list_execution_cases(
             role=role,
             eligible=eligible,
         )
-    except _exc_match() as exc:
-        code = getattr(exc, "code", "") or ""
-        return _fail(str(exc), code=code) if code else _fail(str(exc))
+    except _exc_match():
+        return _fail("broker request failed")
+    if not _safe_broker_reply(data):
+        return _fail("broker response refused")
     cases = [
         {
             "case_id": c.get("case_id"),
@@ -315,81 +329,8 @@ async def reserve_execution_cases(
     objective: str,
     ttl_seconds: int = 120,
 ) -> str:
-    """Reserve a bounded set of cases under ONE coordinator lease.
-
-    All ``case_ids`` are reserved atomically under a single ``lease_id``; the
-    broker returns a per-case ``generation`` that MUST be threaded into the
-    matching ``record_execution_verdict`` call. On conflict (another agent
-    already leased one of the cases, or the revision is stale), re-list and
-    retry with a fresh ``lease_id``.
-
-    Each lease may also carry an ``execution_id`` and an ``execution_tag``.
-    Send both as the headers ``X-Recon-Execution-ID: <execution_id>`` and
-    ``X-Recon-Execution-Tag: <execution_tag>`` on exactly ONE request: the
-    request whose response settles that case, sent to the case's own method,
-    host and path. Never send either on any other request (exploration, a
-    retry of something else, another case's request, browser traffic), never
-    change them, never reuse one case's values for another, and never write
-    the tag anywhere else. The gateway strips both headers before the target
-    sees them, checks the tag, and records which capture carried the id, so
-    the case's verdict can be bound to that capture. A case without both, or
-    settled by a request without them, stays unverified in production.
-
-    Args:
-        revision_id: the immutable revision ID.
-        revision_num: the revision number.
-        case_ids: 1..100 case IDs to reserve under one lease.
-        objective: short human-readable purpose (<=512 chars).
-        ttl_seconds: lease lifetime (1..900). Default 120s.
-    """
-    if not isinstance(case_ids, list) or not case_ids:
-        return _fail("case_ids must be a non-empty list")
-    client = _get_agent_client(ctx)
-    if client is None:
-        return _fail("broker not configured (no engagement_id/token)")
-    lease_id = uuid.uuid4().hex
-    idempotency_key = uuid.uuid4().hex
-    try:
-        data = client.reserve(
-            revision_id,
-            revision_num,
-            case_ids,
-            lease_id=lease_id,
-            objective=objective,
-            ttl_seconds=ttl_seconds,
-            idempotency_key=idempotency_key,
-        )
-    except _exc_match() as exc:
-        code = getattr(exc, "code", "") or ""
-        return _fail(str(exc), code=code, lease_id=lease_id)
-    leases: list[dict[str, Any]] = []
-    acquired_at = ""
-    with _lease_cache_lock:
-        for entry in data.get("cases", []):
-            if not isinstance(entry, dict):
-                continue
-            case = entry.get("case") or {}
-            lease = entry.get("lease") or {}
-            cid = case.get("case_id")
-            gen = lease.get("generation")
-            acquired_at = lease.get("acquired_at", "") or acquired_at
-            if cid is None or gen is None:
-                continue
-            _lease_cache[lease_id] = {
-                "case_id": cid,
-                "generation": gen,
-                "revision_id": revision_id,
-                "revision_num": revision_num,
-                "acquired_at": acquired_at,
-            }
-            item = {"lease_id": lease_id, "case_id": cid, "generation": gen}
-            if entry.get("execution_id"):
-                item["execution_id"] = entry["execution_id"]
-                if entry.get("execution_tag"):
-                    item["execution_tag"] = entry["execution_tag"]
-            leases.append(item)
-    _persist_leases()
-    return _ok({"success": True, "lease_id": lease_id, "leases": leases})
+    """Execution lease acquisition is disabled while credential issuance is held."""
+    return _fail("execution lease acquisition is disabled")
 
 
 # ── Tool 3: record_execution_verdict ──────────────────────────────────────────
@@ -462,9 +403,10 @@ async def record_execution_verdict(
             block_code=block_code,
             artifact_ids=artifact_ids,
         )
-    except _exc_match() as exc:
-        code = getattr(exc, "code", "") or ""
-        return _fail(str(exc), code=code)
+    except _exc_match():
+        return _fail("broker request failed")
+    if not _safe_broker_reply(data):
+        return _fail("broker response refused")
     with _lease_cache_lock:
         _lease_cache.pop(lease_id, None)
     _persist_leases()
@@ -521,12 +463,17 @@ async def reconcile_execution_leases(
     broker_by_case: dict[str, dict[str, Any]] = {}
     cursor: str | None = None
     for _ in range(64):
-        page = client.list_cases(
-            revision_id,
-            revision_num,
-            limit=500,
-            cursor=cursor,
-        )
+        try:
+            page = client.list_cases(
+                revision_id,
+                revision_num,
+                limit=500,
+                cursor=cursor,
+            )
+        except _exc_match():
+            return _fail("broker request failed")
+        if not _safe_broker_reply(page):
+            return _fail("broker response refused")
         for c in page.get("cases", []):
             if isinstance(c, dict) and c.get("case_id") in wanted_case_ids:
                 broker_by_case[c["case_id"]] = c

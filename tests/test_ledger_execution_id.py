@@ -1,9 +1,41 @@
-"""reserve_execution_cases hands the agent each case's execution id (recon#2113)."""
+"""A held reservation must never reach the broker, regardless of its response format."""
 
 import asyncio
 import json
+import logging
+import sqlite3
+from unittest.mock import Mock
 
+import pytest
+
+from strix.core.sessions import open_agent_session
+from strix.telemetry.logging import setup_scan_logging
 from strix.tools.ledger import tools as ledger
+
+
+SYNTHETIC_TAG = "ab" * 32
+
+
+def assert_refusal_at_sinks(run_dir, output, reason):
+    assert json.loads(output) == {"success": False, "error": reason}
+    close_log = setup_scan_logging(run_dir)
+    try:
+        logging.getLogger("strix.test").info("%s", output)
+    finally:
+        close_log()
+    assert reason in (run_dir / "reconcore.log").read_text()
+
+    db = run_dir / "agents.db"
+    session = open_agent_session("fixture", db)
+    item = {"type": "function_call_output", "call_id": "call-1", "output": output}
+    asyncio.run(session.add_items([item]))
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT message_data FROM agent_messages").fetchall()
+        assert len(rows) == 1
+        assert json.loads(rows[0][0])["output"] == output
+        assert SYNTHETIC_TAG not in "\n".join(conn.iterdump())
+    for path in run_dir.iterdir():
+        assert SYNTHETIC_TAG.encode() not in path.read_bytes()
 
 
 class _Ctx:
@@ -14,48 +46,53 @@ class _Ctx:
         self.context = inner
 
 
-class _Client:
-    def __init__(self, execution_ids):
-        self.execution_ids = execution_ids
+def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
+    client = Mock()
+    leases = []
 
-    def reserve(self, _revision_id, _revision_num, case_ids, **_kwargs):
-        cases = []
-        for cid in case_ids:
-            entry = {
-                "case": {"case_id": cid},
-                "lease": {"generation": 1, "acquired_at": "2026-12-02T00:00:00Z"},
-            }
-            if cid in self.execution_ids:
-                entry["execution_id"] = self.execution_ids[cid]
-                entry["execution_tag"] = "ab" * 32
-            cases.append(entry)
-        return {"cases": cases}
+    def unsupported_response(*_args, **_kwargs):
+        leases.append("synthetic-lease")
+        return {"leases": leases, "execution_tag": SYNTHETIC_TAG}
 
-
-def _reserve(monkeypatch, tmp_path, client, case_ids):
-    monkeypatch.setattr(ledger, "_get_agent_client", lambda _ctx: client)
+    client.reserve.side_effect = unsupported_response
+    lookup = Mock(return_value=client)
+    monkeypatch.setattr(ledger, "_get_agent_client", lookup)
+    case_ids = ["c1", "c2"]
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
     args = {"revision_id": "rev-1", "revision_num": 1, "case_ids": case_ids, "objective": "verify"}
     out = asyncio.run(
         ledger.reserve_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args))
     )
-    return json.loads(out)
+    lookup.assert_not_called()
+    client.reserve.assert_not_called()
+    assert not client.mock_calls
+    assert leases == []
+    assert_refusal_at_sinks(tmp_path, out, "execution lease acquisition is disabled")
+    assert not (tmp_path / "leases.json").exists()
 
 
-def test_each_lease_carries_the_case_execution_id_the_broker_sent(monkeypatch, tmp_path):
-    client = _Client({"c1": "ex-agent.v1-tc-0123456789abcdef"})
-    out = _reserve(monkeypatch, tmp_path, client, ["c1", "c2"])
-    by_case = {lease["case_id"]: lease for lease in out["leases"]}
-    assert by_case["c1"]["execution_id"] == "ex-agent.v1-tc-0123456789abcdef"
-    assert by_case["c1"]["execution_tag"] == "ab" * 32
-    # An older broker sends none, and the lease then carries none.
-    assert "execution_id" not in by_case["c2"]
-    assert "execution_tag" not in by_case["c2"]
-
-
-def test_the_agent_is_told_to_stamp_only_the_request_that_settles_the_case():
-    doc = ledger.reserve_execution_cases.description
-    assert "X-Recon-Execution-ID" in doc
-    assert "X-Recon-Execution-Tag" in doc
-    assert "exactly ONE request" in doc
-    assert "Never send either on any other request" in doc
+@pytest.mark.parametrize(
+    "operation", ["list_execution_cases", "reconcile_execution_leases", "record_execution_verdict"]
+)
+def test_tag_bearing_reply_refused_before_storage(operation, monkeypatch, tmp_path):
+    client = Mock()
+    reply = {"cases": [{"execution_tag": SYNTHETIC_TAG}]}
+    client.list_cases.return_value = reply
+    client.finalize.return_value = reply
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    persist = Mock()
+    monkeypatch.setattr(ledger, "_persist_leases", persist)
+    args = {"revision_id": "rev-1", "revision_num": 1}
+    if operation == "record_execution_verdict":
+        args.update(
+            case_id="c1",
+            lease_id="l1",
+            generation=1,
+            outcome="verdict",
+            verdict="passed",
+            digest="fixture",
+        )
+    out = asyncio.run(getattr(ledger, operation).on_invoke_tool(_Ctx(), json.dumps(args)))
+    assert len(client.mock_calls) == 1
+    persist.assert_not_called()
+    assert_refusal_at_sinks(tmp_path, out, "broker response refused")
