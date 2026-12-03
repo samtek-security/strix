@@ -1,4 +1,4 @@
-# Sandbox image notices and Opengrep source
+# Sandbox image notices and source bundles
 
 `notices/` holds the licence and notice files the image installs under `/usr/share/doc`, with
 `SHA256SUMS` pinning each file. `tool-smoke.sh` checks them in the built image.
@@ -29,3 +29,45 @@ somewhere other than the path you named.
 
 This includes a symlinked home directory. On a host where `/home` links to `/var/home`, a path such
 as `/home/you/bundle` is refused. Pass the real path (`/var/home/you/bundle`) instead.
+
+## TruffleHog source bundle
+
+The image redistributes the TruffleHog binary under AGPL-3.0 and ships the release tag archive at
+`/usr/share/doc/trufflehog/source.tar.gz`. That archive holds `go.mod` and `go.sum` but no vendor tree,
+so the Go modules compiled into the binary, including a maintainer-owned fork of overseer, are not in
+it. `trufflehog-source-bundle.sh` builds and verifies the rest of the corresponding source: the same
+archive plus the zip and `go.mod` of every module the binary links. `trufflehog-source/MANIFEST` lists
+each module's version and SHA-256. The release publishes the bundle as an OCI artifact in the image's
+own repository, tagged `trufflehog-source-<version>`.
+
+```
+trufflehog-source-bundle.sh check           pins agree with the image's TruffleHog version and source digest
+trufflehog-source-bundle.sh pins            pins equal the modules the binary links (needs go and network)
+trufflehog-source-bundle.sh build <dir>     download the source and every pinned module into a new <dir>
+trufflehog-source-bundle.sh verify <dir>    recheck a built bundle against the pins, offline
+trufflehog-source-bundle.sh rebuild <dir> <out>   build the binary from a verified bundle, offline, and check its version
+trufflehog-source-bundle.sh repin <go version>    print a MANIFEST for the version and digest in the Dockerfile
+```
+
+The linked modules are the packages `go list -deps` reports for the main package on linux/amd64 and
+linux/arm64 with CGO off, as the release builds it. The package set depends on the compiler's version
+(`x/net/http2` has go1.27 build constraints), so the MANIFEST's `toolchain` line names the Go version
+the upstream release binary reports in `go version -m`, and `pins`, `build`, `rebuild` and `repin`
+refuse any other. `repin` takes that version as its argument. Go checks each download against the archive's own
+`go.sum`, and the script refuses a module `go.sum` does not list. A module that is linked but missing
+from the MANIFEST, pinned but no longer linked, or different from its pinned digest fails the build.
+`modules/` in the bundle is laid out as a Go module proxy, so `ASSEMBLE` rebuilds the binary offline
+with `GOPROXY=file://`, naming `GOOS=linux` and `GOARCH=amd64` or `arm64` and the release's version
+`-ldflags`. `rebuild <dir> <out>` runs those steps for the host's architecture from a bundle that passes
+`verify`, and refuses a binary that does not report `trufflehog <version>`. `TRUFFLEHOG_SOURCE_PROXY` points the downloads at a mirror. Set `TMPDIR` to a
+disk with 2 GiB free: Go unpacks every module while the script works.
+
+`build` refuses a destination that already exists, so two builds to one path cannot both run. It
+stages the files in a private directory beside the destination and renames them into place only after
+`verify` passes; a failed build leaves nothing at the path. The destination's parent must exist and
+its name must not hold a newline.
+
+Bumping `TRUFFLEHOG_VERSION` in the Dockerfile, or the source archive digest beside it, fails `check`
+until `repin` output replaces the MANIFEST and `notices/trufflehog/` is updated. `repin` reads the
+version and digest from the Dockerfile, not from the MANIFEST it replaces, and prints a MANIFEST only
+after it passes `check`.
