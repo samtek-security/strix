@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     from agents.items import TResponseInputItem
 
+    from strix.core.sessions import _PooledConnectionSession
+
 
 class ProtectedSessionStorage(Protocol):
     """A storage contract. Method availability does not authenticate the writer."""
@@ -30,3 +32,7 @@ class ProtectedSessionStorage(Protocol):
     ) -> list[TResponseInputItem]:
         """Commit messages with their delivery markers and return newly inserted items."""
         ...
+
+
+if TYPE_CHECKING:
+    _sqlite_storage: type[ProtectedSessionStorage] = _PooledConnectionSession
