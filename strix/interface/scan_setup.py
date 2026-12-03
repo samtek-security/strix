@@ -243,10 +243,9 @@ def prepare_run(args: argparse.Namespace) -> None:
     user has supplied a target via ``/target``). Mutates *args* in place and
     raises :class:`ValueError` on any preparation failure.
     """
-    args.run_name = args.resume or generate_run_name(args.targets_info)
-
     if args.resume:
-        return
+        raise ValueError("session resume is disabled; retained runs are read-only")
+    args.run_name = generate_run_name(args.targets_info)
 
     for target_info in args.targets_info:
         if target_info["type"] == "repository":

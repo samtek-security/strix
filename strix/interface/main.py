@@ -20,10 +20,7 @@ from strix.config import codex, load_settings, persist_current
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for
 from strix.interface.cli_args import (
     FAIL_ON_SEVERITIES,
-    ResumeError,
-    load_resume_state,
     parse_arguments,
-    resume_run_list_message,
     terminal_attached,
 )
 from strix.interface.cli_name import CLI_NAME
@@ -235,14 +232,6 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     view_text.append(f"{CLI_NAME} view {args.run_name}", style="#22c55e")
     panel_parts.extend(["\n", view_text])
 
-    if not scan_completed:
-        resume_text = Text()
-        resume_text.append("\n")
-        resume_text.append("Resume", style="dim")
-        resume_text.append("  ")
-        resume_text.append(f"{CLI_NAME} --resume {args.run_name}", style="#22c55e")
-        panel_parts.extend(["\n", resume_text])
-
     panel_content = Text.assemble(*panel_parts)
 
     border_style = "#22c55e" if scan_completed else "#eab308"
@@ -363,10 +352,9 @@ def _fall_back_to_headless(args: argparse.Namespace) -> None:
     CI jobs, ``nohup``, pipes and cron have no tty; the Go TUI exits as soon
     as it tries to take over the screen. With a target the scan can still run
     as if ``-n`` was given. Without one the start screen is the only way to
-    enter a target, so stop with the fix instead. A bare ``--resume`` is left
-    to the picker, which already explains itself without a terminal.
+    enter a target, so stop with the fix instead.
     """
-    if args.non_interactive or args.resume_picker or terminal_attached():
+    if args.non_interactive or terminal_attached():
         return
     if args.needs_setup:
         report_error("no_terminal_for_setup")
@@ -378,27 +366,6 @@ def _fall_back_to_headless(args: argparse.Namespace) -> None:
         sys.exit(1)
     args.non_interactive = True
     Console().print("No terminal attached, running headless (same as -n).", style="dim")
-
-
-def _pick_run_to_resume(args: argparse.Namespace) -> None:
-    """A bare --resume: let the user pick a run, then load it like --resume <name>."""
-    from strix.interface.resume_picker import PickerUnavailableError, pick_run
-    from strix.report.runs import list_run_summaries
-
-    try:
-        chosen = pick_run(list_run_summaries(), runs_dir=RUNS_DIR_NAME)
-    except PickerUnavailableError as exc:
-        _print_cli_error(resume_run_list_message(f"{exc}."))
-        sys.exit(2)
-    if chosen is None:
-        Console().print("No run selected.", style="dim")
-        sys.exit(0)
-    args.resume = chosen.run_name
-    try:
-        load_resume_state(args)
-    except ResumeError as exc:
-        _print_cli_error(str(exc))
-        sys.exit(2)
 
 
 def _bootstrap_scan(args: argparse.Namespace) -> None:
@@ -485,9 +452,6 @@ def main() -> None:
         if is_binary_install() and sys.platform != "win32":
             restart_after_update()
         sys.exit(0)
-
-    if args.resume_picker:
-        _pick_run_to_resume(args)
 
     check_docker_installed()
     pull_docker_image()

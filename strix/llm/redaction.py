@@ -100,7 +100,7 @@ _CRED_HEADER_LINE_RE = re.compile(
 # consumed, not stranded. A single or double quote may wrap the key or value
 # (JSON and Python-dict reprs).
 _ASSIGNMENT_RE = re.compile(
-    r"(?i)(?P<k>\b(?:x-api-key|x-goog-api-key|x-amz-security-token|api[-_]?key|"
+    r"(?i)(?P<k>\b(?:(?:x-recon-)?execution[-_]tag|x-api-key|x-goog-api-key|x-amz-security-token|api[-_]?key|"
     r"access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|"
     r"secret[-_]?key|password|passwd|secret|token)\b)"
     r"(?P<sep>['\"]?[ \t]*[:=][ \t]*['\"]?)"

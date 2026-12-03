@@ -54,7 +54,7 @@ def _settings() -> Any:
 
 def _wire_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: tmp_path)
-    monkeypatch.setattr(runner, "runtime_state_dir", lambda _run_dir: tmp_path)
+    monkeypatch.setattr(runner, "runtime_state_dir", lambda _run_dir: tmp_path / ".state")
     monkeypatch.setattr(runner, "setup_scan_logging", lambda _run_dir: lambda: None)
     monkeypatch.setattr(runner, "set_scan_id", lambda _scan_id: None)
     monkeypatch.setattr(runner, "load_settings", _settings)

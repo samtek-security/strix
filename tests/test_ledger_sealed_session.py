@@ -163,3 +163,34 @@ def test_orphaned_sidecar_blocks_fresh_sealed_open(tmp_path, suffix):
         open_agent_session("root", db)
     assert not db.exists()
     assert sidecar.read_bytes() == b"prior state"
+
+
+@pytest.mark.asyncio
+async def test_fresh_sealed_tag_write_and_failed_update_preserve_ciphertext(tmp_path):
+    db = tmp_path / "agents.db"
+    digest = hashlib.sha256(b"offline request").hexdigest()
+    tag = "rtag1_" + digest
+    item = {"role": "user", "content": f"proof {tag}", "request_digest": digest}
+    with protect_state(tmp_path, Sealer(), run_id="fresh"):
+        session = open_agent_session("root", db)
+        try:
+            await session.add_items([item])
+            stored, = await session.get_items()
+            assert stored["content"] == f"proof {redaction.REDACTED}"
+            assert stored["request_digest"] == digest
+            with sqlite3.connect(db) as conn:
+                before = conn.execute("SELECT id, message_data FROM agent_messages").fetchall()
+                assert len(before) == 1
+                assert "sealed" in json.loads(before[0][1])
+                assert digest not in before[0][1]
+                conn.execute("CREATE TRIGGER deny_update BEFORE UPDATE ON agent_messages "
+                             "BEGIN SELECT RAISE(ABORT, 'synthetic update failure'); END")
+            with pytest.raises(sqlite3.IntegrityError, match="synthetic update failure") as exc:
+                await session.add_items([item])
+            assert tag not in str(exc.value)
+        finally:
+            session.close()
+    with protect_state(tmp_path, Sealer(), run_id="fresh"), pytest.raises(ValueError, match="resume"):
+        open_agent_session("root", db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT id, message_data FROM agent_messages").fetchall() == before

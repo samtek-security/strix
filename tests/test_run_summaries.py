@@ -77,7 +77,7 @@ def test_lists_runs_newest_first_with_target_status_and_findings(tmp_path: Path)
     assert newest.started_at == "2026-10-04T11:00:00+00:00"
     assert newest.ended_at == ""
     assert newest.findings == 0
-    assert newest.resumable is True
+    assert newest.resumable is False
     assert oldest.target == "https://example.com"
     assert oldest.findings == 2
     assert oldest.ended_at == "2026-10-04T10:05:00+00:00"
@@ -116,8 +116,8 @@ def test_runs_without_agent_state_or_with_a_broken_record_are_listed_not_resumab
 
     assert [(run.run_name, run.resumable) for run in runs] == [
         ("no-state_cccc", False),
-        ("broken_dddd", True),
-        ("list_eeee", True),
+        ("broken_dddd", False),
+        ("list_eeee", False),
     ]
     assert runs[1].status == "unknown"
     assert runs[1].target == ""

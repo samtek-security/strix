@@ -605,3 +605,11 @@ async def test_proxy_index_and_sitemap_tools_are_not_shape_redacted(
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize("field", ["X-Recon-Execution-Tag", "execution_tag"])
+def test_legacy_named_text_tag_does_not_redact_request_digest(field):
+    digest = "da" * 32
+    assert redaction.redact_text(f"{field}: {digest} request_digest={digest}") == (
+        f"{field}: {redaction.REDACTED} request_digest={digest}"
+    )
