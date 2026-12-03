@@ -73,6 +73,51 @@ async def test_unsealed_session_refuses_before_broker_and_writes_no_tag(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_missing_legacy_registry_preserves_history(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        session = open_agent_session("agent-1", db)
+        await session.add_items([{"role": "user", "content": "synthetic historical message"}])
+        session.close()
+        with sqlite3.connect(db) as conn:
+            conn.execute("DROP TABLE sealed_execution_tags")
+            history = conn.execute("SELECT * FROM agent_messages").fetchall()
+        assert len(history) == 1
+        with pytest.raises(ValueError, match="execution tag registry is missing"):
+            open_agent_session("agent-1", db)
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT * FROM agent_messages").fetchall() == history
+            assert conn.execute(
+                "SELECT name FROM sqlite_schema WHERE name='sealed_execution_tags'"
+            ).fetchone() is None
+
+
+@pytest.mark.asyncio
+async def test_registry_write_failure_withholds_tag(tmp_path, monkeypatch):
+    client = Client()
+    monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
+    monkeypatch.setattr(redaction, "_execution_tags", set())
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+        coordinator = AgentCoordinator()
+        session = open_agent_session("agent-1", db)
+        await coordinator.attach_runtime("agent-1", session=session)
+        with sqlite3.connect(db) as conn:
+            before = conn.execute("SELECT payload FROM sealed_execution_tags").fetchone()
+            conn.execute(
+                "CREATE TRIGGER refuse_update BEFORE UPDATE ON sealed_execution_tags "
+                "BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END"
+            )
+        result = await reserve(Ctx(coordinator))
+        assert client.calls == 1
+        assert result["success"] is False
+        assert "ab" * 32 not in json.dumps(result)
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT payload FROM sealed_execution_tags").fetchone() == before
+        session.close()
+
+
+@pytest.mark.asyncio
 async def test_sealed_session_keeps_tag_encrypted_across_restart(tmp_path, monkeypatch):
     client = Client()
     monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)

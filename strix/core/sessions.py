@@ -143,6 +143,11 @@ def _verify_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
         if marked is None:
             raise ValueError("protected session cannot reuse an unsealed database") from None
         verify_protected_session_marker(conn, sealer, run_id)
+        registry = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sealed_execution_tags'"
+        ).fetchone()
+        if registry is None:
+            raise ValueError("execution tag registry is missing")
 
 
 def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
