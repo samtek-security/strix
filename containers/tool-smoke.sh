@@ -125,23 +125,27 @@ boot() {
 refuse() {
   mode="$1"; files="$2"; want="$3"
   if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
-  if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
-  # A refusal is a confirmed stop with a nonzero exit; anything else, a failed inspect included, fails.
-  state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || state=""
-  case "$state" in
-    "exited 0"|"") echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
-    "exited "*) ;;
-    *) echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
-  esac
+  local state marker_dir
+  for _ in $(seq 1 60); do
+    state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
+    case "$state" in
+      "running 0") sleep 1 ;;
+      *) break ;;
+    esac
+  done
+  if ! [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then
+    echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1
+  fi
   # Copy the directory successfully before checking absence: a copy error proves nothing.
   marker_dir="$(mktemp -d "$work/marker.XXXXXX")" || return 1
   if ! docker cp "$id:/tmp/." "$marker_dir" >/dev/null 2>&1; then
     echo "FAIL  entrypoint ($mode): could not check ready marker"; return 1
   fi
+  if [ ! -x "$marker_dir" ]; then echo "FAIL  entrypoint ($mode): inaccessible marker directory"; return 1; fi
   if [ -e "$marker_dir/recon-agent-ready" ] || [ -L "$marker_dir/recon-agent-ready" ]; then
     echo "FAIL  entrypoint ($mode) signalled ready before it stopped"; return 1
   fi
-  if ! docker logs "$id" 2>&1 | grep -qF "$want"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
+  if ! docker logs "$id" >"$work/refusal.log" 2>&1 || ! grep -Fxq -- "$want" "$work/refusal.log"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
   echo "ok    entrypoint refused ($mode)"
 }
 boot stock none || status=1
@@ -155,6 +159,6 @@ if boot contained trusted "${contained[@]}"; then
 else
   status=1
 fi
-refuse "contained, no CA" none "gateway CA is missing" || status=1
-refuse "contained, untrusted CA" ca "does not trust the egress gateway CA" || status=1
+refuse "contained, no CA" none "ERROR: contained egress gateway CA is missing; refusing to start." || status=1
+refuse "contained, untrusted CA" ca "ERROR: the system CA bundle does not trust the egress gateway CA; refusing to start." || status=1
 exit $status
