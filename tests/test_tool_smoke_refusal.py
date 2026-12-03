@@ -49,7 +49,7 @@ docker() {
         running) echo "running 0"; return ;;
         last-poll-exit) if [ "$ticks" -lt 60 ]; then echo "running 0"; return; fi ;;
         unknown-state) echo "dead 1"; return ;;
-        inspect-error) echo "exited 1"; return 1 ;;
+        inspect-error) touch "$work/exited"; echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
         invalid-exit) echo "exited unknown"; return ;;
       esac
