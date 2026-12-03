@@ -128,10 +128,13 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # subscription-backend access token), redacted even when they match no shape.
 _literal_secrets: set[str] = set()
 _EXECUTION_TAG = re.compile(r"rtag1_[0-9a-f]{64}")
+_LEGACY_TAG_HEADER = re.compile(
+    r"(?i)(?<![\w-])((?:x-recon-)?execution[-_]tag[ \t]*[:=][ \t]*)[a-f0-9]{64}(?![\w-])"
+)
 
 
 def redact_execution_tags(text: str) -> str:
-    return _EXECUTION_TAG.sub(REDACTED, text)
+    return _LEGACY_TAG_HEADER.sub(lambda m: m[1] + REDACTED, _EXECUTION_TAG.sub(REDACTED, text))
 
 
 def register_secret(value: object) -> None:

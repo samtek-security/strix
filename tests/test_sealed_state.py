@@ -256,7 +256,7 @@ async def test_missing_database_marker_refuses_unprotected_open(tmp_path):
         session.close()
     with sqlite3.connect(db) as conn:
         conn.execute("DROP TABLE sealed_state")
-    with pytest.raises(ValueError, match="database marker"):
+    with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
     assert b"private" not in db.read_bytes()
 
@@ -529,21 +529,20 @@ async def test_missing_both_protection_tables_still_refuses_sealed_history(tmp_p
     with sqlite3.connect(db) as conn:
         conn.execute("DROP TABLE sealed_state")
         conn.execute("DROP TABLE sealed_chat_delivery")
-    with pytest.raises(ValueError, match="database marker"):
+    with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
 
 
-async def test_unprotected_session_uses_index_to_detect_sealed_history(tmp_path):
+async def test_retained_unsealed_session_refused_before_sqlite_open(tmp_path, monkeypatch):
     db = tmp_path / "agents.db"
     session = open_agent_session("root", db)
     await session.add_items([{"role": "user", "content": "plaintext"}])
     session.close()
-    with sqlite3.connect(db) as conn:
-        plan = conn.execute(
-            "EXPLAIN QUERY PLAN SELECT message_data FROM agent_messages "
-            "WHERE instr(message_data, 'sealed-state-v1:') > 0"
-        ).fetchall()
-        assert any("agent_messages_sealed_prefix" in row[3] for row in plan)
+    before = db.read_bytes()
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("opened retained DB"))
+    with pytest.raises(ValueError, match="resume is disabled"):
+        open_agent_session("another-agent", db)
+    assert db.read_bytes() == before
 
 
 async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
@@ -557,7 +556,7 @@ async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
         conn.execute("DROP TABLE sealed_chat_delivery")
         conn.execute("CREATE TABLE unsealed_session_format (version INTEGER NOT NULL)")
         conn.execute("INSERT INTO unsealed_session_format VALUES (1)")
-    with pytest.raises(ValueError, match="database marker"):
+    with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
 
 

@@ -16,7 +16,6 @@ import asyncio
 import contextlib
 import inspect
 import io
-import json
 import logging
 import os
 import threading
@@ -43,10 +42,7 @@ from strix.config.models import (
 )
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import AgentCoordinator, BudgetPolicy, parse_child_tier
-from strix.core.execution import (
-    respawn_subagents,
-    run_agent_loop,
-)
+from strix.core.execution import run_agent_loop
 from strix.core.execution import (
     spawn_child_agent as start_child_agent,
 )
@@ -54,7 +50,6 @@ from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     BudgetExceededError,
     ReportUsageHooks,
-    recomputed_budget_flags,
 )
 from strix.core.inputs import (
     build_root_task,
@@ -70,8 +65,8 @@ from strix.core.interception import (
     AuditUnavailableError,
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
-from strix.core.sealed_state import read_snapshot
-from strix.core.sessions import open_agent_session, session_write_lock
+from strix.core.sealed_state import fresh_launch
+from strix.core.sessions import open_agent_session
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -99,18 +94,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-
-
-async def _stage_resume_instruction(session: Any, instruction: str) -> None:
-    """Persist a resume instruction before starting any restored agent."""
-    if not instruction:
-        return
-    item = {"role": "user", "content": instruction}
-    async with session_write_lock(session):
-        previous = await session.get_items(limit=1)
-        if previous and previous[-1] == item:
-            return
-        await session.add_items([item])
 
 
 _MCP_PROMPT_WARMUP_TIMEOUT_SECONDS = 30.0
@@ -510,6 +493,7 @@ async def _run_root_until_fatal(
     return result
 
 
+@fresh_launch()
 async def _run_scan(
     *,
     scan_config: dict[str, Any],
@@ -626,11 +610,9 @@ async def _run_scan(
 
     agents_path = state_dir / "agents.json"
     agents_db = state_dir / "agents.db"
-    is_resume = False
 
     logger.info(
-        "%s Strix scan %s (image=%s, max_turns=%d, interactive=%s, run_dir=%s)",
-        "Resuming" if is_resume else "Starting",
+        "Starting Strix scan %s (image=%s, max_turns=%d, interactive=%s, run_dir=%s)",
         scan_id,
         image,
         max_turns,
@@ -676,56 +658,7 @@ async def _run_scan(
     hydrate_coverage_from_disk(state_dir)
     hydrate_threat_models_from_disk(state_dir)
 
-    root_id: str | None = None
-    if is_resume:
-        try:
-            snap = json.loads(read_snapshot(agents_path))
-        except (OSError, ValueError) as exc:
-            raise RuntimeError(
-                f"Cannot resume scan {scan_id}: agents.json is unreadable: {exc}",
-            ) from exc
-        if not agents_db.exists():
-            raise RuntimeError(
-                f"Cannot resume scan {scan_id}: missing SDK session database at {agents_db}",
-            )
-        await coordinator.restore(snap)
-        if not interactive and coordinator.operator_paused:
-            teardown_logging()
-            raise RuntimeError("Cannot resume an operator-paused scan in headless mode")
-        report_state = get_global_report_state()
-        if report_state is not None:
-            budget_stopped, reserve_stopped = recomputed_budget_flags(
-                report_state.get_total_llm_cost(),
-                max_budget_usd,
-                interactive=interactive,
-                budget_policy=budget_policy,
-            )
-            # Under the pause policy the hooks re-park at the first call if the
-            # spend is still at the limit, so a restored pause flag would only
-            # hold agents back after the limit was raised.
-            await coordinator.reset_budget_stops(
-                budget_stopped=budget_stopped,
-                reserve_stopped=reserve_stopped,
-                budget_paused=(
-                    interactive and budget_policy != "pause" and coordinator.budget_paused
-                ),
-            )
-        for aid, parent in coordinator.parent_of.items():
-            if parent is None:
-                root_id = aid
-                break
-        if root_id is None:
-            raise RuntimeError(
-                f"Cannot resume scan {scan_id}: agents.json has no root agent (parent=None)",
-            )
-        await coordinator.validate_restored_specialists(root_id)
-        logger.info(
-            "Resume: restored coordinator with %d agent(s); root=%s",
-            len(coordinator.statuses),
-            root_id,
-        )
-    else:
-        root_id = uuid.uuid4().hex[:8]
+    root_id = uuid.uuid4().hex[:8]
 
     logger.info("Bringing up sandbox session for scan %s", scan_id)
     set_scan_phase("sandbox_init")
@@ -792,7 +725,6 @@ async def _run_scan(
     audit_failed = False
     scan_abnormal = False
     pre_agent_error: Exception | None = None
-    resume_ready = not is_resume
     try:
         if pre_agent is not None:
             # Marked before the call: a sandbox gets one new-sandbox call, even if it is cut off,
@@ -805,9 +737,8 @@ async def _run_scan(
                 pre_agent_error = exc
                 raise
             if note:
-                key = "resume_instruction" if is_resume else "user_instructions"
-                joined = "\n\n".join(filter(None, [str(scan_config.get(key) or ""), note]))
-                scan_config = {**scan_config, key: joined}
+                joined = "\n\n".join(filter(None, [str(scan_config.get("user_instructions") or ""), note]))
+                scan_config = {**scan_config, "user_instructions": joined}
         # Inside the lifecycle: a status_sink that raises here fails the scan through the handlers
         # below, so the finally block tears the sandbox down and stops the heartbeat.
         report("Waiting for the first model response")
@@ -945,14 +876,13 @@ async def _run_scan(
             coverage_tools=coverage_tools,
         )
 
-        if not is_resume:
-            await coordinator.register(
-                root_id,
-                "Root Agent",
-                parent_id=None,
-                task=root_task,
-                skills=skills,
-            )
+        await coordinator.register(
+            root_id,
+            "Root Agent",
+            parent_id=None,
+            task=root_task,
+            skills=skills,
+        )
 
         child_agent_builder = make_child_factory(
             scan_mode=scan_mode,
@@ -1012,112 +942,12 @@ async def _run_scan(
         sessions_to_close.append(root_session)
         await coordinator.attach_runtime(root_id, session=root_session)
 
-        if is_resume:
-            resume_instruction = str(scan_config.get("resume_instruction") or "").strip()
-            child_instruction = str(scan_config.get("resume_child_instruction") or "").strip()
-            if resume_instruction:
-                await coordinator.queue_resume_instruction(root_id, resume_instruction)
-            async with coordinator._lock:
-                expected_root_status = coordinator.statuses.get(root_id)
-                root_has_pending = coordinator.pending_counts.get(root_id, 0) > 0 or bool(
-                    coordinator.runtimes[root_id].mailbox
-                )
-                root_has_user_message = any(
-                    message.get("from") == "user"
-                    for message in coordinator.runtimes[root_id].mailbox
-                )
-                child_ids = [
-                    aid
-                    for aid, status in coordinator.statuses.items()
-                    if coordinator.parent_of.get(aid) is not None
-                    and (interactive or status in {"running", "waiting", "budget_paused"})
-                ]
-                child_user_messages = [
-                    aid
-                    for aid in child_ids
-                    if any(
-                        message.get("from") == "user"
-                        for message in coordinator.runtimes[aid].mailbox
-                    )
-                ]
-            gated_root = (
-                interactive
-                and expected_root_status in {"failed", "crashed", "stopped"}
-                and not resume_instruction
-                and not root_has_user_message
-            )
-            root_pending = 0
-            if not gated_root:
-                if root_has_pending and (
-                    expected_root_status == "waiting" or resume_instruction or root_has_user_message
-                ):
-                    await coordinator.prepare_root_resume(root_id, expected_root_status, run=True)
-                    async with coordinator._lock:
-                        expected_root_status = coordinator.statuses.get(root_id)
-                root_pending, _ = await coordinator.consume_pending(root_id, strict=True)
-            for child_id in child_ids:
-                child_session = open_agent_session(child_id, agents_db)
-                sessions_to_close.append(child_session)
-                await coordinator.attach_runtime(child_id, session=child_session)
-                if interactive and (
-                    child_instruction or coordinator.pending_counts.get(child_id, 0) > 0
-                ):
-                    await coordinator.prepare_child_resume(child_id)
-                await coordinator.consume_pending(child_id, strict=True)
-                if child_instruction:
-                    await _stage_resume_instruction(child_session, child_instruction)
-            if resume_instruction or root_pending:
-                await coordinator.reset_recovery(root_id)
-                await coordinator.reset_idle_resumes(root_id)
-            if (
-                interactive
-                and (resume_instruction or root_has_user_message or child_user_messages)
-                and coordinator.budget_paused
-                and not coordinator.operator_paused
-                and budget_policy != "pause"
-            ):
-                exclude = (
-                    root_id
-                    if resume_instruction or root_has_user_message
-                    else child_user_messages[0]
-                )
-                await coordinator.resume_from_budget_pause(exclude=exclude)
-                for child_id in child_user_messages:
-                    await coordinator.prepare_child_resume(child_id)
-                async with coordinator._lock:
-                    expected_root_status = coordinator.statuses.get(root_id)
-            await coordinator.prepare_root_resume(
-                root_id,
-                expected_root_status,
-                run=bool(not interactive or resume_instruction or root_pending),
-            )
-            resume_ready = True
-            await respawn_subagents(
-                coordinator=coordinator,
-                factory=child_agent_builder,
-                agents_db_path=agents_db,
-                sessions_to_close=sessions_to_close,
-                run_config=run_config,
-                max_turns=max_turns,
-                interactive=interactive,
-                parent_ctx=context,
-                root_id=root_id,
-                resume_instruction="",
-                event_sink=event_sink,
-                hooks=hooks,
-            )
-
-        initial_input: Any = [] if is_resume else root_task
-
-        async with coordinator._lock:
-            root_status = coordinator.statuses.get(root_id)
-
         set_scan_phase("agent_loop")
         result = await _run_root_until_fatal(
             coordinator,
             run_agent_loop(
                 agent=root_agent,
-                initial_input=initial_input,
+                initial_input=root_task,
                 run_config=run_config,
                 context=context,
                 max_turns=max_turns,
@@ -1125,7 +955,6 @@ async def _run_scan(
                 agent_id=root_id,
                 interactive=interactive,
                 session=root_session,
-                start_parked=bool(interactive and is_resume and root_status != "running"),
                 event_sink=event_sink,
                 hooks=hooks,
             ),
@@ -1165,10 +994,9 @@ async def _run_scan(
             raise
         logger.warning(
             "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'recon --resume %s' once the limit clears.",
+            "Start a fresh run once the limit clears.",
             scan_id,
             exc,
-            scan_id,
         )
         _note_exit_reason("rate_limited")
         if root_id is not None:
@@ -1233,7 +1061,7 @@ async def _run_scan(
         # for run_strix_scan.
         try:
             if (
-                (audit_failed or (run_coverage_worker_on_exit and is_resume))
+                audit_failed
                 and scan_abnormal
                 and not scan_cancelled
             ):
@@ -1248,9 +1076,7 @@ async def _run_scan(
                 and not scan_cancelled
                 and not audit_failed
                 and pre_agent_error is None
-                and resume_ready
                 and not coordinator.operator_paused
-                and not (is_resume and scan_abnormal)
             ):
                 try:
                     await asyncio.wait_for(
@@ -1463,7 +1289,7 @@ async def run_strix_scan(
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
 ) -> RunResultBase | None:
-    """Run or resume one Strix scan against a sandbox.
+    """Start one fresh Strix scan against a sandbox.
 
     Parameters are documented on :func:`_run_scan`.
     ``root_instructions_override`` adds root scan instructions to the rendered

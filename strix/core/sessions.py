@@ -92,6 +92,8 @@ def _purpose(kind: str, *parts: object) -> str:
 def verify_protected_session_marker(
     conn: sqlite3.Connection, sealer: StateSealer, run_id: str
 ) -> None:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'").fetchone():
+        raise ValueError("protected session requires its database marker")
     row = conn.execute("SELECT version, marker FROM sealed_state").fetchone()
     if row is not None and row[0] == 1:
         raise ValueError("legacy protected session requires a fresh run")
@@ -129,10 +131,17 @@ class _PooledConnectionSession(SQLiteSession):
         self._bound_binding = binding_for(Path(db_path))
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
         self._run_id = self._bound_binding[1] if self._bound_binding else ""
-        if self._bound_sealer is not None and str(db_path) != ":memory:":
+        if str(db_path) != ":memory:":
             with fresh_session(Path(db_path), session_id) as first:
                 if first:
-                    _prepare_protected_db(Path(db_path), self._bound_sealer, self._run_id)
+                    if self._bound_sealer is None:
+                        Path(db_path).touch(mode=0o600, exist_ok=False)
+                    else:
+                        _prepare_protected_db(Path(db_path), self._bound_sealer, self._run_id)
+                elif self._bound_sealer is not None:
+                    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+                    with closing(sqlite3.connect(uri, uri=True)) as conn:
+                        verify_protected_session_marker(conn, self._bound_sealer, self._run_id)
         super().__init__(*args, **kwargs)
         try:
             self._init_protection()
@@ -151,9 +160,9 @@ class _PooledConnectionSession(SQLiteSession):
             sealer = self._bound_sealer
             if marked and sealer is None:
                 raise ValueError("sealed session requires a sealer")
-            if not marked and sealer is None:
-                _refuse_sealed_history(conn)
             if sealer is not None and not marked:
+                if not self._is_memory_db:
+                    raise ValueError("protected session requires its database marker")
                 marker = seal_bytes(
                     sealer, _purpose("session-key-check", self._run_id), b"protected-session-v2"
                 )
@@ -202,7 +211,7 @@ class _PooledConnectionSession(SQLiteSession):
 
     async def add_items(self, items: list[TResponseInputItem]) -> None:
         self._session_sealer()
-        await super().add_items(await self._redact_items(items))
+        await super().add_items(self._redact_items(items))
 
     def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
         sealer = self._session_sealer()
@@ -328,7 +337,7 @@ class _PooledConnectionSession(SQLiteSession):
         sealer = self._session_sealer()
         if sealer is None:
             raise ValueError("session is not protected")
-        items = await self._redact_items(items)
+        items = self._redact_items(items)
 
         def replace() -> None:
             with self._locked_connection() as conn:
@@ -357,7 +366,7 @@ class _PooledConnectionSession(SQLiteSession):
         sealer = self._session_sealer()
         if sealer is None or len(items) != len(message_ids):
             raise ValueError("protected message batch is invalid")
-        items = await self._redact_items(items)
+        items = self._redact_items(items)
 
         def add() -> list[TResponseInputItem]:
             inserted = []
@@ -401,7 +410,7 @@ class _PooledConnectionSession(SQLiteSession):
     ) -> list[TResponseInputItem]:
         if self._session_sealer() is not None or len(items) != len(message_ids):
             raise ValueError("mailbox message batch is invalid")
-        items = await self._redact_items(items)
+        items = self._redact_items(items)
 
         def add() -> list[TResponseInputItem]:
             inserted = []
@@ -426,8 +435,12 @@ class _PooledConnectionSession(SQLiteSession):
 
         return await asyncio.to_thread(add)
 
-    async def _redact_items(self, items: list[TResponseInputItem]) -> list[TResponseInputItem]:
-        unredacted_call_ids = await self._unredacted_call_ids(items)
+    def _redact_items(self, items: list[TResponseInputItem]) -> list[TResponseInputItem]:
+        unredacted_call_ids = {
+            item["call_id"]
+            for item in items
+            if _is_unredacted_call(item) and isinstance(item.get("call_id"), str)
+        }
         return [
             cast(
                 "TResponseInputItem",
@@ -435,52 +448,6 @@ class _PooledConnectionSession(SQLiteSession):
             )
             for item in items
         ]
-
-    async def _unredacted_call_ids(self, new_items: list[Any]) -> set[str]:
-        """``call_id`` values whose originating call was an unredacted tool.
-
-        Checked against ``new_items`` first; the whole session history is
-        read only when an output's call isn't there, since a call and its
-        output can land in separate ``add_items`` batches (a resume replays
-        the call from a prior process) and getting this the wrong way -
-        treating an unredacted tool's output as unknown and redacting it -
-        is the one mistake this exists to prevent. Skipping the full-history
-        read whenever the batch already resolves itself (the common case: a
-        normal turn persists a call and its output together) keeps this
-        O(1) in the session's length instead of O(n) per ``add_items`` call.
-        """
-        batch_call_ids = {
-            item["call_id"]
-            for item in new_items
-            if isinstance(item, dict)
-            and item.get("type") == "function_call"
-            and isinstance(item.get("call_id"), str)
-        }
-        unredacted_call_ids = {
-            item["call_id"]
-            for item in new_items
-            if _is_unredacted_call(item) and isinstance(item.get("call_id"), str)
-        }
-        unresolved = {
-            item["call_id"]
-            for item in new_items
-            if isinstance(item, dict)
-            and item.get("type") == "function_call_output"
-            and isinstance(item.get("call_id"), str)
-            and item["call_id"] not in batch_call_ids
-        }
-        if not unresolved:
-            return unredacted_call_ids
-        # Explicit ``limit=None``: this lookup must see the whole history
-        # regardless of any session-settings default limit, or a call made
-        # far enough back could be missed and its output wrongly redacted.
-        existing: list[Any] = await self.get_items(limit=None)
-        unredacted_call_ids.update(
-            item["call_id"]
-            for item in existing
-            if _is_unredacted_call(item) and item.get("call_id") in unresolved
-        )
-        return unredacted_call_ids
 
     def _redact_item(self, item: Any, unredacted_call_ids: set[str]) -> Any:
         if not isinstance(item, dict):
@@ -503,26 +470,6 @@ class _PooledConnectionSession(SQLiteSession):
         # leaked secret. Only Recon's own exact registered literals are safe
         # to remove here.
         return redaction.redact_literals_in_structure(item)
-
-
-def _refuse_sealed_history(conn: sqlite3.Connection) -> None:
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "sealed_chat_delivery" in tables:
-        raise ValueError("sealed session requires its database marker")
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS agent_messages_sealed_prefix "
-        "ON agent_messages (instr(message_data, 'sealed-state-v1:'))"
-    )
-    rows = conn.execute(
-        "SELECT message_data FROM agent_messages WHERE instr(message_data, 'sealed-state-v1:') > 0"
-    )
-    for (raw,) in rows:
-        try:
-            item = json.loads(raw)
-        except (ValueError, TypeError) as exc:
-            raise ValueError("session may contain sealed history without its marker") from exc
-        if _is_sealed_item(item):
-            raise ValueError("sealed session requires its database marker")
 
 
 def _verify_delivery_marker(sealer: StateSealer, purpose: str, marker: bytes) -> None:

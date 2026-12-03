@@ -15,6 +15,7 @@ session item (not parsed dicts), so the fixtures below match that shape.
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -196,16 +197,14 @@ async def test_promote_finding_evidence_never_shape_redacted(tmp_path: Path) -> 
     assert json.loads(stored[0]["arguments"])["request"] == f"Authorization: Bearer {_SECRET}"
 
 
-async def test_output_correlates_to_a_call_from_an_earlier_add_items_batch(
+async def test_output_from_an_earlier_batch_uses_conservative_redaction(
     tmp_path: Path,
 ) -> None:
-    """A resume replays the call and its output in separate batches; the
-    correlation must hold across that split, not just within one call."""
     session = _session(tmp_path)
     await session.add_items([_call("exec_command", "c4", cmd="curl ...")])
     await session.add_items([_output("c4", f"token: {_SECRET}")])
     stored = await session.get_items()
-    assert _SECRET in stored[1]["output"]
+    assert _SECRET not in stored[1]["output"]
 
 
 async def test_output_for_unknown_call_id_is_redacted_not_passed_through(
@@ -495,7 +494,7 @@ async def test_full_history_read_skipped_when_batch_resolves_itself(
     assert calls == []
 
     await session.add_items([_output("c8", f"token {_SECRET}")])
-    assert len(calls) == 1
+    assert calls == []
 
 
 async def test_escaped_literal_is_redacted_in_malformed_json(tmp_path: Path) -> None:
@@ -613,3 +612,16 @@ def test_legacy_named_text_tag_does_not_redact_request_digest(field):
     assert redaction.redact_text(f"{field}: {digest} request_digest={digest}") == (
         f"{field}: {redaction.REDACTED} request_digest={digest}"
     )
+
+
+async def test_legacy_header_scrubbed_from_raw_message_on_write(tmp_path):
+    session = _session(tmp_path)
+    tag = "ef" * 32
+    try:
+        await session.add_items([{"role": "user", "content": f"X-Recon-Execution-Tag: {tag}"}])
+        with sqlite3.connect(tmp_path / "agents.db") as conn:
+            raw, = conn.execute("SELECT message_data FROM agent_messages").fetchone()
+        assert tag not in raw
+        assert redaction.REDACTED in raw
+    finally:
+        session.close()

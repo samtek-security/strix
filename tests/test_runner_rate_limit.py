@@ -38,7 +38,7 @@ async def test_persistent_rate_limit_stops_gracefully(
 ) -> None:
     """A persistent RateLimitError stops the scan (root -> 'stopped') without raising."""
     monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: tmp_path)
-    monkeypatch.setattr(runner, "runtime_state_dir", lambda _run_dir: tmp_path)
+    monkeypatch.setattr(runner, "runtime_state_dir", lambda _run_dir: tmp_path / ".state")
     monkeypatch.setattr(runner, "setup_scan_logging", lambda _run_dir: lambda: None)
     monkeypatch.setattr(runner, "set_scan_id", lambda _scan_id: None)
 
@@ -101,5 +101,5 @@ async def test_persistent_rate_limit_stops_gracefully(
     assert len(root_ids) == 1
     assert coordinator.statuses[root_ids[0]] == "stopped"
     # the resume hint must carry the real scan id, not a literal placeholder
-    assert "recon --resume scan-test" in caplog.text
+    assert "Start a fresh run" in caplog.text
     assert "<run_name>" not in caplog.text

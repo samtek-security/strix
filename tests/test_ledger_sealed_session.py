@@ -194,3 +194,16 @@ async def test_fresh_sealed_tag_write_and_failed_update_preserve_ciphertext(tmp_
         open_agent_session("root", db)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT id, message_data FROM agent_messages").fetchall() == before
+
+
+async def test_missing_marker_cannot_be_recreated_by_another_agent(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="fresh"):
+        root = open_agent_session("root", db)
+        root.close()
+        with sqlite3.connect(db) as conn:
+            conn.execute("DROP TABLE sealed_state")
+        with pytest.raises(ValueError, match="database marker"):
+            open_agent_session("second", db)
+        with sqlite3.connect(db) as conn:
+            assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='sealed_state'").fetchall()
