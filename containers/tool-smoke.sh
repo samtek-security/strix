@@ -14,6 +14,29 @@ status=0
 set -u
 fail=0
 check() { name="$1"; shift; if out="$("$@" 2>&1)"; then echo "ok    $name"; else echo "FAIL  $name: $(echo "$out" | tail -n1)"; fail=1; fi; }
+for doc in caido-cli/NOTICE gitleaks/LICENSE opengrep/LICENSE opengrep/SOURCE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
+    check "$doc" test -s "/usr/share/doc/$doc"
+done
+# A notice must describe the binary that ships: one whole version the tool reports, prerelease and
+# build suffixes included, has to equal its VERSION exactly. So 8.30.10 and 8.30.1-rc.1 never pass
+# for 8.30.1.
+notice() {
+    tool="$1"; shift; out=""
+    want="$(cat "/usr/share/doc/$tool/VERSION" 2>/dev/null)"
+    if [ -n "$want" ] && out="$("$@" 2>&1)" \
+        && printf "%s\n" "$out" | grep -oE "[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.-]*[0-9A-Za-z])?(\+[0-9A-Za-z.-]*[0-9A-Za-z])?" \
+            | grep -qxF -- "$want"; then
+        echo "ok    $tool notice matches $want"
+    else
+        echo "FAIL  $tool notice: VERSION ${want:-missing}, binary reports $(printf "%s\n" "$out" | head -n1)"; fail=1
+    fi
+}
+notice caido-cli caido-cli --version
+notice gitleaks gitleaks version
+notice opengrep opengrep --version
+notice trivy trivy --version
+notice trufflehog trufflehog --version
+notice uv uv --version
 check nmap nmap --version
 check ncat ncat --version
 check sqlmap sqlmap --version

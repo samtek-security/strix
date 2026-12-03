@@ -219,6 +219,8 @@ RUN git clone --no-checkout https://github.com/aravind0x7/JS-Snooper.git && \
 
 USER root
 
+# The binary and its shipped source archive both come from this one version.
+ARG TRUFFLEHOG_VERSION=3.99.2
 RUN set -eux; \
     ARCH="$(uname -m)"; \
     case "$ARCH" in \
@@ -226,7 +228,7 @@ RUN set -eux; \
         aarch64|arm64) TH_ARCH="arm64"; TH_SHA="929b81efffca752eafd58bf6f17bf725d354f338636a7bbbee65c086d2f9ddf3" ;; \
         *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/trufflehog.tgz "https://github.com/trufflesecurity/trufflehog/releases/download/v3.99.2/trufflehog_3.99.2_linux_${TH_ARCH}.tar.gz"; \
+    curl -fsSL -o /tmp/trufflehog.tgz "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_${TH_ARCH}.tar.gz"; \
     echo "${TH_SHA}  /tmp/trufflehog.tgz" | sha256sum -c; \
     tar -xzf /tmp/trufflehog.tgz -C /tmp trufflehog; \
     install -m 0755 /tmp/trufflehog /usr/local/bin/trufflehog; \
@@ -283,15 +285,18 @@ RUN set -eux; \
     test "$(dpkg-query -W -f='${Version}' libbrotli1)" = "1.2.0-4.1"; \
     node -e 'const z=require("zlib");z.brotliDecompressSync(z.brotliCompressSync(Buffer.from("ok")))'
 
-# Opengrep 1.31.0 (LGPL-2.1) replaces Semgrep for the agent's SAST skill, as a
-# checksummed release binary.
+# Opengrep (LGPL-2.1) replaces Semgrep for the agent's SAST skill, as a
+# checksummed release binary. Its complete source ships as a separate bundle
+# built from this version (containers/opengrep-source-bundle.sh), so a bump here
+# fails that script until containers/opengrep-source/MANIFEST is re-pinned.
+ARG OPENGREP_VERSION=1.31.0
 RUN set -eux; \
     case "$(uname -m)" in \
         x86_64) OG_ARCH="x86"; OG_SHA="dbbe3c2058dbe600c449a8ba22ea79a1643a6660658400090d0323a8d0d31147" ;; \
         aarch64|arm64) OG_ARCH="aarch64"; OG_SHA="2b713a29a00237f85408b83002fc111db5b94c7fa8d263f0a93184a960655d9d" ;; \
         *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/opengrep "https://github.com/opengrep/opengrep/releases/download/v1.31.0/opengrep_manylinux_${OG_ARCH}"; \
+    curl -fsSL -o /tmp/opengrep "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_${OG_ARCH}"; \
     echo "${OG_SHA}  /tmp/opengrep" | sha256sum -c; \
     install -m 0755 /tmp/opengrep /usr/local/bin/opengrep; \
     rm -f /tmp/opengrep; \
@@ -376,6 +381,14 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
     echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/pentester/.npm-global/bin:$PATH"' >> /home/pentester/.profile
 
 USER root
+COPY containers/notices/ /tmp/standalone-notices/
+COPY containers/check-notices.sh /tmp/check-notices.sh
+RUN set -eu; sh /tmp/check-notices.sh /tmp/standalone-notices; \
+    cd /tmp/standalone-notices; \
+    cp -R caido-cli gitleaks opengrep trivy trufflehog uv /usr/share/doc/; \
+    rm -rf /tmp/standalone-notices /tmp/check-notices.sh
+RUN curl -fsSL "https://codeload.github.com/trufflesecurity/trufflehog/tar.gz/refs/tags/v${TRUFFLEHOG_VERSION}" -o /usr/share/doc/trufflehog/source.tar.gz && \
+    echo "acce1a028575040a7ff95456111fd5ea4c7c4282ac55705de10b7fa52c7a37b3  /usr/share/doc/trufflehog/source.tar.gz" | sha256sum -c
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --chmod=0644 containers/proxy-profile.sh /etc/profile.d/proxy.sh
 # The browser calls nothing on its own: flags the wrapper sources, and policy launch arguments cannot override.
