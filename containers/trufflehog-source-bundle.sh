@@ -108,7 +108,7 @@ linked() {
         # A module server that drops a stream is retried; go keeps what it already downloaded and
         # verified, so each attempt starts further along. Three failures in a row stop the build.
         try=1
-        until out="$(cd "$src" && GOMODCACHE="$cache" GOPROXY="$proxy" GOSUMDB=off GOTOOLCHAIN=local \
+        until out="$(cd "$src" && GOMODCACHE="$cache" GOPROXY="$proxy" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local \
             GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
             go list -deps -f '{{with .Module}}{{if not .Main}}{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}}{{else}}{{.Path}} {{.Version}}{{end}}{{end}}{{end}}' .)"; do
             [ "$try" -lt 3 ] || die "go list failed for linux/$arch"
@@ -154,9 +154,10 @@ assembly() {
     echo
     echo "  mkdir trufflehog && tar -xzf source/trufflehog-$version.tar.gz -C trufflehog --strip-components=1"
     echo "  cd trufflehog"
-    echo "  GOOS=linux GOARCH=amd64 GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
+    echo "  GOOS=linux GOARCH=amd64 GONOPROXY=none GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
     echo "    go build -ldflags \"$(ldflags)\" ."
     echo
+    echo "GONOPROXY=none keeps a GOPRIVATE setting in your environment from sending any module to the network."
     echo "Use GOARCH=arm64 for the arm64 binary. These are the two platforms the MANIFEST pins the modules for."
     echo "The binary then reports 'trufflehog $version'; without the -ldflags it reports 'trufflehog dev'."
     echo "MANIFEST lists the SHA-256 of the source archive and of each module's zip and go.mod."
@@ -283,12 +284,12 @@ rebuild() (
     trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
     mkdir "$work/src"
     unpack_source "$bundle/source/trufflehog-$version.tar.gz" "$work/src"
-    (cd "$work/src" && GOMODCACHE="$work/mod" GOPROXY="file://$bundle/modules" GOSUMDB=off GOTOOLCHAIN=local \
+    (cd "$work/src" && GOMODCACHE="$work/mod" GOPROXY="file://$bundle/modules" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local \
         GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
         go build -ldflags "$(ldflags)" -o "$work/trufflehog" .) || die "the offline build failed"
     reported="$("$work/trufflehog" --version 2>&1)" || die "the rebuilt binary does not run"
     [ "$reported" = "trufflehog $version" ] || die "the rebuilt binary reports '$reported', not 'trufflehog $version'"
-    mv -n "$work/trufflehog" "$out" || die "cannot write $out"
+    mv -nT "$work/trufflehog" "$out" || die "cannot write $out"
     [ ! -e "$work/trufflehog" ] || die "$out appeared during the build; nothing was written"
     echo "rebuilt $tag: $out reports '$reported'"
 )
@@ -333,7 +334,8 @@ repin() (
 case "${1:-}" in
     check) echo "ok $tag: $count modules pinned" ;;
     tag) echo "$tag" ;;
-    pins) pins && echo "ok $tag: every pin is a module v$version links" ;;
+    # A standalone call: inside `pins && ...` errexit is off, and a failed mktemp would not stop it.
+    pins) pins; echo "ok $tag: every pin is a module v$version links" ;;
     build) build "${2:?usage: $0 build <dir>}" ;;
     verify) verify "${2:?usage: $0 verify <dir>}" ;;
     rebuild) rebuild "${2:?usage: $0 rebuild <bundle dir> <output binary>}" "${3:?usage: $0 rebuild <bundle dir> <output binary>}" ;;

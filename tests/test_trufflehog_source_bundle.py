@@ -17,6 +17,7 @@ VERSION = "1.0.0"
 # Answers the codeload URL from a local archive, so build runs offline.
 FAKE_CURL = r"""#!/usr/bin/env bash
 out=""; url=""
+[ -z "${FAKE_CURL_LOG:-}" ] || echo called >> "$FAKE_CURL_LOG"
 while [ $# -gt 0 ]; do
   case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
 done
@@ -40,6 +41,7 @@ case "$1" in
   build)
     # Writes a program that reports the version the -ldflags stamp in, like the real binary.
     [[ "$GOPROXY" == file://* ]] || { echo "build must use the bundle's file proxy" >&2; exit 3; }
+    [ "${GONOPROXY:-}" = none ] || { echo "GONOPROXY must be none" >&2; exit 3; }
     shift; out=""; stamped=dev
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -52,10 +54,12 @@ case "$1" in
     done
     [ -z "${FAKE_GO_BUILD_FAILS:-}" ] || exit 1
     [ -z "${FAKE_REPORT:-}" ] || stamped="$FAKE_REPORT"
+    # A directory appears at the output path while the build runs.
+    [ -z "${FAKE_MKDIR_AT:-}" ] || mkdir "$FAKE_MKDIR_AT"
     printf '#!/bin/sh\necho "trufflehog %s"\n' "${stamped:-dev}" > "$out"
     chmod +x "$out"
     exit 0 ;;
-  list) ;;
+  list) [ "${GONOPROXY:-}" = none ] || { echo "GONOPROXY must be none" >&2; exit 3; } ;;
   *) exit 2 ;;
 esac
 if [ -n "${FAKE_GO_FAILS:-}" ]; then
@@ -77,6 +81,12 @@ while read -r path ver; do
   fi
   echo "$path $ver"
 done < "$list"
+"""
+
+# Fails on demand, so a script that ignores a failed mktemp -d would carry on with empty paths.
+FAKE_MKTEMP = r"""#!/usr/bin/env bash
+[ -z "${FAKE_MKTEMP_FAILS:-}" ] || { echo "mktemp: cannot create" >&2; exit 1; }
+exec /usr/bin/mktemp "$@"
 """
 
 # One module with a capital letter in its path (the proxy writes it "!foo") and one with a plus.
@@ -168,7 +178,7 @@ def _layout(
         (tmp_path / "list-arm64").write_text("".join(f"{p} {v}\n" for p, v in listed_arm64))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("curl", FAKE_CURL), ("go", FAKE_GO)):
+    for name, body in (("curl", FAKE_CURL), ("go", FAKE_GO), ("mktemp", FAKE_MKTEMP)):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
     tmp = tmp_path / "tmp"
@@ -691,3 +701,58 @@ def test_rebuild_refuses_a_damaged_bundle_and_an_existing_output(tmp_path):
     damaged = _run(_bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env=env)
     assert damaged.returncode == 1 and "does not match its pinned checksum" in damaged.stderr
     assert not binary.exists()
+
+
+@pytest.mark.parametrize("mode", ["pins", "build", "rebuild"])
+def test_a_goprivate_setting_cannot_send_a_module_to_the_network(tmp_path, mode):
+    root, env = _layout(tmp_path)
+    # GOPRIVATE makes go fetch matching modules directly unless GONOPROXY says otherwise; the fake
+    # go refuses any run that does not pin GONOPROXY=none, as a go with no network would.
+    private = {**env, "GOPRIVATE": "*", "GONOPROXY": "", "GOFLAGS": "-mod=mod"}
+    bundle = tmp_path / "bundle"
+    if mode == "rebuild":
+        assert _run(_bash(), root / SCRIPT.name, "build", str(bundle), env=env).returncode == 0
+        args = ("rebuild", str(bundle), str(tmp_path / "trufflehog"))
+    else:
+        args = (mode, str(bundle)) if mode == "build" else (mode,)
+    result = _run(_bash(), root / SCRIPT.name, *args, env=private)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_assembly_steps_keep_goprivate_off_the_network(tmp_path):
+    _, _, out, built = _build(tmp_path)
+    assert built.returncode == 0, built.stderr
+    steps = (out / "ASSEMBLE").read_text()
+    assert "GONOPROXY=none GOPROXY=file://" in steps and "GOPRIVATE" in steps, steps
+
+
+@pytest.mark.parametrize("mode", ["pins", "build", "repin", "rebuild"])
+def test_a_failed_mktemp_stops_the_script_before_it_does_anything(tmp_path, mode):
+    root, env = _layout(tmp_path)
+    log = tmp_path / "curl.log"
+    bundle, binary = tmp_path / "bundle", tmp_path / "trufflehog"
+    if mode == "rebuild":
+        assert _run(_bash(), root / SCRIPT.name, "build", str(bundle), env=env).returncode == 0
+        args = ("rebuild", str(bundle), str(binary))
+    else:
+        args = {"pins": ("pins",), "build": ("build", str(bundle)), "repin": ("repin", "go1.27.1")}[
+            mode
+        ]
+    broken = {**env, "FAKE_MKTEMP_FAILS": "1", "FAKE_CURL_LOG": str(log)}
+    result = _run(_bash(), root / SCRIPT.name, *args, env=broken)
+    assert result.returncode != 0, result.stdout
+    assert "ok " not in result.stdout and "verified" not in result.stdout
+    assert not log.exists(), "the script went on to download after mktemp failed"
+    assert not binary.exists()
+    if mode == "build":
+        assert not bundle.exists() and not list(tmp_path.glob(".trufflehog-stage.*"))
+
+
+def test_rebuild_never_writes_into_a_directory_that_appears_at_the_output_path(tmp_path):
+    root, env = _layout(tmp_path)
+    bundle, binary = tmp_path / "bundle", tmp_path / "trufflehog"
+    assert _run(_bash(), root / SCRIPT.name, "build", str(bundle), env=env).returncode == 0
+    racing = {**env, "FAKE_MKDIR_AT": str(binary)}
+    result = _run(_bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env=racing)
+    assert result.returncode == 1 and "appeared during the build" in result.stderr, result.stderr
+    assert binary.is_dir() and not list(binary.iterdir()), "the binary was moved into the directory"
