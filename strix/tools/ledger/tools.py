@@ -32,6 +32,7 @@ Binding contracts honoured
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -259,9 +260,19 @@ def _safe_broker_reply(reply: Any) -> bool:
     if not isinstance(reply, dict):
         return False
     cursor = reply.get("next_cursor")
-    if cursor and not (isinstance(cursor, str) and _BROKER_CURSOR.fullmatch(cursor)):
-        return False
-    pending = [reply]
+    pending: list[Any] = [reply]
+    if cursor:
+        if not (isinstance(cursor, str) and _BROKER_CURSOR.fullmatch(cursor)):
+            return False
+        payload = cursor.split(".", 1)[0]
+        try:
+            text = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-8")
+            if not text.lstrip().startswith("{"):
+                return False
+            decoded = json.loads(text, object_pairs_hook=list, parse_int=str, parse_float=str)
+        except (ValueError, RecursionError):
+            return False
+        pending.append(decoded)
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
@@ -468,6 +479,13 @@ async def record_execution_verdict(
             if code in _VERDICT_REJECTION_CODES:
                 return _fail("broker rejected verdict", code=code)
             return _fail("broker rejected verdict")
+        if errors and isinstance(exc, errors.unavailable):
+            # The broker answered 400 or 404, so nothing was committed.
+            status = getattr(exc, "status", 0)
+            if status == 400:
+                return _fail("broker rejected verdict request as invalid")
+            if status == 404:
+                return _fail("broker found no such case or lease for verdict")
         return _fail("verdict outcome unknown; reconcile before retrying")
     if not _safe_broker_reply(data):
         return _fail("broker response refused; verdict outcome unknown; reconcile before retrying")

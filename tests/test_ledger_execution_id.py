@@ -1,6 +1,7 @@
 """A held reservation must never reach the broker, regardless of its response format."""
 
 import asyncio
+import base64
 import json
 import logging
 import sqlite3
@@ -81,9 +82,7 @@ def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
         pytest.param({"execution_tag": SYNTHETIC_TAG}, id="dict"),
         pytest.param([{"execution_tag": SYNTHETIC_TAG}], id="list-envelope"),
         pytest.param({"cases": [[{"nested": {"execution_tag": SYNTHETIC_TAG}}]]}, id="nested"),
-        pytest.param(
-            {"notice": json.dumps([{"execution_tag": SYNTHETIC_TAG}])}, id="json-field"
-        ),
+        pytest.param({"notice": json.dumps([{"execution_tag": SYNTHETIC_TAG}])}, id="json-field"),
         pytest.param(
             {"notice": json.dumps({"inner": json.dumps({"execution_tag": SYNTHETIC_TAG})})},
             id="repeated-json",
@@ -130,6 +129,19 @@ class _StaleError(Exception):
     pass
 
 
+class _UnavailableError(Exception):
+    pass
+
+
+def _unavailable(status):
+    def build(message):
+        exc = _UnavailableError(message)
+        exc.status = status
+        return exc
+
+    return build
+
+
 @pytest.mark.parametrize(
     ("error_type", "code", "expected_error", "expected_code"),
     [
@@ -140,7 +152,15 @@ class _StaleError(Exception):
         (_ConflictError, "idempotency_conflict", "broker rejected verdict", "idempotency_conflict"),
         (_ConflictError, SYNTHETIC_TAG, "broker rejected verdict", None),
         (_StaleError, None, "broker rejected verdict", None),
-        (RuntimeError, "expired_lease", "verdict outcome unknown; reconcile before retrying", None),
+        (_unavailable(400), None, "broker rejected verdict request as invalid", None),
+        (_unavailable(404), None, "broker found no such case or lease for verdict", None),
+        (_unavailable(0), None, "verdict outcome unknown; reconcile before retrying", None),
+        (
+            _unavailable(503),
+            "expired_lease",
+            "verdict outcome unknown; reconcile before retrying",
+            None,
+        ),
     ],
 )
 def test_verdict_error_exposes_only_known_codes(
@@ -154,7 +174,7 @@ def test_verdict_error_exposes_only_known_codes(
     monkeypatch.setattr(
         ledger,
         "_EXC_CACHE",
-        ledger._BrokerErrors(RuntimeError, _ConflictError, _StaleError, _BoundsError),
+        ledger._BrokerErrors(_UnavailableError, _ConflictError, _StaleError, _BoundsError),
     )
     args = {
         "revision_id": "r1",
@@ -184,13 +204,38 @@ def test_bracketed_text_is_allowed_and_still_checked():
     assert not ledger._safe_broker_reply({"notice": "[rtag1_" + SYNTHETIC_TAG})
 
 
+def _cursor(payload):
+    encoded = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    return encoded + "." + "A" * 43
+
+
 def test_next_cursor_must_be_a_signed_broker_cursor():
-    signed = "eyJvZmZzZXQiOjN9." + "A" * 43
+    signed = _cursor('{"limit":500,"after":"c9"}')
     assert ledger._safe_broker_reply({"next_cursor": signed})
     assert ledger._safe_broker_reply({"next_cursor": ""})
     assert not ledger._safe_broker_reply({"next_cursor": SYNTHETIC_TAG})
     assert not ledger._safe_broker_reply({"next_cursor": signed + ".x"})
     assert not ledger._safe_broker_reply({"next_cursor": int("9" * 64)})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"after":"c9","execution_tag":"opaque-fixture"}',
+        '{"after":{"nested":[{"execution\\u005ftag":"opaque-fixture"}]}}',
+        '{"after":"rtag1_opaque-fixture"}',
+        '["not","an","object"]',
+        '{"after":',
+        "not json",
+    ],
+)
+def test_cursor_payload_with_a_tag_or_undecodable_is_refused(payload):
+    assert not ledger._safe_broker_reply({"next_cursor": _cursor(payload)})
+
+
+def test_cursor_that_is_not_valid_base64url_is_refused():
+    assert not ledger._safe_broker_reply({"next_cursor": "A" + "." + "A" * 43})
+    assert not ledger._safe_broker_reply({"next_cursor": "_w." + "A" * 43})
 
 
 def test_bare_digest_outside_a_tag_field_is_allowed():
