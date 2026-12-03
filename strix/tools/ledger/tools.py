@@ -12,16 +12,13 @@ leases it holds and the broker's view (e.g. after a crash/restart).
 Tools
 -----
 - ``list_execution_cases`` — list assigned/eligible cases for an exact revision.
-- ``reserve_execution_cases`` — reserve a bounded set of cases under one lease.
+- ``reserve_execution_cases`` — refuse acquisition while issuance is held.
 - ``record_execution_verdict`` — finalize one case with a verdict/finding receipt.
 - ``reconcile_execution_leases`` — read-only diff of the local cache vs broker.
 
 Binding contracts honoured
 --------------------------
-- ``reserve`` threads ``(revision_id, revision_num, case_ids, lease_id,
-  objective, ttl_seconds, idempotency_key)`` to the client; ``owner`` comes
-  exclusively from the client constructor (agent identity), never from model
-  arguments (principal-confusion defence).
+- The acquisition hold applies before client lookup or reservation.
 - Finalization accepts ONLY ``outcome="verdict"`` with ``verdict`` in
   ``("passed", "finding")``. ``not_applicable`` is a host-owned pre-dispatch
   applicability decision and is deliberately NOT exposed here.
@@ -144,31 +141,6 @@ def _ensure_engine_on_path() -> None:
 def _ctx_dict(ctx: RunContextWrapper) -> dict[str, Any]:
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     return inner
-
-
-async def _verified_sealed_session(ctx: RunContextWrapper) -> Any:
-    from strix.core.agents import AgentCoordinator  # noqa: PLC0415
-    from strix.core.sessions import _PooledConnectionSession, verify_protected_session_marker  # noqa: PLC0415
-
-    inner = _ctx_dict(ctx)
-    coordinator = inner.get("coordinator")
-    agent_id = inner.get("agent_id")
-    if not isinstance(coordinator, AgentCoordinator) or not isinstance(agent_id, str):
-        return None
-    try:
-        async with coordinator._lock:
-            runtime = coordinator.runtimes.get(agent_id)
-            session = runtime.session if runtime else None
-            if not isinstance(session, _PooledConnectionSession) or session.session_id != agent_id:
-                return None
-            sealer = session._session_sealer()
-            if sealer is None:
-                return None
-            with session._locked_connection() as conn:
-                verify_protected_session_marker(conn, sealer, session._run_id)
-            return session
-    except Exception:  # noqa: BLE001 - a verification error must deny the lease
-        return None
 
 
 def _broker_config(inner: dict[str, Any]) -> dict[str, str]:
@@ -341,74 +313,8 @@ async def reserve_execution_cases(
     objective: str,
     ttl_seconds: int = 120,
 ) -> str:
-    """Reserve a bounded set of cases under ONE coordinator lease.
-
-    All ``case_ids`` are reserved atomically under a single ``lease_id``; the
-    broker returns a per-case ``generation`` that MUST be threaded into the
-    matching ``record_execution_verdict`` call. On conflict (another agent
-    already leased one of the cases, or the revision is stale), re-list and
-    retry with a fresh ``lease_id``.
-
-    Credential-bearing broker responses are refused.
-
-    Args:
-        revision_id: the immutable revision ID.
-        revision_num: the revision number.
-        case_ids: 1..100 case IDs to reserve under one lease.
-        objective: short human-readable purpose (<=512 chars).
-        ttl_seconds: lease lifetime (1..900). Default 120s.
-    """
-    if not isinstance(case_ids, list) or not case_ids:
-        return _fail("case_ids must be a non-empty list")
-    session = await _verified_sealed_session(ctx)
-    if session is None:
-        return _fail("execution leases require a verified sealed agent session")
-    client = _get_agent_client(ctx)
-    if client is None:
-        return _fail("broker not configured (no engagement_id/token)")
-    lease_id = uuid.uuid4().hex
-    idempotency_key = uuid.uuid4().hex
-    try:
-        data = client.reserve(
-            revision_id,
-            revision_num,
-            case_ids,
-            lease_id=lease_id,
-            objective=objective,
-            ttl_seconds=ttl_seconds,
-            idempotency_key=idempotency_key,
-        )
-    except _exc_match() as exc:
-        code = getattr(exc, "code", "") or ""
-        return _fail(str(exc), code=code, lease_id=lease_id)
-    if any(isinstance(entry, dict) and "execution_tag" in entry for entry in data.get("cases", [])):
-        return _fail("credential-bearing broker response refused")
-    leases: list[dict[str, Any]] = []
-    acquired_at = ""
-    with _lease_cache_lock:
-        for entry in data.get("cases", []):
-            if not isinstance(entry, dict):
-                continue
-            case = entry.get("case") or {}
-            lease = entry.get("lease") or {}
-            cid = case.get("case_id")
-            gen = lease.get("generation")
-            acquired_at = lease.get("acquired_at", "") or acquired_at
-            if cid is None or gen is None:
-                continue
-            _lease_cache[lease_id] = {
-                "case_id": cid,
-                "generation": gen,
-                "revision_id": revision_id,
-                "revision_num": revision_num,
-                "acquired_at": acquired_at,
-            }
-            item = {"lease_id": lease_id, "case_id": cid, "generation": gen}
-            if entry.get("execution_id"):
-                item["execution_id"] = entry["execution_id"]
-            leases.append(item)
-    _persist_leases()
-    return _ok({"success": True, "lease_id": lease_id, "leases": leases})
+    """Execution lease acquisition is disabled while credential issuance is held."""
+    return _fail("execution lease acquisition is disabled")
 
 
 # ── Tool 3: record_execution_verdict ──────────────────────────────────────────

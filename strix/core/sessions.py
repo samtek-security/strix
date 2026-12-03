@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
@@ -70,13 +69,11 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
-# Legacy credentials and request digests have the same shape in plaintext history.
-_UNSEALED_DIGEST = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
-
-
 def _scrub_unsealed_item(value: Any) -> Any:
     if isinstance(value, str):
-        return _UNSEALED_DIGEST.sub(redaction.REDACTED, redaction.redact_execution_tags(value))
+        return redaction.BARE_EXECUTION_DIGEST.sub(
+            redaction.REDACTED, redaction.redact_execution_tags(value)
+        )
     if isinstance(value, int) and 10**63 <= abs(value) < 10**64:
         return redaction.REDACTED
     if isinstance(value, (list, tuple)):
@@ -135,7 +132,7 @@ class _PooledConnectionSession(SQLiteSession):
         session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
         self._bound_binding = binding_for(Path(db_path))
         if redaction.redact_execution_tags(session_id) != session_id or (
-            self._bound_binding is None and _UNSEALED_DIGEST.search(session_id)
+            self._bound_binding is None and redaction.BARE_EXECUTION_DIGEST.search(session_id)
         ):
             raise ValueError("invalid session identifier")
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -10,6 +11,9 @@ from openai import APIStatusError
 
 from strix.core import runner
 from strix.llm import redaction
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_sanitized_failure_redacts_message_and_preserves_type() -> None:
@@ -54,3 +58,25 @@ def test_sanitized_failure_from_none_drops_the_cause_chain() -> None:
         _raise()
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__ is True
+
+
+def test_persisted_log_scrubs_legacy_headers_assignments_and_bare_digest(tmp_path: Path) -> None:
+
+    path = tmp_path / "diagnostic.log"
+    tag = "ab" * 32
+    with path.open("w", encoding="utf-8") as stream:
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(redaction.RedactingFilter())
+        record = logging.makeLogRecord(
+            {
+                "msg": "X-Recon-Execution-Tag: %s\nexecution_tag=%s\nfree text %s",
+                "args": ("legacy-header-sentinel", "assignment-sentinel", tag),
+            }
+        )
+        handler.handle(record)
+    text = path.read_text()
+    assert text.splitlines() == [
+        f"X-Recon-Execution-Tag: {redaction.REDACTED}",
+        f"execution_tag={redaction.REDACTED}",
+        f"free text {redaction.REDACTED}",
+    ]

@@ -84,7 +84,7 @@ async def test_sealed_reopen_preserves_history_and_withholds_tag(tmp_path, monke
         session = open_agent_session("agent-1", db)
         await coordinator.attach_runtime("agent-1", session=session)
         result = await reserve(Ctx(coordinator))
-        assert client.calls == 1
+        assert client.calls == 0
         assert result["success"] is False
         assert "ab" * 32 not in json.dumps(result)
         await session.add_items([{"role": "user", "content": "synthetic history"}])

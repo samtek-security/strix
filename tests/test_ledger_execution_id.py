@@ -1,8 +1,8 @@
-"""reserve_execution_cases hands the agent each case's execution id (recon#2113)."""
+"""A held reservation must never reach the broker, regardless of its response format."""
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import Mock
 
 from strix.tools.ledger import tools as ledger
 
@@ -15,46 +15,20 @@ class _Ctx:
         self.context = inner
 
 
-class _Client:
-    def __init__(self, execution_ids):
-        self.execution_ids = execution_ids
-
-    def reserve(self, _revision_id, _revision_num, case_ids, **_kwargs):
-        cases = []
-        for cid in case_ids:
-            entry = {
-                "case": {"case_id": cid},
-                "lease": {"generation": 1, "acquired_at": "2026-12-02T00:00:00Z"},
-            }
-            if cid in self.execution_ids:
-                entry["execution_id"] = self.execution_ids[cid]
-                entry["execution_tag"] = "ab" * 32
-            cases.append(entry)
-        return {"cases": cases}
-
-
-def _reserve(monkeypatch, tmp_path, client, case_ids):
-    session = MagicMock()
-    monkeypatch.setattr(ledger, "_verified_sealed_session", AsyncMock(return_value=session))
-    monkeypatch.setattr(ledger, "_get_agent_client", lambda _ctx: client)
+def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
+    client = Mock()
+    lookup = Mock(return_value=client)
+    monkeypatch.setattr(ledger, "_get_agent_client", lookup)
+    case_ids = ["c1", "c2"]
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
     args = {"revision_id": "rev-1", "revision_num": 1, "case_ids": case_ids, "objective": "verify"}
     out = asyncio.run(
         ledger.reserve_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args))
     )
-    return json.loads(out)
-
-
-def test_credential_response_refused_for_entire_batch(monkeypatch, tmp_path):
-    client = _Client({"c1": "ex-agent.v1-tc-0123456789abcdef"})
-    out = _reserve(monkeypatch, tmp_path, client, ["c1", "c2"])
-    assert out["success"] is False
-    assert "leases" not in out
-    assert "ab" * 32 not in json.dumps(out)
+    lookup.assert_not_called()
+    client.reserve.assert_not_called()
+    assert not client.mock_calls
+    result = json.loads(out)
+    assert result["success"] is False
+    assert "leases" not in result
     assert not (tmp_path / "leases.json").exists()
-
-
-def test_older_broker_without_credentials(monkeypatch, tmp_path):
-    out = _reserve(monkeypatch, tmp_path, _Client({}), ["c1"])
-    assert out["success"] is True
-    assert "execution_tag" not in out["leases"][0]

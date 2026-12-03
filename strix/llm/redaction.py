@@ -65,6 +65,8 @@ _SENSITIVE_NAMES: frozenset[str] = frozenset(
         "api-key",
         "apikey",
         "x-api-key",
+        "x-recon-execution-tag",
+        "execution-tag",
         "x-goog-api-key",
         "x-goog-iam-authorization-token",
         "openai-api-key",
@@ -87,7 +89,7 @@ _SENSITIVE_NAMES: frozenset[str] = frozenset(
 # or Authorization value can hold several ``;``-separated secrets, so redact
 # through end of line rather than stop at the first delimiter.
 _CRED_HEADER_LINE_RE = re.compile(
-    r"(?i)(?P<k>\b(?:set-cookie|cookie|authorization|proxy-authorization)\b)"
+    r"(?i)(?P<k>\b(?:set-cookie|cookie|authorization|proxy-authorization|x-recon-execution-tag)\b)"
     # Spaces/tabs only, so the separator never jumps to the next log line.
     r"(?P<sep>['\"]?[ \t]*[:=][ \t]*)"
     r"(?P<v>[^\r\n]+)"
@@ -100,7 +102,7 @@ _CRED_HEADER_LINE_RE = re.compile(
 _ASSIGNMENT_RE = re.compile(
     r"(?i)(?P<k>\b(?:x-api-key|x-goog-api-key|x-amz-security-token|api[-_]?key|"
     r"access[-_]?token|refresh[-_]?token|id[-_]?token|client[-_]?secret|"
-    r"secret[-_]?key|password|passwd|secret|token)\b)"
+    r"execution[-_]tag|secret[-_]?key|password|passwd|secret|token)\b)"
     r"(?P<sep>['\"]?[ \t]*[:=][ \t]*['\"]?)"
     r"(?P<v>(?:bearer[ \t]+|basic[ \t]+)?[^\s,;\"']+)"
 )
@@ -125,6 +127,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # Exact literal secrets registered at config time (the configured api_key, the
 # subscription-backend access token), redacted even when they match no shape.
 _literal_secrets: set[str] = set()
+BARE_EXECUTION_DIGEST = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 _EXECUTION_TAG = re.compile(r"rtag1_[0-9a-f]{64}")
 
 
@@ -667,7 +670,7 @@ class RedactingFilter(logging.Filter):
                 message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
             if record.stack_info:
                 message = f"{message}\n{record.stack_info}"
-            record.msg = redact_text(message)
+            record.msg = BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(message))
             record.args = ()
             record.exc_info = None
             record.exc_text = None
