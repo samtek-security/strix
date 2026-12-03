@@ -9,8 +9,8 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from strix.core.agents import AgentCoordinator
-from strix.core.sealed_state import protect_state, seal_bytes
-from strix.core.sessions import _purpose, open_agent_session
+from strix.core.sealed_state import protect_state
+from strix.core.sessions import open_agent_session
 from strix.llm import redaction
 from strix.tools.ledger import tools as ledger
 
@@ -73,109 +73,29 @@ async def test_unsealed_session_refuses_before_broker_and_writes_no_tag(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_missing_legacy_registry_preserves_history(tmp_path):
-    db = tmp_path / "agents.db"
-    with protect_state(tmp_path, Sealer(), run_id="run-1"):
-        session = open_agent_session("agent-1", db)
-        await session.add_items([{"role": "user", "content": "synthetic historical message"}])
-        session.close()
-        with sqlite3.connect(db) as conn:
-            conn.execute("DROP TABLE sealed_execution_tags")
-            history = conn.execute("SELECT * FROM agent_messages").fetchall()
-        assert len(history) == 1
-        with pytest.raises(ValueError, match="execution tag registry is missing"):
-            open_agent_session("agent-1", db)
-        with sqlite3.connect(db) as conn:
-            assert conn.execute("SELECT * FROM agent_messages").fetchall() == history
-            assert conn.execute(
-                "SELECT name FROM sqlite_schema WHERE name='sealed_execution_tags'"
-            ).fetchone() is None
-
-
-@pytest.mark.asyncio
-async def test_registry_write_failure_withholds_tag(tmp_path, monkeypatch):
+async def test_sealed_reopen_preserves_history_and_withholds_tag(tmp_path, monkeypatch):
     client = Client()
     monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
-    monkeypatch.setattr(redaction, "_execution_tags", set())
     db = tmp_path / "agents.db"
-    with protect_state(tmp_path, Sealer(), run_id="run-1"):
+    key = Sealer()
+    with protect_state(tmp_path, key, run_id="run-1"):
         coordinator = AgentCoordinator()
         session = open_agent_session("agent-1", db)
         await coordinator.attach_runtime("agent-1", session=session)
-        with sqlite3.connect(db) as conn:
-            before = conn.execute("SELECT payload FROM sealed_execution_tags").fetchone()
-            conn.execute(
-                "CREATE TRIGGER refuse_update BEFORE UPDATE ON sealed_execution_tags "
-                "BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END"
-            )
         result = await reserve(Ctx(coordinator))
         assert client.calls == 1
         assert result["success"] is False
         assert "ab" * 32 not in json.dumps(result)
-        with sqlite3.connect(db) as conn:
-            assert conn.execute("SELECT payload FROM sealed_execution_tags").fetchone() == before
+        await session.add_items([{"role": "user", "content": "synthetic history"}])
         session.close()
-
-
-@pytest.mark.asyncio
-async def test_sealed_session_keeps_tag_encrypted_across_restart(tmp_path, monkeypatch):
-    client = Client()
-    monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
-    monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
-    monkeypatch.setattr(redaction, "_execution_tags", set())
-    key = Sealer()
-    db = tmp_path / "agents.db"
-    with protect_state(tmp_path, key, run_id="run-1"):
-        coordinator = AgentCoordinator()
-        session = open_agent_session("agent-1", db)
-        await coordinator.attach_runtime("agent-1", session=session)
-        result = await reserve(Ctx(coordinator))
-        assert client.calls == 1
-        tag = result["leases"][0]["execution_tag"]
-        assert redaction.redact_literals_only(tag) == redaction.REDACTED
-        await session.add_items(
-            [{"type": "function_call_output", "call_id": "c", "output": json.dumps(result)}]
-        )
-        session.close()
-        assert tag.encode() not in db.read_bytes()
-        redaction._execution_tags.clear()
-        redaction._execution_registry_verified = False
-        session = open_agent_session("agent-1", db)
-        assert redaction.redact_literals_only(tag) == redaction.REDACTED
-        assert tag in json.dumps(await session.get_items())
-        session.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["missing", "invalid", "incomplete"])
-async def test_bad_tag_registry_refuses_resume(tmp_path, monkeypatch, damage):
-    client = Client()
-    monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
-    monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
-    monkeypatch.setattr(redaction, "_execution_tags", set())
-    key = Sealer()
-    db = tmp_path / "agents.db"
-    with protect_state(tmp_path, key, run_id="run-1"):
-        coordinator = AgentCoordinator()
-        session = open_agent_session("agent-1", db)
-        await coordinator.attach_runtime("agent-1", session=session)
-        result = await reserve(Ctx(coordinator))
-        await session.add_items(
-            [{"type": "function_call_output", "call_id": "c", "output": json.dumps(result)}]
-        )
-        session.close()
-        with sqlite3.connect(db) as conn:
-            if damage == "missing":
-                conn.execute("DELETE FROM sealed_execution_tags")
-            elif damage == "invalid":
-                conn.execute("UPDATE sealed_execution_tags SET payload=?", (b"invalid",))
-            else:
-                payload = seal_bytes(key, _purpose("execution-tags", "run-1"), b"[]")
-                conn.execute("UPDATE sealed_execution_tags SET payload=?", (payload,))
-        redaction._execution_tags.clear()
-        redaction._execution_registry_verified = False
-        with pytest.raises(ValueError):
+        before = db.read_bytes()
+        with pytest.raises(ValueError, match="resume is disabled"):
             open_agent_session("agent-1", db)
+        assert db.read_bytes() == before
+    with protect_state(tmp_path, key, run_id="run-1"):
+        with pytest.raises(ValueError, match="resume is disabled"):
+            open_agent_session("another-agent", db)
+    assert db.read_bytes() == before
 
 
 @pytest.mark.asyncio
@@ -209,3 +129,19 @@ async def test_fresh_sealed_request_digest_survives(tmp_path):
             assert digest not in raw
         finally:
             session.close()
+
+
+@pytest.mark.asyncio
+async def test_runner_refuses_existing_state_before_reading_or_logging(tmp_path, monkeypatch):
+    from strix.core import runner
+
+    monkeypatch.setattr(runner, "run_dir_for", lambda _: tmp_path)
+    monkeypatch.setattr(runner, "setup_scan_logging", lambda _: pytest.fail("opened log"))
+    state = tmp_path / ".state"
+    state.mkdir()
+    db = state / "agents.db"
+    db.write_bytes(b"synthetic retained history")
+    with pytest.raises(ValueError, match="session resume is disabled"):
+        await runner.run_strix_scan(scan_config={}, scan_id="existing", image="unused")
+    assert list(state.iterdir()) == [db]
+    assert db.read_bytes() == b"synthetic retained history"

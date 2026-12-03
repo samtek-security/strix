@@ -21,8 +21,28 @@ class StateSealer(Protocol):
 
 
 _PREFIX = b"sealed-state-v1:"
-_lock = threading.Lock()
+_lock = threading.RLock()
 _sealers: dict[Path, tuple[StateSealer, str]] = {}
+_opened_sessions: dict[Path, dict[Path, set[str]]] = {}
+
+
+@contextmanager
+def fresh_session(path: Path, session_id: str) -> Iterator[bool]:
+    """Serialize first creation and prohibit reopening an agent within this launch."""
+    parent = path.parent.resolve()
+    with _lock:
+        databases = _opened_sessions[parent]
+        ids = databases.get(path.absolute())
+        if ids is None:
+            if path.exists() or path.is_symlink():
+                raise ValueError("protected session resume is disabled")
+            ids = set()
+        elif session_id in ids:
+            raise ValueError("protected session resume is disabled")
+        first = not ids
+        yield first
+        ids.add(session_id)
+        databases[path.absolute()] = ids
 
 
 def is_sealed(value: bytes) -> bool:
@@ -39,11 +59,13 @@ def protect_state(state_dir: Path, sealer: StateSealer, *, run_id: str) -> Itera
         if path in _sealers:
             raise RuntimeError("state directory already has a sealer")
         _sealers[path] = (sealer, run_id)
+        _opened_sessions[path] = {}
     try:
         yield
     finally:
         with _lock:
             del _sealers[path]
+            del _opened_sessions[path]
 
 
 def binding_for(path: Path) -> tuple[StateSealer, str] | None:

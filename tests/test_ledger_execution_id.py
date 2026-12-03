@@ -4,7 +4,6 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
-from strix.llm import redaction
 from strix.tools.ledger import tools as ledger
 
 
@@ -36,9 +35,6 @@ class _Client:
 
 def _reserve(monkeypatch, tmp_path, client, case_ids):
     session = MagicMock()
-    session.register_execution_tags.side_effect = lambda tags: [
-        redaction.register_execution_tag(tag) for tag in tags
-    ]
     monkeypatch.setattr(ledger, "_verified_sealed_session", AsyncMock(return_value=session))
     monkeypatch.setattr(ledger, "_get_agent_client", lambda _ctx: client)
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
@@ -49,22 +45,16 @@ def _reserve(monkeypatch, tmp_path, client, case_ids):
     return json.loads(out)
 
 
-def test_each_lease_carries_the_case_execution_id_the_broker_sent(monkeypatch, tmp_path):
-    monkeypatch.setattr(redaction, "_execution_tags", set())
+def test_credential_response_refused_for_entire_batch(monkeypatch, tmp_path):
     client = _Client({"c1": "ex-agent.v1-tc-0123456789abcdef"})
     out = _reserve(monkeypatch, tmp_path, client, ["c1", "c2"])
-    by_case = {lease["case_id"]: lease for lease in out["leases"]}
-    assert by_case["c1"]["execution_id"] == "ex-agent.v1-tc-0123456789abcdef"
-    assert by_case["c1"]["execution_tag"] == "ab" * 32
-    assert "ab" * 32 in redaction._execution_tags
-    # An older broker sends none, and the lease then carries none.
-    assert "execution_id" not in by_case["c2"]
-    assert "execution_tag" not in by_case["c2"]
+    assert out["success"] is False
+    assert "leases" not in out
+    assert "ab" * 32 not in json.dumps(out)
+    assert not (tmp_path / "leases.json").exists()
 
 
-def test_the_agent_is_told_to_stamp_only_the_request_that_settles_the_case():
-    doc = ledger.reserve_execution_cases.description
-    assert "X-Recon-Execution-ID" in doc
-    assert "X-Recon-Execution-Tag" in doc
-    assert "exactly ONE request" in doc
-    assert "Never send either on any other request" in doc
+def test_older_broker_without_credentials(monkeypatch, tmp_path):
+    out = _reserve(monkeypatch, tmp_path, _Client({}), ["c1"])
+    assert out["success"] is True
+    assert "execution_tag" not in out["leases"][0]

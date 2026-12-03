@@ -349,17 +349,7 @@ async def reserve_execution_cases(
     already leased one of the cases, or the revision is stale), re-list and
     retry with a fresh ``lease_id``.
 
-    Each lease may also carry an ``execution_id`` and an ``execution_tag``.
-    Send both as the headers ``X-Recon-Execution-ID: <execution_id>`` and
-    ``X-Recon-Execution-Tag: <execution_tag>`` on exactly ONE request: the
-    request whose response settles that case, sent to the case's own method,
-    host and path. Never send either on any other request (exploration, a
-    retry of something else, another case's request, browser traffic), never
-    change them, never reuse one case's values for another, and never write
-    the tag anywhere else. The gateway strips both headers before the target
-    sees them, checks the tag, and records which capture carried the id, so
-    the case's verdict can be bound to that capture. A case without both, or
-    settled by a request without them, stays unverified in production.
+    Credential-bearing broker responses are refused.
 
     Args:
         revision_id: the immutable revision ID.
@@ -391,12 +381,8 @@ async def reserve_execution_cases(
     except _exc_match() as exc:
         code = getattr(exc, "code", "") or ""
         return _fail(str(exc), code=code, lease_id=lease_id)
-    tags = [entry["execution_tag"] for entry in data.get("cases", [])
-            if isinstance(entry, dict) and entry.get("execution_id") and entry.get("execution_tag")]
-    try:
-        session.register_execution_tags(tags)
-    except Exception:  # noqa: BLE001 - do not release a tag if persistence failed
-        return _fail("execution tag registry unavailable", lease_id=lease_id)
+    if any(isinstance(entry, dict) and "execution_tag" in entry for entry in data.get("cases", [])):
+        return _fail("credential-bearing broker response refused")
     leases: list[dict[str, Any]] = []
     acquired_at = ""
     with _lease_cache_lock:
@@ -420,8 +406,6 @@ async def reserve_execution_cases(
             item = {"lease_id": lease_id, "case_id": cid, "generation": gen}
             if entry.get("execution_id"):
                 item["execution_id"] = entry["execution_id"]
-                if entry.get("execution_tag"):
-                    item["execution_tag"] = entry["execution_tag"]
             leases.append(item)
     _persist_leases()
     return _ok({"success": True, "lease_id": lease_id, "leases": leases})

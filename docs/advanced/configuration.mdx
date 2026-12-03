@@ -7,8 +7,7 @@ Configure Strix using environment variables or a config file.
 
 ## Upgrading Recon sealed sessions
 
-After upgrading, start a fresh session if an in-flight sealed session lacks an authenticated execution-tag registry.
-Strix refuses to resume that session and preserves its existing history.
+Start each scan in a fresh run directory. The runner refuses an existing state directory before opening logs or reading history.
 Use a new session directory and retain the old directory for its records.
 
 ## LLM Configuration

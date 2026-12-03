@@ -617,13 +617,16 @@ async def _run_scan(
     run_dir = run_dir_for(scan_id)
     run_dir.mkdir(parents=True, exist_ok=True)
     state_dir = runtime_state_dir(run_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        state_dir.mkdir(mode=0o700)
+    except FileExistsError as exc:
+        raise ValueError("session resume is disabled; start in a fresh run directory") from exc
     teardown_logging = setup_scan_logging(run_dir)
     set_scan_id(scan_id)
 
     agents_path = state_dir / "agents.json"
     agents_db = state_dir / "agents.db"
-    is_resume = agents_path.exists()
+    is_resume = False
 
     logger.info(
         "%s Strix scan %s (image=%s, max_turns=%d, interactive=%s, run_dir=%s)",
