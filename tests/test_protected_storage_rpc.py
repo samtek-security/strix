@@ -32,9 +32,11 @@ class Channel:
             "pop": self.writer.pop_item,
             "clear": self.writer.clear_session,
             "replace": self.writer.replace_protected_items,
-            "protected_add": self.writer.add_protected_messages,
         }
         try:
+            if operation == "protected_add":
+                inserted = await self.writer.insert_protected_deliveries(**arguments)
+                return [{"delivery_id": key, "item": item} for key, item in inserted]
             return await handlers[operation](**arguments)
         except sqlite3.IntegrityError as exc:
             self.failure = exc
@@ -179,3 +181,68 @@ async def test_invalid_delivery_ids_refuse_entire_batch(writer, tmp_path, ids):
     assert await writer.get_items() == []
     with closing(sqlite3.connect(tmp_path / "agents.db")) as observer:
         assert observer.execute("SELECT COUNT(*) FROM sealed_chat_delivery").fetchone() == (0,)
+
+
+async def test_negative_limit_leaves_verified_writer_usable(writer):
+    channel = Channel(writer)
+    storage = ProtectedStorageAdapter(channel)
+    with pytest.raises(ValueError, match="nonnegative"):
+        await storage.get_items(-1)
+    assert channel.calls == []
+    assert await storage.get_items() == []
+
+
+async def test_reordered_sparse_delivery_acknowledgement_uses_ids(writer):
+    class Reordered(Channel):
+        async def call(self, operation_id, operation, arguments):
+            return list(reversed(await super().call(operation_id, operation, arguments)))
+
+    storage = ProtectedStorageAdapter(Reordered(writer))
+    items = [{"role": "user", "content": value} for value in ("a", "b", "c")]
+    await storage.add_protected_messages([items[1]], ["two"])
+    assert await storage.add_protected_messages(items, ["one", "two", "three"]) == [
+        items[0],
+        items[2],
+    ]
+
+
+@pytest.mark.parametrize("op", ["get", "pop", "protected_add"])
+async def test_malformed_nested_item_disables_writer_before_use(op):
+    class Bad(Channel):
+        async def call(self, _id, operation, _args):
+            self.calls.append(operation)
+            item = {"type": "shell_call_output", "call_id": "x", "output": [7]}
+            if operation == "protected_add":
+                return [{"delivery_id": "one", "item": item}]
+            return item if operation == "pop" else [item]
+
+    channel = Bad(None)
+    storage = ProtectedStorageAdapter(channel)
+    with pytest.raises(StorageUnavailableError):
+        if op == "get":
+            await storage.get_items()
+        elif op == "pop":
+            await storage.pop_item()
+        else:
+            await storage.add_protected_messages([{"role": "user", "content": "one"}], ["one"])
+    with pytest.raises(StorageUnavailableError):
+        await storage.clear_session()
+    assert channel.calls == [op]
+
+
+@pytest.mark.parametrize("ids", [["other"], ["one", "one"]])
+async def test_unrecognized_or_duplicate_ack_id_disables_writer(ids):
+    item = {"role": "user", "content": "one"}
+
+    class BadIDs(Channel):
+        async def call(self, _id, operation, _args):
+            self.calls.append(operation)
+            return [{"delivery_id": key, "item": item} for key in ids]
+
+    channel = BadIDs(None)
+    storage = ProtectedStorageAdapter(channel)
+    with pytest.raises(StorageUnavailableError):
+        await storage.add_protected_messages([item, item], ["one", "two"])
+    with pytest.raises(StorageUnavailableError):
+        await storage.get_items()
+    assert channel.calls == ["protected_add"]
