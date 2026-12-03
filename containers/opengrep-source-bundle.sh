@@ -54,26 +54,47 @@ check() {
     [ "$count" -ge 2 ] || die "MANIFEST lists no submodule archives"
 }
 
-# The tag's own submodules, as "path repo commit" lines, read from its tree upstream. Only the tree
-# is fetched, and the host's git configuration is ignored so a URL rewrite cannot redirect it.
+# Every submodule under the tag, nested ones included, as "path repo commit" lines with the path
+# taken from the repository root. Each repository is read at its pinned commit: only its tree is
+# fetched, and the host's git configuration is ignored so a URL rewrite cannot redirect the read.
 upstream_pins() (
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-    cd "$work"
-    git init -q
-    git fetch -q --depth 1 --filter=blob:none "$git_base/opengrep/opengrep.git" "refs/tags/v$version" \
-        || die "cannot read the v$version tree from $git_base"
-    git cat-file -p FETCH_HEAD:.gitmodules > gitmodules || die "v$version has no .gitmodules"
-    git config -f gitmodules --get-regexp '^submodule\..*\.path$' | while read -r key path; do
-        url="$(git config -f gitmodules --get "${key%.path}.url")"
-        repo="${url#"$git_base"/}"
-        repo="${repo#https://github.com/}"
-        echo "$path ${repo%.git}"
-    done | sort > paths
-    git ls-tree -r FETCH_HEAD | awk '$2 == "commit" { print $4, $3 }' | sort > links
-    [ "$(cut -d' ' -f1 paths)" = "$(cut -d' ' -f1 links)" ] || die "v$version's .gitmodules and its submodule commits disagree"
-    join paths links
+    reads=0
+    # walk <repo> <ref> <path prefix> <depth>
+    walk() {
+        local repo="$1" ref="$2" prefix="$3" depth="$4" dir key path url sub found
+        [ "$depth" -le 6 ] || die "submodules nest deeper than 6 levels under ${prefix:-the tag}"
+        reads=$((reads + 1))
+        [ "$reads" -le 300 ] || die "more than 300 repositories under the v$version tree"
+        dir="$work/$reads"
+        mkdir "$dir"
+        git -C "$dir" init -q
+        git -C "$dir" fetch -q --depth 1 --filter=blob:none "$git_base/$repo.git" "$ref" \
+            || die "cannot read $repo $ref from $git_base"
+        git -C "$dir" ls-tree -r FETCH_HEAD | awk '$2 == "commit" { print $4, $3 }' | sort > "$dir/links"
+        [ -s "$dir/links" ] || return 0
+        git -C "$dir" cat-file -p FETCH_HEAD:.gitmodules > "$dir/gitmodules" || die "$repo $ref has submodules but no .gitmodules"
+        : > "$dir/paths"
+        while read -r key path; do
+            url="$(git config -f "$dir/gitmodules" --get "${key%.path}.url")"
+            sub="${url#"$git_base"/}"
+            sub="${sub#https://github.com/}"
+            sub="${sub%.git}"
+            [[ "$sub" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repo $ref names submodule $path by '$url', not a GitHub repository"
+            echo "$path $sub" >> "$dir/paths"
+        done < <(git config -f "$dir/gitmodules" --get-regexp '^submodule\..*\.path$')
+        sort -o "$dir/paths" "$dir/paths"
+        [ "$(cut -d' ' -f1 "$dir/paths")" = "$(cut -d' ' -f1 "$dir/links")" ] \
+            || die "$repo $ref: .gitmodules and its submodule commits disagree"
+        found="$(join "$dir/paths" "$dir/links")"
+        while read -r path sub ref2; do
+            echo "$prefix$path $sub $ref2"
+            walk "$sub" "$ref2" "$prefix$path/" $((depth + 1))
+        done <<<"$found"
+    }
+    walk opengrep/opengrep "refs/tags/v$version" "" 0
 )
 
 pins() {
@@ -92,8 +113,8 @@ assembly() {
 }
 
 verify() {
-    dir="$1"
-    [ -d "$dir" ] && [ ! -L "$dir" ] || die "no bundle at $dir"
+    dir="$(bundle_dir "$1")"
+    [ -d "$dir" ] || die "no bundle at $dir"
     [ -z "$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)" ] || die "$dir holds a link or special file"
     cmp -s "$manifest" "$dir/MANIFEST" || die "$dir/MANIFEST differs from the pinned MANIFEST"
     cmp -s "$notices/LICENSE" "$dir/LICENSE" || die "$dir/LICENSE differs from the shipped notice"
@@ -111,8 +132,19 @@ verify() {
     echo "verified $tag: $count archives in $dir"
 }
 
+# A bundle directory is a real directory named without "..": a link or an escaping path would put the
+# archives somewhere other than where the caller looked.
+bundle_dir() {
+    local d="$1"
+    while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+    [ -n "$d" ] || die "no bundle directory given"
+    [[ "/$d/" != */../* ]] || die "$1 climbs out with .."
+    [ ! -L "$d" ] || die "$1 is a symbolic link"
+    printf '%s\n' "$d"
+}
+
 build() {
-    dir="$1"
+    dir="$(bundle_dir "$1")"
     [ ! -e "$dir" ] || [ -z "$(ls -A "$dir")" ] || die "$dir is not empty"
     pins
     mkdir -p "$dir/archives"

@@ -48,28 +48,45 @@ def _git(cwd, *args):
     subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)  # noqa: S603, S607
 
 
-def _upstream(tmp_path, version, gitlinks):
-    """A local stand-in for the upstream repository: tag v<version> with the given submodules."""
+def _repo(base, name, gitlinks=(), tag=None):
+    """A local stand-in for github.com/<name>: one commit that carries the given submodules."""
     if shutil.which("git") is None:
         pytest.skip("git is required for the upstream pin check")
-    repo = tmp_path / "upstream/opengrep/opengrep.git"
+    repo = base / f"{name}.git"
     repo.mkdir(parents=True)
     _git(repo, "init", "-q")
-    modules = "".join(
-        f'[submodule "{path}"]\n\tpath = {path}\n\turl = https://github.com/{name}.git\n'
-        for path, name, _ in gitlinks
+    _git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    (repo / "README").write_text(name)
+    _git(repo, "add", "README")
+    if gitlinks:
+        modules = "".join(
+            f'[submodule "{path}"]\n\tpath = {path}\n\turl = https://github.com/{sub}.git\n'
+            for path, sub, _ in gitlinks
+        )
+        (repo / ".gitmodules").write_text(modules)
+        _git(repo, "add", ".gitmodules")
+        for path, _, commit in gitlinks:
+            _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{commit},{path}")
+    _git(repo, "commit", "-q", "-m", "commit")
+    if tag:
+        _git(repo, "tag", tag)
+    out = subprocess.run(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
     )
-    (repo / ".gitmodules").write_text(modules)
-    _git(repo, "add", ".gitmodules")
-    for path, _, commit in gitlinks:
-        _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{commit},{path}")
-    _git(repo, "commit", "-q", "-m", "release")
-    _git(repo, "tag", f"v{version}")
-    return f"file://{tmp_path / 'upstream'}"
+    return out.stdout.strip()
 
 
-def _layout(tmp_path, version="2.0.0", upstream_commit="a" * 40):
-    """A minimal containers tree pinning a top archive and one submodule archive."""
+def _layout(tmp_path, version="2.0.0", pinned_dep=None, nested=None):
+    """A minimal containers tree pinning a top archive and one submodule archive.
+
+    The upstream stand-in is real git. pinned_dep overrides the commit the MANIFEST pins for the
+    submodule. nested adds a submodule inside it: "pinned" lists it in the MANIFEST, "missing"
+    leaves it out.
+    """
     root = tmp_path / "containers"
     (root / "notices/opengrep").mkdir(parents=True)
     (root / "opengrep-source").mkdir()
@@ -78,14 +95,20 @@ def _layout(tmp_path, version="2.0.0", upstream_commit="a" * 40):
     (root / "notices/opengrep/VERSION").write_text(f"{version}\n")
     (root / "notices/opengrep/LICENSE").write_text("LGPL-2.1 text\n")
     (root / "notices/opengrep/SOURCE").write_text(f"Published as opengrep-source-{version}.\n")
+    upstream = tmp_path / "upstream"
+    inner = _repo(upstream, "example/nested") if nested else None
+    dep = _repo(upstream, "example/dep", [("vendor/n", "example/nested", inner)] if nested else [])
+    _repo(upstream, "opengrep/opengrep", [("libs/dep", "example/dep", dep)], tag=f"v{version}")
     codeload = tmp_path / "codeload"
     codeload.mkdir()
-    commit = "a" * 40
-    lines = [f"version {version}"]
-    for path, repo, ref, url_ref in [
+    pins = [
         (".", "opengrep/opengrep", f"v{version}", f"refs/tags/v{version}"),
-        ("libs/dep", "example/dep", commit, commit),
-    ]:
+        ("libs/dep", "example/dep", pinned_dep or dep, pinned_dep or dep),
+    ]
+    if nested == "pinned":
+        pins.append(("libs/dep/vendor/n", "example/nested", inner, inner))
+    lines = [f"version {version}"]
+    for path, repo, ref, url_ref in pins:
         data = f"{repo}@{ref}".encode()
         (codeload / f"{repo}/tar.gz/{url_ref}".replace("/", "_")).write_bytes(data)
         lines.append(f"archive {path} {repo} {ref} {hashlib.sha256(data).hexdigest()}")
@@ -98,9 +121,7 @@ def _layout(tmp_path, version="2.0.0", upstream_commit="a" * 40):
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "HOME": str(tmp_path),
         "FAKE_CODELOAD": str(codeload),
-        "OPENGREP_SOURCE_GIT_BASE": _upstream(
-            tmp_path, version, [("libs/dep", "example/dep", upstream_commit)]
-        ),
+        "OPENGREP_SOURCE_GIT_BASE": f"file://{upstream}",
     }
     return root, codeload, env
 
@@ -123,7 +144,7 @@ def test_build_then_verify(tmp_path):
     built = _run(bash, root / SCRIPT.name, "build", str(bundle), env=env)
     assert built.returncode == 0, built.stderr
     assert "verified opengrep-source-2.0.0: 2 archives" in built.stdout
-    assert (bundle / "archives/libs__dep.tar.gz").read_bytes() == b"example/dep@" + b"a" * 40
+    assert (bundle / "archives/libs__dep.tar.gz").read_bytes().startswith(b"example/dep@")
     assert "-C opengrep/libs/dep" in (bundle / "ASSEMBLE").read_text()
 
 
@@ -168,7 +189,7 @@ def test_a_manifest_line_with_a_short_digest_is_refused(tmp_path):
 
 def test_a_pin_the_upstream_tag_does_not_hold_is_refused(tmp_path):
     bash = _bash()
-    root, _, env = _layout(tmp_path, upstream_commit="b" * 40)
+    root, _, env = _layout(tmp_path, pinned_dep="b" * 40)
     assert _run(bash, root / SCRIPT.name, "check", env=env).returncode == 0
     for args in (["pins"], ["build", str(tmp_path / "bundle")]):
         result = _run(bash, root / SCRIPT.name, *args, env=env)
@@ -177,10 +198,47 @@ def test_a_pin_the_upstream_tag_does_not_hold_is_refused(tmp_path):
     assert not (tmp_path / "bundle").exists()
 
 
+def test_a_nested_submodule_the_manifest_omits_is_refused(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path, nested="missing")
+    assert _run(bash, root / SCRIPT.name, "check", env=env).returncode == 0
+    for args in (["pins"], ["build", str(tmp_path / "bundle")]):
+        result = _run(bash, root / SCRIPT.name, *args, env=env)
+        assert result.returncode == 1, args
+        assert "libs/dep/vendor/n example/nested" in result.stderr
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_a_nested_submodule_is_bundled_at_its_pin(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path, nested="pinned")
+    bundle = tmp_path / "bundle"
+    built = _run(bash, root / SCRIPT.name, "build", str(bundle), env=env)
+    assert built.returncode == 0, built.stderr
+    assert "3 archives" in built.stdout
+    assert (bundle / "archives/libs__dep__vendor__n.tar.gz").is_file()
+    assembly = (bundle / "ASSEMBLE").read_text()
+    assert "mkdir -p opengrep/libs/dep/vendor/n" in assembly
+
+
+def test_a_nested_submodule_pinned_to_another_commit_is_refused(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path, nested="pinned")
+    manifest = root / "opengrep-source/MANIFEST"
+    lines = manifest.read_text().splitlines()
+    parts = lines[-1].split()
+    parts[3] = "c" * 40
+    lines[-1] = " ".join(parts)
+    manifest.write_text("\n".join(lines) + "\n")
+    result = _run(bash, root / SCRIPT.name, "pins", env=env)
+    assert result.returncode == 1
+    assert "libs/dep/vendor/n" in result.stderr
+
+
 def test_build_refuses_an_archive_that_does_not_match_its_pin(tmp_path):
     bash = _bash()
     root, codeload, env = _layout(tmp_path)
-    (codeload / f"example_dep_tar.gz_{'a' * 40}").write_bytes(b"swapped")
+    (next(codeload.glob("example_dep_tar.gz_*"))).write_bytes(b"swapped")
     bundle = tmp_path / "bundle"
     result = _run(bash, root / SCRIPT.name, "build", str(bundle), env=env)
     assert result.returncode == 1
@@ -224,3 +282,33 @@ def test_verify_refuses_a_damaged_bundle(tmp_path, damage, message):
     result = _run(bash, root / SCRIPT.name, "verify", str(bundle), env=env)
     assert result.returncode == 1, result.stdout
     assert message in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["link", "link slash", "dotdot"])
+def test_build_refuses_a_linked_or_escaping_bundle_directory(tmp_path, mode):
+    bash = _bash()
+    root, _, env = _layout(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = tmp_path / "bundle"
+    link.symlink_to(elsewhere)
+    target = {"link": str(link), "link slash": f"{link}/", "dotdot": f"{tmp_path}/x/../bundle"}[
+        mode
+    ]
+    result = _run(bash, root / SCRIPT.name, "build", target, env=env)
+    assert result.returncode == 1
+    assert list(elsewhere.iterdir()) == []
+    assert "symbolic link" in result.stderr or "climbs out" in result.stderr
+
+
+def test_verify_refuses_a_linked_bundle_directory(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path)
+    real = tmp_path / "real"
+    assert _run(bash, root / SCRIPT.name, "build", str(real), env=env).returncode == 0
+    link = tmp_path / "bundle"
+    link.symlink_to(real)
+    for target in (str(link), f"{link}/"):
+        result = _run(bash, root / SCRIPT.name, "verify", target, env=env)
+        assert result.returncode == 1
+        assert "symbolic link" in result.stderr
