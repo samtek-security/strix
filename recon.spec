@@ -37,6 +37,9 @@ for asset in viewer_static.rglob('*'):
         rel_path = asset.relative_to(project_root)
         datas.append((str(asset), str(rel_path.parent)))
 
+# Seccomp profile the Docker agent container refuses to start without.
+datas.append((str(strix_root / 'runtime' / 'seccomp' / 'recon-chromium.json'), 'strix/runtime/seccomp'))
+
 datas += collect_data_files('tiktoken')
 datas += collect_data_files('tiktoken_ext')
 
