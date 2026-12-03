@@ -425,6 +425,12 @@ class _PooledConnectionSession(SQLiteSession):
     async def _redact_for_storage(
         self, items: list[TResponseInputItem]
     ) -> list[TResponseInputItem]:
+        if self._session_sealer() is not None:
+            with redaction.preserve_sealed_execution_tags():
+                return await self._redact_items(items)
+        return await self._redact_items(items)
+
+    async def _redact_items(self, items: list[TResponseInputItem]) -> list[TResponseInputItem]:
         unredacted_call_ids = await self._unredacted_call_ids(items)
         return [
             cast(

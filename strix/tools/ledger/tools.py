@@ -147,6 +147,31 @@ def _ctx_dict(ctx: RunContextWrapper) -> dict[str, Any]:
     return inner
 
 
+async def _verified_sealed_session(ctx: RunContextWrapper) -> bool:
+    from strix.core.agents import AgentCoordinator
+    from strix.core.sessions import _PooledConnectionSession, verify_protected_session_marker
+
+    inner = _ctx_dict(ctx)
+    coordinator = inner.get("coordinator")
+    agent_id = inner.get("agent_id")
+    if not isinstance(coordinator, AgentCoordinator) or not isinstance(agent_id, str):
+        return False
+    try:
+        async with coordinator._lock:
+            runtime = coordinator.runtimes.get(agent_id)
+            session = runtime.session if runtime else None
+            if not isinstance(session, _PooledConnectionSession) or session.session_id != agent_id:
+                return False
+            sealer = session._session_sealer()
+            if sealer is None:
+                return False
+            with session._locked_connection() as conn:
+                verify_protected_session_marker(conn, sealer, session._run_id)
+            return True
+    except Exception:
+        return False
+
+
 def _broker_config(inner: dict[str, Any]) -> dict[str, str]:
     """Resolve broker connection info from the run context, then env vars.
 
@@ -346,6 +371,8 @@ async def reserve_execution_cases(
     """
     if not isinstance(case_ids, list) or not case_ids:
         return _fail("case_ids must be a non-empty list")
+    if not await _verified_sealed_session(ctx):
+        return _fail("execution leases require a verified sealed agent session")
     client = _get_agent_client(ctx)
     if client is None:
         return _fail("broker not configured (no engagement_id/token)")

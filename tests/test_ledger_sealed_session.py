@@ -1,0 +1,97 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""Lease issuance requires the actual agent session to be sealed."""
+
+import json
+import os
+
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from strix.core.agents import AgentCoordinator
+from strix.core.sealed_state import protect_state
+from strix.core.sessions import open_agent_session
+from strix.llm import redaction
+from strix.tools.ledger import tools as ledger
+
+
+class Sealer:
+    def __init__(self):
+        self.key = AESGCM.generate_key(bit_length=256)
+
+    def seal(self, purpose, payload):
+        nonce = os.urandom(12)
+        return nonce + AESGCM(self.key).encrypt(nonce, payload, purpose.encode())
+
+    def open(self, purpose, payload):
+        return AESGCM(self.key).decrypt(payload[:12], payload[12:], purpose.encode())
+
+
+class Ctx:
+    tool_name = ""
+    run_config = None
+
+    def __init__(self, coordinator):
+        self.context = {"coordinator": coordinator, "agent_id": "agent-1", "sealed": True}
+
+
+class Client:
+    def __init__(self):
+        self.calls = 0
+
+    def reserve(self, *_args, **_kwargs):
+        self.calls += 1
+        return {
+            "cases": [
+                {
+                    "case": {"case_id": "c1"},
+                    "lease": {"generation": 1},
+                    "execution_id": "ex-agent.v1-tc-0123456789abcdef",
+                    "execution_tag": "ab" * 32,
+                }
+            ]
+        }
+
+
+async def reserve(ctx):
+    args = {"revision_id": "rev", "revision_num": 1, "case_ids": ["c1"], "objective": "verify"}
+    return json.loads(await ledger.reserve_execution_cases.on_invoke_tool(ctx, json.dumps(args)))
+
+
+@pytest.mark.asyncio
+async def test_unsealed_session_refuses_before_broker_and_writes_no_tag(tmp_path, monkeypatch):
+    client = Client()
+    monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
+    coordinator = AgentCoordinator()
+    session = open_agent_session("agent-1", tmp_path / "agents.db")
+    await coordinator.attach_runtime("agent-1", session=session)
+    result = await reserve(Ctx(coordinator))
+    assert result["success"] is False
+    assert client.calls == 0
+    assert ("ab" * 32).encode() not in (tmp_path / "agents.db").read_bytes()
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_sealed_session_keeps_tag_encrypted_across_restart(tmp_path, monkeypatch):
+    client = Client()
+    monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
+    monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
+    monkeypatch.setattr(redaction, "_execution_tags", set())
+    key = Sealer()
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, key, run_id="run-1"):
+        coordinator = AgentCoordinator()
+        session = open_agent_session("agent-1", db)
+        await coordinator.attach_runtime("agent-1", session=session)
+        result = await reserve(Ctx(coordinator))
+        assert client.calls == 1
+        tag = result["leases"][0]["execution_tag"]
+        assert redaction.redact_literals_only(tag) == redaction.REDACTED
+        await session.add_items(
+            [{"type": "function_call_output", "call_id": "c", "output": json.dumps(result)}]
+        )
+        session.close()
+        assert tag.encode() not in db.read_bytes()
+        session = open_agent_session("agent-1", db)
+        assert tag in json.dumps(await session.get_items())
+        session.close()
