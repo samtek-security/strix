@@ -19,7 +19,7 @@ from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 from agents.memory.session_settings import resolve_session_limit
 
-from strix.core.sealed_state import StateSealer, binding_for, is_sealed, open_bytes, seal_bytes
+from strix.core.sealed_state import StateSealer, binding_for, fresh_session, is_sealed, open_bytes, seal_bytes
 from strix.llm import redaction
 
 
@@ -69,6 +69,48 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous JSON fields")
+    return fields
+
+
+def _scrub_session_item(value: Any, *, redact_bare: bool) -> Any:
+    """Remove legacy and typed tags, including inside serialized tool output."""
+    if isinstance(value, str):
+        scrubbed = redaction.redact_storage_tags(value, redact_bare=redact_bare)
+        if scrubbed == value and "\\u" not in value:
+            return value
+        if value.lstrip().startswith(("{", "[", '"')):
+            try:
+                decoded = json.loads(value, object_pairs_hook=_unique_fields)
+            except json.JSONDecodeError:
+                if "\\u" in value:
+                    return redaction.REDACTED
+            except (ValueError, RecursionError):
+                return redaction.REDACTED
+            else:
+                safe = _scrub_session_item(decoded, redact_bare=redact_bare)
+                return json.dumps(safe, ensure_ascii=False) if safe != decoded else value
+        return scrubbed
+    if redact_bare and isinstance(value, int) and 10**63 <= abs(value) < 10**64:
+        return redaction.REDACTED
+    if isinstance(value, list):
+        return [_scrub_session_item(item, redact_bare=redact_bare) for item in value]
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            clean = _scrub_session_item(key, redact_bare=redact_bare)
+            if clean in result:
+                raise ValueError("credential redaction would overwrite a session field")
+            result[clean] = (
+                redaction.REDACTED if redaction.is_execution_tag_name(key) else _scrub_session_item(item, redact_bare=redact_bare)
+            )
+        return result
+    return value
+
+
 def _purpose(kind: str, *parts: object) -> str:
     return kind + ":" + json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
 
@@ -76,6 +118,8 @@ def _purpose(kind: str, *parts: object) -> str:
 def verify_protected_session_marker(
     conn: sqlite3.Connection, sealer: StateSealer, run_id: str
 ) -> None:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'").fetchone():
+        raise ValueError("protected session requires its database marker")
     row = conn.execute("SELECT version, marker FROM sealed_state").fetchone()
     if row is not None and row[0] == 1:
         raise ValueError("legacy protected session requires a fresh run")
@@ -85,21 +129,7 @@ def verify_protected_session_marker(
         raise ValueError("invalid protected session key marker")
 
 
-def _verify_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-        marked = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
-        ).fetchone()
-        if marked is None:
-            raise ValueError("protected session cannot reuse an unsealed database") from None
-        verify_protected_session_marker(conn, sealer, run_id)
-
-
 def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
-    if path.exists():
-        _verify_protected_db(path, sealer, run_id)
-        return
-
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     os.close(fd)
     try:
@@ -113,10 +143,7 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
                     "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
                 )
                 conn.execute("INSERT INTO sealed_state VALUES (2, ?)", (marker,))
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            _verify_protected_db(path, sealer, run_id)
+        os.link(temporary, path)
     finally:
         Path(temporary).unlink()
 
@@ -124,11 +151,23 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
 class _PooledConnectionSession(SQLiteSession):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
+        session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
         self._bound_binding = binding_for(Path(db_path))
+        if redaction.redact_storage_tags(session_id) != session_id:
+            raise ValueError("invalid session identifier")
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
         self._run_id = self._bound_binding[1] if self._bound_binding else ""
-        if self._bound_sealer is not None and str(db_path) != ":memory:":
-            _prepare_protected_db(Path(db_path), self._bound_sealer, self._run_id)
+        if str(db_path) != ":memory:":
+            with fresh_session(Path(db_path), session_id) as first:
+                if first:
+                    if self._bound_sealer is None:
+                        Path(db_path).touch(mode=0o600, exist_ok=False)
+                    else:
+                        _prepare_protected_db(Path(db_path), self._bound_sealer, self._run_id)
+                elif self._bound_sealer is not None:
+                    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+                    with closing(sqlite3.connect(uri, uri=True)) as conn:
+                        verify_protected_session_marker(conn, self._bound_sealer, self._run_id)
         super().__init__(*args, **kwargs)
         try:
             self._init_protection()
@@ -150,6 +189,8 @@ class _PooledConnectionSession(SQLiteSession):
             if not marked and sealer is None:
                 _refuse_sealed_history(conn)
             if sealer is not None and not marked:
+                if not self._is_memory_db:
+                    raise ValueError("protected session requires its database marker")
                 marker = seal_bytes(
                     sealer, _purpose("session-key-check", self._run_id), b"protected-session-v2"
                 )
@@ -202,6 +243,7 @@ class _PooledConnectionSession(SQLiteSession):
 
     def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
         sealer = self._session_sealer()
+        items = [_scrub_session_item(item, redact_bare=sealer is None) for item in items]
         if sealer is None:
             super()._insert_items(conn, items)
             return

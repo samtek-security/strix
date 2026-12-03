@@ -70,7 +70,7 @@ from strix.core.interception import (
     AuditUnavailableError,
 )
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
-from strix.core.sealed_state import read_snapshot
+from strix.core.sealed_state import fresh_launch, read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
@@ -510,6 +510,7 @@ async def _run_root_until_fatal(
     return result
 
 
+@fresh_launch()
 async def _run_scan(
     *,
     scan_config: dict[str, Any],

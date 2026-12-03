@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from strix.core.sealed_state import fresh_launch
 from strix.core.sessions import open_agent_session
 
 
@@ -131,6 +132,7 @@ async def test_history_survives_the_per_operation_connection(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_concurrent_sessions_sharing_one_file_stay_consistent(tmp_path: Path) -> None:
     db = tmp_path / "shared.db"
     sessions = [open_agent_session(f"a{i}", db) for i in range(10)]

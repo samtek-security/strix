@@ -28,7 +28,7 @@ class Sealer:
         return AESGCM(self.cipher).decrypt(payload[:12], payload[12:], purpose.encode())
 
 
-async def test_sealed_graph_and_session_survive_restart(tmp_path):
+async def test_sealed_graph_and_session_preserve_history_and_refuse_reopen(tmp_path):
     canary = "operator question canary 87491 token=fixture-value"
     key = Sealer()
     graph = tmp_path / "agents.json"
@@ -54,10 +54,8 @@ async def test_sealed_graph_and_session_survive_restart(tmp_path):
         session.close()
         assert canary not in graph.read_text()
         assert canary.encode() not in db.read_bytes()
-        resumed = open_agent_session("root", db)
-        assert (await resumed.get_items())[0]["content"] == canary
-        assert (await resumed.pop_item())["content"] == canary
-        resumed.close()
+        with pytest.raises(ValueError, match="resume is disabled"):
+            open_agent_session("root", db)
     with pytest.raises(ValueError):
         read_snapshot(graph)
     with pytest.raises(ValueError):
@@ -98,7 +96,7 @@ async def test_protected_state_refuses_plaintext_and_wrong_key(tmp_path):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "secret"}])
         session.close()
-    with protect_state(tmp_path, Sealer(), run_id="run-1"), pytest.raises(InvalidTag):
+    with protect_state(tmp_path, Sealer(), run_id="run-1"), pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT count(*) FROM agent_messages").fetchone()[0] == 1
@@ -124,9 +122,8 @@ async def test_interrupted_first_initialization_can_retry(tmp_path, monkeypatch)
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "private canary"}])
         session.close()
-        resumed = open_agent_session("root", db)
-        assert (await resumed.get_items())[0]["content"] == "private canary"
-        resumed.close()
+        with pytest.raises(ValueError, match="resume is disabled"):
+            open_agent_session("root", db)
     assert b"private canary" not in db.read_bytes()
 
 
@@ -158,7 +155,7 @@ async def test_session_ciphertext_cannot_be_moved_to_another_row(tmp_path):
 async def test_sealer_failure_does_not_store_partial_plaintext(tmp_path):
     class Failing(Sealer):
         def seal(self, _purpose, _payload):
-            if _purpose.startswith("session-key-check:"):
+            if _purpose.startswith(("session-key-check:", "execution-tags:")):
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 
@@ -221,7 +218,7 @@ async def test_failed_session_write_keeps_sealed_mailbox(tmp_path):
 async def test_failed_memory_session_write_rolls_back():
     class Failing(Sealer):
         def seal(self, _purpose, _payload):
-            if _purpose.startswith("session-key-check:"):
+            if _purpose.startswith(("session-key-check:", "execution-tags:")):
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 
@@ -246,7 +243,7 @@ async def test_empty_unsealed_database_with_deleted_history_is_refused(tmp_path)
     assert b"old plaintext canary" in db.read_bytes()
     with (
         protect_state(tmp_path, Sealer(), run_id="run-1"),
-        pytest.raises(ValueError, match="unsealed database"),
+        pytest.raises(ValueError, match="resume is disabled"),
     ):
         open_agent_session("root", db)
 
@@ -259,7 +256,7 @@ async def test_missing_database_marker_refuses_unprotected_open(tmp_path):
         session.close()
     with sqlite3.connect(db) as conn:
         conn.execute("DROP TABLE sealed_state")
-    with pytest.raises(ValueError, match="database marker"):
+    with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
     assert b"private" not in db.read_bytes()
 
@@ -405,12 +402,10 @@ async def test_retry_after_session_commit_does_not_duplicate_chat(tmp_path):
         with pytest.raises(RuntimeError, match="snapshot unavailable"):
             await coordinator.consume_pending("root")
         key.fail = False
-        session.close()
         resumed = AgentCoordinator()
         graph = tmp_path / "agents.json"
         resumed.set_snapshot_path(graph)
         await resumed.restore(json.loads(read_snapshot(graph)))
-        session = open_agent_session("root", tmp_path / "agents.db")
         await resumed.attach_runtime("root", session=session)
         await resumed.consume_pending("root")
         assert len(await session.get_items()) == 1
@@ -424,7 +419,7 @@ async def test_session_cannot_move_between_runs_with_shared_key(tmp_path):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "private"}])
         session.close()
-    with protect_state(tmp_path, key, run_id="run-2"), pytest.raises(InvalidTag):
+    with protect_state(tmp_path, key, run_id="run-2"), pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
 
 
@@ -520,7 +515,7 @@ async def test_legacy_protected_database_requires_fresh_run(tmp_path):
         conn.execute("INSERT INTO sealed_state VALUES (1, ?)", (b"legacy",))
     with (
         protect_state(tmp_path, key, run_id="run-1"),
-        pytest.raises(ValueError, match="legacy protected session requires a fresh run"),
+        pytest.raises(ValueError, match="resume is disabled"),
     ):
         open_agent_session("root", db)
 
@@ -534,21 +529,20 @@ async def test_missing_both_protection_tables_still_refuses_sealed_history(tmp_p
     with sqlite3.connect(db) as conn:
         conn.execute("DROP TABLE sealed_state")
         conn.execute("DROP TABLE sealed_chat_delivery")
-    with pytest.raises(ValueError, match="database marker"):
+    with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
 
 
-async def test_unprotected_session_uses_index_to_detect_sealed_history(tmp_path):
+async def test_retained_unsealed_session_refused_before_sqlite_open(tmp_path, monkeypatch):
     db = tmp_path / "agents.db"
     session = open_agent_session("root", db)
     await session.add_items([{"role": "user", "content": "plaintext"}])
     session.close()
-    with sqlite3.connect(db) as conn:
-        plan = conn.execute(
-            "EXPLAIN QUERY PLAN SELECT message_data FROM agent_messages "
-            "WHERE instr(message_data, 'sealed-state-v1:') > 0"
-        ).fetchall()
-        assert any("agent_messages_sealed_prefix" in row[3] for row in plan)
+    before = db.read_bytes()
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("opened retained DB"))
+    with pytest.raises(ValueError, match="resume is disabled"):
+        open_agent_session("another-agent", db)
+    assert db.read_bytes() == before
 
 
 async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
@@ -562,7 +556,7 @@ async def test_mixed_restore_cannot_bypass_missing_protection_tables(tmp_path):
         conn.execute("DROP TABLE sealed_chat_delivery")
         conn.execute("CREATE TABLE unsealed_session_format (version INTEGER NOT NULL)")
         conn.execute("INSERT INTO unsealed_session_format VALUES (1)")
-    with pytest.raises(ValueError, match="database marker"):
+    with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("root", db)
 
 
@@ -628,3 +622,27 @@ async def test_stop_during_failed_protected_delivery_settles_and_preserves_mail(
         assert saved["pending_counts"]["child"] == 1
         assert [m["content"] for m in saved["mailboxes"]["child"]] == ["queued"]
         session.close()
+
+
+@pytest.mark.asyncio
+async def test_second_agent_cannot_recreate_missing_marker(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run"):
+        first = open_agent_session("first", db)
+        try:
+            digest = "ab" * 32
+            await first.add_items([{
+                "role": "user", "content": "X-Recon-Execution-Tag: legacy-sentinel",
+                "request_digest": digest, "receipt_digest": digest,
+            }])
+            item = (await first.get_items())[0]
+            assert "legacy-sentinel" not in item["content"]
+            assert item["request_digest"] == item["receipt_digest"] == digest
+        finally:
+            first.close()
+        with sqlite3.connect(db) as conn:
+            conn.execute("DROP TABLE sealed_state")
+        before = db.read_bytes()
+        with pytest.raises(ValueError, match="database marker"):
+            open_agent_session("second", db)
+        assert db.read_bytes() == before
