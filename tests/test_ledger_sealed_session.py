@@ -154,10 +154,14 @@ async def test_runner_refuses_existing_state_before_reading_or_logging(tmp_path,
     state.mkdir()
     db = state / "agents.db"
     db.write_bytes(b"synthetic retained history")
+    report = tmp_path / "run.json"
+    report.write_bytes(b"synthetic retained report")
+    monkeypatch.setattr(sqlite3, "connect", lambda *_a, **_k: pytest.fail("opened retained DB"))
     with pytest.raises(ValueError, match="session resume is disabled"):
         await runner.run_strix_scan(scan_config={}, scan_id="existing", image="unused")
     assert list(state.iterdir()) == [db]
     assert db.read_bytes() == b"synthetic retained history"
+    assert report.read_bytes() == b"synthetic retained report"
 
 
 @pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
@@ -213,3 +217,36 @@ async def test_missing_marker_cannot_be_recreated_by_another_agent(tmp_path):
             open_agent_session("second", db)
         with sqlite3.connect(db) as conn:
             assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='sealed_state'").fetchall()
+
+
+@pytest.mark.asyncio
+async def test_serialized_tags_at_log_and_sqlite_sinks(tmp_path):
+    import logging
+
+    tag = "ad" * 32
+    escaped = tag.replace("a", r"\u0061")
+    payload = '{"inner":{"execution\\u005ftag":"synthetic named secret"},"text":"' + escaped + '","bare":"' + tag + '"}'
+    path = tmp_path / "diagnostic.log"
+    with path.open("w") as stream:
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(redaction.RedactingFilter())
+        handler.handle(logging.makeLogRecord({"msg": payload}))
+    session = open_agent_session("root", tmp_path / "agents.db")
+    try:
+        await session.add_items([{"role": "user", "content": payload}])
+        with sqlite3.connect(tmp_path / "agents.db") as db:
+            raw, = db.execute("SELECT message_data FROM agent_messages").fetchone()
+        for serialized in (path.read_text(), json.loads(raw)["content"]):
+            assert json.loads(serialized) == {
+                "inner": {"execution_tag": redaction.REDACTED},
+                "text": redaction.REDACTED, "bare": redaction.REDACTED,
+            }
+    finally:
+        session.close()
+
+
+def test_unsafe_sealed_session_id_refused_before_db_creation(tmp_path):
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="fresh"), pytest.raises(ValueError, match="identifier"):
+        open_agent_session("ab" * 32, db)
+    assert not db.exists()

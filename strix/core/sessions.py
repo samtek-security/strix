@@ -69,26 +69,6 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
-def _scrub_unsealed_item(value: Any) -> Any:
-    if isinstance(value, str):
-        return redaction.BARE_EXECUTION_DIGEST.sub(
-            redaction.REDACTED, redaction.redact_execution_tags(value)
-        )
-    if isinstance(value, int) and 10**63 <= abs(value) < 10**64:
-        return redaction.REDACTED
-    if isinstance(value, (list, tuple)):
-        return [_scrub_unsealed_item(child) for child in value]
-    if isinstance(value, dict):
-        result = {}
-        for key, child in value.items():
-            safe_key = _scrub_unsealed_item(key)
-            if safe_key in result:
-                raise ValueError("credential redaction would overwrite a session field")
-            result[safe_key] = _scrub_unsealed_item(child)
-        return result
-    return value
-
-
 def _purpose(kind: str, *parts: object) -> str:
     return kind + ":" + json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
 
@@ -131,8 +111,11 @@ class _PooledConnectionSession(SQLiteSession):
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
         session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
         self._bound_binding = binding_for(Path(db_path))
-        if redaction.redact_execution_tags(session_id) != session_id or (
-            self._bound_binding is None and redaction.BARE_EXECUTION_DIGEST.search(session_id)
+        if (
+            not isinstance(session_id, str)
+            or not session_id or len(session_id) > 128
+            or not all(c.isascii() and (c.isalnum() or c in "_-") for c in session_id)
+            or redaction.sanitize_storage(session_id) != session_id
         ):
             raise ValueError("invalid session identifier")
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
@@ -222,7 +205,7 @@ class _PooledConnectionSession(SQLiteSession):
     def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
         sealer = self._session_sealer()
         if sealer is None:
-            super()._insert_items(conn, [_scrub_unsealed_item(item) for item in items])
+            super()._insert_items(conn, [redaction.sanitize_storage(item) for item in items])
             return
         try:
             verify_protected_session_marker(conn, sealer, self._run_id)

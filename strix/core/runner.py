@@ -282,7 +282,7 @@ def _sanitized_failure(exc: BaseException) -> BaseException:
     is preserved when it can be reconstructed, and the cause/context chain is
     dropped (raise ... from None at the call site).
     """
-    safe = redaction.redact_text(str(exc)) or type(exc).__name__
+    safe = redaction.sanitize_storage(str(exc), diagnostic=True) or type(exc).__name__
     try:
         return type(exc)(safe)
     except Exception:  # noqa: BLE001 - some exceptions need more than a message

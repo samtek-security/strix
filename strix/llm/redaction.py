@@ -135,6 +135,67 @@ def redact_execution_tags(text: str) -> str:
     return _EXECUTION_TAG.sub(REDACTED, text)
 
 
+_TAG_ASSIGNMENT = re.compile(
+    r"""(?i)(?P<prefix>\b(?:execution[-_]tag|x-recon-execution-tag)\b['"]?[ \t]*[:=][ \t]*)[^\r\n]*"""
+)
+
+
+def sanitize_storage(value: Any, *, diagnostic: bool = False, depth: int = 0) -> Any:
+    """Scrub credentials at the write boundary, before serializing structured fields."""
+    def child(item: Any) -> Any:
+        return sanitize_storage(item, diagnostic=diagnostic, depth=depth + 1)
+
+    if value == REDACTED:
+        return REDACTED
+    if depth >= 64:
+        return REDACTED
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[", '"')):
+            try:
+                duplicate = False
+
+                def fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                    nonlocal duplicate
+                    obj = dict(pairs)
+                    if len(obj) != len(pairs):
+                        duplicate = True
+                        if any(child({key: item}) != {key: item} for key, item in pairs):
+                            raise ValueError("sensitive duplicate fields")
+                    return obj
+
+                decoded = json.loads(value, object_pairs_hook=fields)
+
+                clean = child(decoded)
+                # Check raw number spellings too: float conversion can erase credential digits.
+                if BARE_EXECUTION_DIGEST.search(value) and clean == decoded:
+                    return json.dumps(REDACTED)
+                if duplicate and clean != decoded:
+                    return json.dumps(REDACTED)
+                return json.dumps(clean, allow_nan=False) if clean != decoded else value
+            except (ValueError, RecursionError, OverflowError):
+                return json.dumps(REDACTED)
+        if "\\u" in value:
+            # A partial or prefixed serialized value cannot be decoded unambiguously.
+            return REDACTED
+        text = _TAG_ASSIGNMENT.sub(lambda m: m["prefix"] + REDACTED, value)
+        text = redact_text(text) if diagnostic else redact_execution_tags(text)
+        return BARE_EXECUTION_DIGEST.sub(REDACTED, text)
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            name = _normalize_name(key)
+            sensitive = name in {"execution-tag", "x-recon-execution-tag"} or (
+                diagnostic and is_sensitive_name(key)
+            )
+            out[_dedupe_key(child(key), out)] = REDACTED if sensitive else child(item)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [child(item) for item in value]
+    if isinstance(value, int) and 10**63 <= abs(value) < 10**64:
+        return REDACTED
+    return value
+
+
 def register_secret(value: object) -> None:
     """Register an exact secret for redaction.
 
@@ -670,7 +731,7 @@ class RedactingFilter(logging.Filter):
                 message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
             if record.stack_info:
                 message = f"{message}\n{record.stack_info}"
-            record.msg = BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(message))
+            record.msg = sanitize_storage(message, diagnostic=True)
             record.args = ()
             record.exc_info = None
             record.exc_text = None
