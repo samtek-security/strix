@@ -15,7 +15,9 @@ if TYPE_CHECKING:
 class ProtectedSessionStorage(Protocol):
     """A storage contract. Method availability does not authenticate the writer."""
 
-    async def add_items(self, items: list[TResponseInputItem]) -> None: ...
+    async def add_items(self, items: list[TResponseInputItem]) -> None:
+        """Append ordinary records. Mailbox delivery must use add_protected_messages."""
+        ...
 
     async def get_items(self, limit: int | None = None) -> list[TResponseInputItem]: ...
 
@@ -30,7 +32,12 @@ class ProtectedSessionStorage(Protocol):
     async def add_protected_messages(
         self, items: list[TResponseInputItem], message_ids: list[str | None]
     ) -> list[TResponseInputItem]:
-        """Commit messages with their delivery markers and return newly inserted items."""
+        """Deliver mailbox items with one stable, nonempty string ID per item.
+
+        The adapter rejects invalid batches before RPC. The writer independently
+        rejects them before mutation. Commit new items and markers together and
+        return only newly delivered items in input order.
+        """
         ...
 
 
