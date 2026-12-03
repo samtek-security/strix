@@ -4,6 +4,7 @@ import asyncio
 import json
 
 from strix.tools.ledger import tools as ledger
+from strix.llm import redaction
 
 
 class _Ctx:
@@ -43,11 +44,13 @@ def _reserve(monkeypatch, tmp_path, client, case_ids):
 
 
 def test_each_lease_carries_the_case_execution_id_the_broker_sent(monkeypatch, tmp_path):
+    monkeypatch.setattr(redaction, "_literal_secrets", set())
     client = _Client({"c1": "ex-agent.v1-tc-0123456789abcdef"})
     out = _reserve(monkeypatch, tmp_path, client, ["c1", "c2"])
     by_case = {lease["case_id"]: lease for lease in out["leases"]}
     assert by_case["c1"]["execution_id"] == "ex-agent.v1-tc-0123456789abcdef"
     assert by_case["c1"]["execution_tag"] == "ab" * 32
+    assert "ab" * 32 in redaction._literal_secrets
     # An older broker sends none, and the lease then carries none.
     assert "execution_id" not in by_case["c2"]
     assert "execution_tag" not in by_case["c2"]

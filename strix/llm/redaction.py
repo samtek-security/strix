@@ -75,6 +75,8 @@ _SENSITIVE_NAMES: frozenset[str] = frozenset(
         "refresh-token",
         "id-token",
         "client-secret",
+        "execution-tag",
+        "x-recon-execution-tag",
         "secret-key",
         "password",
         "passwd",

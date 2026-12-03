@@ -46,6 +46,8 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.llm.redaction import register_secret
+
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +388,7 @@ async def reserve_execution_cases(
             if entry.get("execution_id"):
                 item["execution_id"] = entry["execution_id"]
                 if entry.get("execution_tag"):
+                    register_secret(entry["execution_tag"])
                     item["execution_tag"] = entry["execution_tag"]
             leases.append(item)
     _persist_leases()

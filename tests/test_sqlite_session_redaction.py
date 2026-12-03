@@ -49,6 +49,21 @@ def _output(call_id: str, output: str) -> dict[str, Any]:
     return {"type": "function_call_output", "call_id": call_id, "output": output}
 
 
+async def test_execution_tag_is_absent_from_unsealed_session(tmp_path: Path) -> None:
+    tag = "ab" * 32
+    redaction.register_secret(tag)
+    session = _session(tmp_path)
+    await session.add_items([
+        _call("reserve_execution_cases", "reserve"),
+        _output("reserve", json.dumps({"leases": [{"execution_tag": tag}]})),
+        _call("execute_command", "command", command=f"send {tag}"),
+        _output("command", f"repeated {tag}"),
+    ])
+    stored = await session.get_items()
+    assert tag not in json.dumps(stored)
+    assert tag.encode() not in (tmp_path / "agents.db").read_bytes()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_registered_literals() -> Iterator[None]:
     # register_secret's set is process-global; snapshot and restore it
