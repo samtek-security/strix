@@ -176,3 +176,36 @@ async def test_bad_tag_registry_refuses_resume(tmp_path, monkeypatch, damage):
         redaction._execution_registry_verified = False
         with pytest.raises(ValueError):
             open_agent_session("agent-1", db)
+
+
+@pytest.mark.asyncio
+async def test_fresh_unsealed_write_without_registered_tag(tmp_path, monkeypatch):
+    monkeypatch.setattr(redaction, "_execution_tags", set())
+    tag = "ab" * 32
+    near = tag[:-1]
+    db = tmp_path / "agents.db"
+    session = open_agent_session("agent-1", db)
+    try:
+        await session.add_items([{"role": "user", "content": f"tag={tag} near={near}"}])
+        with sqlite3.connect(db) as conn:
+            raw, = conn.execute("SELECT message_data FROM agent_messages").fetchone()
+        assert tag not in raw
+        assert json.loads(raw)["content"] == f"tag={redaction.REDACTED} near={near}"
+    finally:
+        session.close()
+
+
+@pytest.mark.asyncio
+async def test_fresh_sealed_request_digest_survives(tmp_path):
+    digest = "dc" * 32
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="fresh"):
+        session = open_agent_session("agent-1", db)
+        try:
+            await session.add_items([{"role": "user", "content": json.dumps({"request_digest": digest})}])
+            assert json.loads((await session.get_items())[0]["content"])["request_digest"] == digest
+            with sqlite3.connect(db) as conn:
+                raw, = conn.execute("SELECT message_data FROM agent_messages").fetchone()
+            assert digest not in raw
+        finally:
+            session.close()

@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
@@ -67,6 +68,25 @@ _UNREDACTED_TOOL_NAMES = frozenset(
         "stop_agent",
     }
 )
+
+
+_BARE_BROKER_TAG = re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{64}(?![0-9A-Fa-f])")
+
+
+def _scrub_unsealed_item(value: Any) -> Any:
+    if isinstance(value, str):
+        return _BARE_BROKER_TAG.sub(redaction.REDACTED, value)
+    if isinstance(value, list):
+        return [_scrub_unsealed_item(child) for child in value]
+    if isinstance(value, dict):
+        result = {}
+        for key, child in value.items():
+            safe_key = _scrub_unsealed_item(key)
+            if safe_key in result:
+                raise ValueError("credential redaction would overwrite a session field")
+            result[safe_key] = _scrub_unsealed_item(child)
+        return result
+    return value
 
 
 def _purpose(kind: str, *parts: object) -> str:
@@ -303,7 +323,7 @@ class _PooledConnectionSession(SQLiteSession):
     def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
         sealer = self._session_sealer()
         if sealer is None:
-            super()._insert_items(conn, items)
+            super()._insert_items(conn, [_scrub_unsealed_item(item) for item in items])
             return
         try:
             verify_protected_session_marker(conn, sealer, self._run_id)
