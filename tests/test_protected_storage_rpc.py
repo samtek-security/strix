@@ -166,10 +166,16 @@ async def test_malformed_acknowledgement_disables_adapter(op):
     assert channel.calls == [op]
 
 
-async def test_mailbox_without_delivery_id_refuses_before_writer_call():
-    channel = Channel(None)
+@pytest.mark.parametrize("ids", [["first"], ["first", None], ["first", ""], ["first", 7]])
+async def test_invalid_delivery_ids_refuse_entire_batch(writer, tmp_path, ids):
+    batch = [{"role": "user", "content": value} for value in ["first", "second"]]
+    channel = Channel(writer)
     with pytest.raises(ValueError, match="stable delivery ID"):
-        await ProtectedStorageAdapter(channel).add_protected_messages(
-            [{"role": "user", "content": "one"}], [None]
-        )
+        await ProtectedStorageAdapter(channel).add_protected_messages(batch, ids)
     assert channel.calls == []
+
+    with pytest.raises(ValueError):
+        await writer.add_protected_messages(batch, ids)
+    assert await writer.get_items() == []
+    with closing(sqlite3.connect(tmp_path / "agents.db")) as observer:
+        assert observer.execute("SELECT COUNT(*) FROM sealed_chat_delivery").fetchone() == (0,)

@@ -84,7 +84,9 @@ class ProtectedStorageAdapter:
     async def add_protected_messages(
         self, items: list[TResponseInputItem], message_ids: list[str | None]
     ) -> list[TResponseInputItem]:
-        if len(items) != len(message_ids) or any(not key for key in message_ids):
+        if len(items) != len(message_ids) or any(
+            not isinstance(key, str) or not key for key in message_ids
+        ):
             raise ValueError("each protected message requires a stable delivery ID")
         result = await self._call(
             "protected_add", {"items": items, "message_ids": message_ids}, max_items=len(items)
