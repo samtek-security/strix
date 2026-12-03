@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Run every pinned sandbox tool once in a built image, the way the sandbox runs it: no network, no
+# capabilities, no new privileges, as the pentester user. Download checksums are checked at build
+# time; this proves each tool still starts after the image is slimmed, that ZAP and the Go toolchain
+# are gone, and that the real entrypoint reaches ready in stock and contained mode.
+# Usage: containers/tool-smoke.sh <image>
+set -euo pipefail
+# One local image for every check: never a pull, and no retag mid-run can swap the build.
+image="$(docker image inspect --format '{{.Id}}' "${1:?usage: $0 <image>}")"
+limits=(--network none --cap-drop ALL --security-opt no-new-privileges --user 1000:1000)
+run=(docker run "${limits[@]}")
+status=0
+"${run[@]}" --rm --entrypoint bash "$image" -lc '
+set -u
+fail=0
+check() { name="$1"; shift; if out="$("$@" 2>&1)"; then echo "ok    $name"; else echo "FAIL  $name: $(echo "$out" | tail -n1)"; fail=1; fi; }
+check nmap nmap --version
+check ncat ncat --version
+check sqlmap sqlmap --version
+check nuclei nuclei -version
+check subfinder subfinder -version
+check naabu naabu -version
+check ffuf ffuf -V
+check httpx httpx -version
+check katana katana -version
+check vulnx vulnx version
+check gospider gospider --version
+check interactsh-client interactsh-client -version
+check arjun arjun --help
+check dirsearch dirsearch --version
+check wafw00f wafw00f --version
+check retire retire --version
+check eslint eslint --version
+check js-beautify js-beautify --version
+check ast-grep ast-grep --version
+check sg sg --version
+check tree-sitter tree-sitter --version
+check "tree-sitter parse" sh -c "echo \"let a = 1;\" > /tmp/smoke.js && tree-sitter parse -q /tmp/smoke.js"
+check recon-browser recon-browser --version
+check trufflehog trufflehog --version
+check gitleaks gitleaks version
+check trivy trivy --version
+check wapiti wapiti --version
+check opengrep opengrep --version
+check bandit bandit --version
+check jshint jshint --version
+check caido-cli caido-cli --version
+check jwt_tool test -x "$(command -v jwt_tool)"
+check js_snooper test -x /home/pentester/tools/JS-Snooper/js_snooper.sh
+check jsniper test -x /home/pentester/tools/jsniper.sh/jsniper.sh
+check uv uv --version
+check chromium chromium --version
+check python3 python3 --version
+check node node --version
+check gcc gcc --version
+check caido_api python3 -c "import caido_api"
+check "nuclei templates" test -d /home/pentester/nuclei-templates
+if command -v zaproxy >/dev/null 2>&1 || dpkg -s zaproxy >/dev/null 2>&1; then echo "FAIL  zaproxy is still installed"; fail=1; else echo "ok    zaproxy absent"; fi
+if command -v go >/dev/null 2>&1; then echo "FAIL  the Go toolchain is still installed"; fail=1; else echo "ok    go absent"; fi
+exit $fail' || status=1
+
+# The entrypoint must reach ready offline. Contained mode gets a throwaway gateway CA, added to a
+# copy of the image's system bundle, as the engine provides both. The files go in with docker cp, so
+# a remote daemon works too. Only containers this run created are inspected or removed.
+work="$(mktemp -d)"
+ids=()
+trap '[ ${#ids[@]} -eq 0 ] || docker rm -f "${ids[@]}" >/dev/null 2>&1; rm -rf "$work"' EXIT
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=smoke-gateway-ca \
+  -addext basicConstraints=critical,CA:TRUE -keyout "$work/ca.key" -out "$work/recon-egress-ca.pem" 2>/dev/null
+"${run[@]}" --rm --entrypoint cat "$image" /etc/ssl/certs/ca-certificates.crt > "$work/ca-certificates.crt"
+cat "$work/recon-egress-ca.pem" >> "$work/ca-certificates.crt"
+mkdir -m 0755 "$work/recon-ca" && mv "$work/recon-egress-ca.pem" "$work/recon-ca/"
+chmod 0444 "$work/recon-ca/recon-egress-ca.pem" "$work/ca-certificates.crt"
+contained=(-e RECON_EGRESS_UPSTREAM=http://gateway:8888)
+# start <files> <args...>: create a container with the given CA files copied in and start it. files
+# is none, ca (the CA alone), or trusted (the CA and the bundle that trusts it).
+start() {
+  files="$1"; shift
+  id="$(docker create "${limits[@]}" "$@" "$image" tail -f /dev/null)" || return 1
+  ids+=("$id")
+  if [ "$files" != none ]; then docker cp "$work/recon-ca" "$id:/recon-ca" >/dev/null || return 1; fi
+  if [ "$files" = trusted ]; then docker cp "$work/ca-certificates.crt" "$id:/etc/ssl/certs/ca-certificates.crt" >/dev/null || return 1; fi
+  docker start "$id" >/dev/null
+}
+# ready: wait for the ready marker; false once the container stops.
+ready() {
+  for _ in $(seq 1 60); do
+    if docker exec "$id" test -f /tmp/recon-agent-ready 2>/dev/null; then return 0; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]; then return 1; fi
+    sleep 1
+  done
+  return 1
+}
+boot() {
+  mode="$1"; files="$2"; shift 2
+  # The engine runs the sandbox with this command after the entrypoint.
+  if ! start "$files" "$@"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
+  if ! ready; then echo "FAIL  entrypoint not ready ($mode): $(docker logs "$id" 2>&1 | tail -n1)"; return 1; fi
+  echo "ok    entrypoint ready ($mode)"
+}
+# refuse: contained startup without a CA the system bundle trusts must stop before ready.
+refuse() {
+  mode="$1"; files="$2"; want="$3"
+  if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
+  if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
+  # A refusal is a confirmed stop with a nonzero exit; anything else, a failed inspect included, fails.
+  state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || state=""
+  case "$state" in
+    "exited 0"|"") echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
+    "exited "*) ;;
+    *) echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
+  esac
+  # Copy the directory successfully before checking absence: a copy error proves nothing.
+  marker_dir="$(mktemp -d "$work/marker.XXXXXX")" || return 1
+  if ! docker cp "$id:/tmp/." "$marker_dir" >/dev/null 2>&1; then
+    echo "FAIL  entrypoint ($mode): could not check ready marker"; return 1
+  fi
+  if [ -e "$marker_dir/recon-agent-ready" ] || [ -L "$marker_dir/recon-agent-ready" ]; then
+    echo "FAIL  entrypoint ($mode) signalled ready before it stopped"; return 1
+  fi
+  if ! docker logs "$id" 2>&1 | grep -qF "$want"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
+  echo "ok    entrypoint refused ($mode)"
+}
+boot stock none || status=1
+if boot contained trusted "${contained[@]}"; then
+  # Contained mode must route through the gateway, not the in-sandbox Caido.
+  if docker exec "$id" grep -qx 'export http_proxy=http://gateway:8888' /var/lib/recon-sandbox/proxy.sh; then
+    echo "ok    contained proxy is the gateway"
+  else
+    echo "FAIL  contained proxy is not the gateway"; status=1
+  fi
+else
+  status=1
+fi
+refuse "contained, no CA" none "gateway CA is missing" || status=1
+refuse "contained, untrusted CA" ca "does not trust the egress gateway CA" || status=1
+exit $status

@@ -1,9 +1,36 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 # Digest recut after I8(b) engine-image rebuild. kali-rolling is a moving distro;
 # the digest freezes the base used for THIS sandbox image.
+# Go tools are built in their own stage on the same pinned base, so the Go toolchain and its
+# module and build caches never reach the sandbox image. Only the binaries are copied in.
+FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd08dfd328c076224a552e7332a3 AS gobuilder
+RUN apt-get update && \
+    apt-get install -y kali-archive-keyring && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends golang-go git ca-certificates
+ENV GOBIN=/out/bin
+RUN mkdir -p /out/bin && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/jaeles-project/gospider@v1.1.6 && \
+    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1
+
 FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd08dfd328c076224a552e7332a3
 
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
+
+# Packages install no documentation, man pages or non-English translations, so no layer carries
+# them. Each package's copyright file is still installed, as the image is redistributed.
+RUN printf '%s\n' \
+        'path-exclude=/usr/share/doc/*' \
+        'path-include=/usr/share/doc/*/copyright' \
+        'path-exclude=/usr/share/man/*' \
+        'path-exclude=/usr/share/info/*' \
+        'path-exclude=/usr/share/locale/*' \
+        'path-include=/usr/share/locale/en*' \
+        'path-include=/usr/share/locale/locale.alias' \
+        > /etc/dpkg/dpkg.cfg.d/01-recon-slim
 
 RUN apt-get update && \
     apt-get install -y kali-archive-keyring && \
@@ -24,13 +51,12 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     wget curl git vim nano unzip tar \
     apt-transport-https ca-certificates gnupg lsb-release \
-    build-essential software-properties-common \
-    gcc libc6-dev pkg-config libpcap-dev libssl-dev \
-    python3 python3-pip python3-dev python3-venv python3-setuptools \
-    golang-go \
+    software-properties-common \
+    gcc libc6-dev \
+    python3 python3-pip python3-venv python3-setuptools \
     net-tools dnsutils whois \
     jq parallel ripgrep grep \
-    less man-db procps htop \
+    less procps htop \
     iproute2 iputils-ping netcat-traditional \
     nmap ncat ndiff \
     sqlmap nuclei subfinder naabu ffuf \
@@ -79,16 +105,29 @@ RUN set -eux; \
     install -m 0755 /tmp/uv /usr/local/bin/uv 2>/dev/null || install -m 0755 /tmp/uv-*/uv /usr/local/bin/uv; \
     rm -rf /tmp/uv.tgz /tmp/uv /tmp/uv-*
 
+# tree-sitter CLI 0.27.0 as a checksummed release binary. The npm package is only a wrapper that
+# downloads this binary at install time, and left none in the image (recon#2142).
+RUN set -eux; \
+    case "$(uname -m)" in \
+        x86_64) TS_ARCH="x64"; TS_SHA="20a1f39ec1c45f2211492dcb8881c802b643b554bb196869a29ac3778277fa77" ;; \
+        aarch64|arm64) TS_ARCH="arm64"; TS_SHA="3a35a2dd961ad842384e982c75daf792c01d1a67e442fc3914d4de37bd8a59cb" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/tree-sitter.gz "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.0/tree-sitter-linux-${TS_ARCH}.gz"; \
+    echo "${TS_SHA}  /tmp/tree-sitter.gz" | sha256sum -c; \
+    gunzip -c /tmp/tree-sitter.gz > /tmp/tree-sitter; \
+    install -m 0755 /tmp/tree-sitter /usr/local/bin/tree-sitter; \
+    rm -f /tmp/tree-sitter /tmp/tree-sitter.gz; \
+    curl -fsSL -o /tmp/tree-sitter-LICENSE "https://raw.githubusercontent.com/tree-sitter/tree-sitter/v0.27.0/LICENSE"; \
+    echo "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78  /tmp/tree-sitter-LICENSE" | sha256sum -c; \
+    install -D -m 0644 /tmp/tree-sitter-LICENSE /usr/share/doc/tree-sitter-cli/LICENSE; \
+    rm -f /tmp/tree-sitter-LICENSE; \
+    tree-sitter --version
+
 USER pentester
 WORKDIR /tmp
 
-RUN go install -v github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
-    go install -v github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
-    go install -v github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
-    go install -v github.com/jaeles-project/gospider@v1.1.6 && \
-    go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1 && \
-    go clean -cache -modcache && \
-    rm -rf /home/pentester/.cache/go-build /home/pentester/go/pkg
+COPY --from=gobuilder --chown=pentester:pentester /out/bin/ /home/pentester/go/bin/
 
 # nuclei-templates v10.4.8 (2026-08-24) — checksummed GitHub archive (no -update-templates).
 RUN set -eux; \
@@ -116,9 +155,10 @@ RUN npm install -g retire@5.7.0 && \
     npm install -g eslint@10.10.0 && \
     npm install -g js-beautify@2.0.3 && \
     npm install -g @ast-grep/cli@0.45.3 && \
-    npm install -g tree-sitter-cli@0.27.0 && \
     npm install -g agent-browser@0.26.0 && \
-    npm cache clean --force
+    npm cache clean --force && \
+    sg="$(find /home/pentester/.npm-global/lib/node_modules/@ast-grep -type f -name sg | head -n1)" && \
+    if [ -n "$sg" ] && cmp -s "$sg" "$(dirname "$sg")/ast-grep"; then ln -sf ast-grep "$sg"; fi
 
 # Rebrand shim: the always-loaded agent_browser skill (skills/tooling/agent_browser.md,
 # injected into EVERY agent prompt) drives the CLI as `recon-browser`, but the upstream
@@ -142,6 +182,7 @@ RUN set -eux; \
         url="$1"; dest="$2"; sha="$3"; \
         git clone --no-checkout "${url}" "${dest}"; \
         git -C "${dest}" checkout --detach "${sha}"; \
+        rm -rf "${dest}/.git"; \
     }; \
     pin_clone https://github.com/tree-sitter/tree-sitter-java.git "${TS_PARSER_DIR}/tree-sitter-java" e10607b45ff745f5f876bfa3e94fbcc6b44bdc11; \
     pin_clone https://github.com/tree-sitter/tree-sitter-javascript.git "${TS_PARSER_DIR}/tree-sitter-javascript" 58404d8cf191d69f2674a8fd507bd5776f46cb11; \
@@ -157,7 +198,7 @@ RUN set -eux; \
     if [ -d "${TS_PARSER_DIR}/tree-sitter-typescript/tsx" ]; then \
         ln -sfn "${TS_PARSER_DIR}/tree-sitter-typescript/tsx" "${TS_PARSER_DIR}/tree-sitter-typescript-tsx"; \
     fi; \
-    tree-sitter init-config >/dev/null 2>&1 || true; \
+    tree-sitter init-config >/dev/null; \
     TS_CONFIG="/home/pentester/.config/tree-sitter/config.json"; \
     mkdir -p "$(dirname "${TS_CONFIG}")"; \
     [ -f "${TS_CONFIG}" ] || printf '{}\n' > "${TS_CONFIG}"; \
@@ -202,11 +243,6 @@ RUN set -eux; \
     tar -xzf /tmp/gitleaks.tgz -C /tmp; \
     install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks; \
     rm -f /tmp/gitleaks /tmp/gitleaks.tgz
-
-RUN apt-get update && \
-    apt-get install -y zaproxy && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \
     ARCH="$(uname -m)"; \
