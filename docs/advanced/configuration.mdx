@@ -5,6 +5,12 @@ description: "Environment variables for Strix"
 
 Configure Strix using environment variables or a config file.
 
+## Upgrading Recon sealed sessions
+
+After upgrading, start a fresh session if an in-flight sealed session lacks an authenticated execution-tag registry.
+Strix refuses to resume that session and preserves its existing history.
+Use a new session directory and retain the old directory for its records.
+
 ## LLM Configuration
 
 <ParamField path="STRIX_LLM" type="string" required>
