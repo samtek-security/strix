@@ -17,13 +17,15 @@ check() { name="$1"; shift; if out="$("$@" 2>&1)"; then echo "ok    $name"; else
 for doc in caido-cli/NOTICE gitleaks/LICENSE opengrep/LICENSE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
     check "$doc" test -s "/usr/share/doc/$doc"
 done
-# A notice must describe the binary that ships: one whole version number the tool reports has to equal
-# its VERSION exactly, so 8.30.10 never passes for 8.30.1.
+# A notice must describe the binary that ships: one whole version the tool reports, prerelease and
+# build suffixes included, has to equal its VERSION exactly. So 8.30.10 and 8.30.1-rc.1 never pass
+# for 8.30.1.
 notice() {
     tool="$1"; shift; out=""
     want="$(cat "/usr/share/doc/$tool/VERSION" 2>/dev/null)"
     if [ -n "$want" ] && out="$("$@" 2>&1)" \
-        && printf "%s\n" "$out" | grep -oE "[0-9]+(\.[0-9]+)+" | grep -qxF -- "$want"; then
+        && printf "%s\n" "$out" | grep -oE "[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.-]*[0-9A-Za-z])?(\+[0-9A-Za-z.-]*[0-9A-Za-z])?" \
+            | grep -qxF -- "$want"; then
         echo "ok    $tool notice matches $want"
     else
         echo "FAIL  $tool notice: VERSION ${want:-missing}, binary reports $(printf "%s\n" "$out" | head -n1)"; fail=1
