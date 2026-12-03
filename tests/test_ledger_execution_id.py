@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from strix.llm import redaction
 from strix.tools.ledger import tools as ledger
@@ -35,7 +35,11 @@ class _Client:
 
 
 def _reserve(monkeypatch, tmp_path, client, case_ids):
-    monkeypatch.setattr(ledger, "_verified_sealed_session", AsyncMock(return_value=True))
+    session = MagicMock()
+    session.register_execution_tags.side_effect = lambda tags: [
+        redaction.register_execution_tag(tag) for tag in tags
+    ]
+    monkeypatch.setattr(ledger, "_verified_sealed_session", AsyncMock(return_value=session))
     monkeypatch.setattr(ledger, "_get_agent_client", lambda _ctx: client)
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
     args = {"revision_id": "rev-1", "revision_num": 1, "case_ids": case_ids, "objective": "verify"}

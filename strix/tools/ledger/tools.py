@@ -46,7 +46,6 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
-from strix.llm.redaction import register_execution_tag
 
 
 logger = logging.getLogger(__name__)
@@ -147,29 +146,29 @@ def _ctx_dict(ctx: RunContextWrapper) -> dict[str, Any]:
     return inner
 
 
-async def _verified_sealed_session(ctx: RunContextWrapper) -> bool:
-    from strix.core.agents import AgentCoordinator
-    from strix.core.sessions import _PooledConnectionSession, verify_protected_session_marker
+async def _verified_sealed_session(ctx: RunContextWrapper) -> Any:
+    from strix.core.agents import AgentCoordinator  # noqa: PLC0415
+    from strix.core.sessions import _PooledConnectionSession, verify_protected_session_marker  # noqa: PLC0415
 
     inner = _ctx_dict(ctx)
     coordinator = inner.get("coordinator")
     agent_id = inner.get("agent_id")
     if not isinstance(coordinator, AgentCoordinator) or not isinstance(agent_id, str):
-        return False
+        return None
     try:
         async with coordinator._lock:
             runtime = coordinator.runtimes.get(agent_id)
             session = runtime.session if runtime else None
             if not isinstance(session, _PooledConnectionSession) or session.session_id != agent_id:
-                return False
+                return None
             sealer = session._session_sealer()
             if sealer is None:
-                return False
+                return None
             with session._locked_connection() as conn:
                 verify_protected_session_marker(conn, sealer, session._run_id)
-            return True
-    except Exception:
-        return False
+            return session
+    except Exception:  # noqa: BLE001 - a verification error must deny the lease
+        return None
 
 
 def _broker_config(inner: dict[str, Any]) -> dict[str, str]:
@@ -371,7 +370,8 @@ async def reserve_execution_cases(
     """
     if not isinstance(case_ids, list) or not case_ids:
         return _fail("case_ids must be a non-empty list")
-    if not await _verified_sealed_session(ctx):
+    session = await _verified_sealed_session(ctx)
+    if session is None:
         return _fail("execution leases require a verified sealed agent session")
     client = _get_agent_client(ctx)
     if client is None:
@@ -391,6 +391,12 @@ async def reserve_execution_cases(
     except _exc_match() as exc:
         code = getattr(exc, "code", "") or ""
         return _fail(str(exc), code=code, lease_id=lease_id)
+    tags = [entry["execution_tag"] for entry in data.get("cases", [])
+            if isinstance(entry, dict) and entry.get("execution_id") and entry.get("execution_tag")]
+    try:
+        session.register_execution_tags(tags)
+    except Exception:  # noqa: BLE001 - do not release a tag if persistence failed
+        return _fail("execution tag registry unavailable", lease_id=lease_id)
     leases: list[dict[str, Any]] = []
     acquired_at = ""
     with _lease_cache_lock:
@@ -415,7 +421,6 @@ async def reserve_execution_cases(
             if entry.get("execution_id"):
                 item["execution_id"] = entry["execution_id"]
                 if entry.get("execution_tag"):
-                    register_execution_tag(entry["execution_tag"])
                     item["execution_tag"] = entry["execution_tag"]
             leases.append(item)
     _persist_leases()

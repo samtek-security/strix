@@ -158,7 +158,7 @@ async def test_session_ciphertext_cannot_be_moved_to_another_row(tmp_path):
 async def test_sealer_failure_does_not_store_partial_plaintext(tmp_path):
     class Failing(Sealer):
         def seal(self, _purpose, _payload):
-            if _purpose.startswith("session-key-check:"):
+            if _purpose.startswith(("session-key-check:", "execution-tags:")):
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 
@@ -221,7 +221,7 @@ async def test_failed_session_write_keeps_sealed_mailbox(tmp_path):
 async def test_failed_memory_session_write_rolls_back():
     class Failing(Sealer):
         def seal(self, _purpose, _payload):
-            if _purpose.startswith("session-key-check:"):
+            if _purpose.startswith(("session-key-check:", "execution-tags:")):
                 return super().seal(_purpose, _payload)
             raise RuntimeError("sealer unavailable")
 

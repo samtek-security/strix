@@ -3,13 +3,14 @@
 
 import json
 import os
+import sqlite3
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from strix.core.agents import AgentCoordinator
-from strix.core.sealed_state import protect_state
-from strix.core.sessions import open_agent_session
+from strix.core.sealed_state import protect_state, seal_bytes
+from strix.core.sessions import _purpose, open_agent_session
 from strix.llm import redaction
 from strix.tools.ledger import tools as ledger
 
@@ -92,6 +93,41 @@ async def test_sealed_session_keeps_tag_encrypted_across_restart(tmp_path, monke
         )
         session.close()
         assert tag.encode() not in db.read_bytes()
+        redaction._execution_tags.clear()
+        redaction._execution_registry_verified = False
         session = open_agent_session("agent-1", db)
+        assert redaction.redact_literals_only(tag) == redaction.REDACTED
         assert tag in json.dumps(await session.get_items())
         session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["missing", "invalid", "incomplete"])
+async def test_bad_tag_registry_refuses_resume(tmp_path, monkeypatch, damage):
+    client = Client()
+    monkeypatch.setattr(ledger, "_get_agent_client", lambda _: client)
+    monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
+    monkeypatch.setattr(redaction, "_execution_tags", set())
+    key = Sealer()
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, key, run_id="run-1"):
+        coordinator = AgentCoordinator()
+        session = open_agent_session("agent-1", db)
+        await coordinator.attach_runtime("agent-1", session=session)
+        result = await reserve(Ctx(coordinator))
+        await session.add_items(
+            [{"type": "function_call_output", "call_id": "c", "output": json.dumps(result)}]
+        )
+        session.close()
+        with sqlite3.connect(db) as conn:
+            if damage == "missing":
+                conn.execute("DELETE FROM sealed_execution_tags")
+            elif damage == "invalid":
+                conn.execute("UPDATE sealed_execution_tags SET payload=?", (b"invalid",))
+            else:
+                payload = seal_bytes(key, _purpose("execution-tags", "run-1"), b"[]")
+                conn.execute("UPDATE sealed_execution_tags SET payload=?", (payload,))
+        redaction._execution_tags.clear()
+        redaction._execution_registry_verified = False
+        with pytest.raises(ValueError):
+            open_agent_session("agent-1", db)

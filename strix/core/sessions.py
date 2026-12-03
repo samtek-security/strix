@@ -85,6 +85,56 @@ def verify_protected_session_marker(
         raise ValueError("invalid protected session key marker")
 
 
+def _create_execution_tag_registry(
+    conn: sqlite3.Connection, sealer: StateSealer, run_id: str
+) -> None:
+    conn.execute(
+        "CREATE TABLE sealed_execution_tags "
+        "(id INTEGER PRIMARY KEY CHECK (id=1), payload BLOB NOT NULL)"
+    )
+    payload = seal_bytes(sealer, _purpose("execution-tags", run_id), b"[]")
+    conn.execute("INSERT INTO sealed_execution_tags VALUES (1, ?)", (payload,))
+
+
+def _read_execution_tag_registry(
+    conn: sqlite3.Connection, sealer: StateSealer, run_id: str
+) -> list[str]:
+    row = conn.execute("SELECT payload FROM sealed_execution_tags WHERE id=1").fetchone()
+    if row is None:
+        raise ValueError("execution tag registry is missing")
+    tags = json.loads(open_bytes(sealer, _purpose("execution-tags", run_id), row[0]))
+    if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+        raise ValueError("invalid execution tag registry")
+    if len(tags) != len(set(tags)):
+        raise ValueError("invalid execution tag registry")
+    return tags
+
+
+def _session_execution_tags(value: Any, depth: int = 0) -> set[str]:
+    if depth > 64:
+        raise ValueError("session history is too deeply nested")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return set()
+        if isinstance(value, str):
+            return set()
+    if isinstance(value, dict):
+        tags: set[str] = set()
+        for key, item in value.items():
+            if key in {"execution_tag", "execution-tag", "x-recon-execution-tag"}:
+                if not isinstance(item, str):
+                    raise ValueError("invalid execution tag in session")
+                tags.add(item)
+            else:
+                tags.update(_session_execution_tags(item, depth + 1))
+        return tags
+    if isinstance(value, list):
+        return set().union(*(_session_execution_tags(item, depth + 1) for item in value))
+    return set()
+
+
 def _verify_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         marked = conn.execute(
@@ -113,6 +163,7 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
                     "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
                 )
                 conn.execute("INSERT INTO sealed_state VALUES (2, ?)", (marker,))
+                _create_execution_tag_registry(conn, sealer, run_id)
         try:
             os.link(temporary, path)
         except FileExistsError:
@@ -157,6 +208,7 @@ class _PooledConnectionSession(SQLiteSession):
                     "CREATE TABLE sealed_state (version INTEGER NOT NULL, marker BLOB NOT NULL)"
                 )
                 conn.execute("INSERT INTO sealed_state VALUES (2, ?)", (marker,))
+                _create_execution_tag_registry(conn, sealer, self._run_id)
                 conn.commit()
             elif sealer is not None:
                 verify_protected_session_marker(conn, sealer, self._run_id)
@@ -174,6 +226,49 @@ class _PooledConnectionSession(SQLiteSession):
                     "PRIMARY KEY (session_id, message_hash))"
                 )
                 conn.commit()
+
+        if self._bound_sealer is not None:
+            self._restore_execution_tags()
+
+    def _restore_execution_tags(self) -> None:
+        sealer = self._session_sealer()
+        if sealer is None:
+            raise ValueError("execution tag registry requires a sealed session")
+        with self._locked_connection() as conn:
+            verify_protected_session_marker(conn, sealer, self._run_id)
+            tags = set(_read_execution_tag_registry(conn, sealer, self._run_id))
+            rows = conn.execute(
+                "SELECT id, session_id, message_data FROM agent_messages"
+            ).fetchall()
+            for row_id, session_id, raw in rows:
+                item = _open_session_item(sealer, self._run_id, session_id, row_id, raw)
+                if not _session_execution_tags(item).issubset(tags):
+                    raise ValueError("execution tag registry is incomplete")
+            for tag in tags:
+                redaction.register_execution_tag(tag)
+            redaction.mark_execution_registry_verified()
+
+    def register_execution_tags(self, tags: list[str]) -> None:
+        sealer = self._session_sealer()
+        if sealer is None:
+            raise ValueError("execution tags require a sealed session")
+        with self._locked_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                verify_protected_session_marker(conn, sealer, self._run_id)
+                known = _read_execution_tag_registry(conn, sealer, self._run_id)
+                for tag in tags:
+                    redaction.register_execution_tag(tag)
+                value = seal_bytes(
+                    sealer,
+                    _purpose("execution-tags", self._run_id),
+                    json.dumps(sorted(set(known) | set(tags))).encode(),
+                )
+                conn.execute("UPDATE sealed_execution_tags SET payload=? WHERE id=1", (value,))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
     def _session_sealer(self) -> StateSealer | None:
         binding = binding_for(Path(self.db_path))

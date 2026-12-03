@@ -42,7 +42,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -131,6 +131,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 _literal_secrets: set[str] = set()
 _execution_tags: set[str] = set()
 _execution_tags_lock = threading.Lock()
+_execution_registry_verified = False
 _hex_run = re.compile(r"[0-9a-f]{64,}")
 _preserve_sealed_execution_tags = contextvars.ContextVar(
     "preserve_sealed_execution_tags", default=False
@@ -138,7 +139,7 @@ _preserve_sealed_execution_tags = contextvars.ContextVar(
 
 
 @contextlib.contextmanager
-def preserve_sealed_execution_tags():
+def preserve_sealed_execution_tags() -> Iterator[None]:
     token = _preserve_sealed_execution_tags.set(True)
     try:
         yield
@@ -154,9 +155,18 @@ def register_execution_tag(value: str) -> None:
         _execution_tags.add(value)
 
 
+def mark_execution_registry_verified() -> None:
+    global _execution_registry_verified  # noqa: PLW0603
+    with _execution_tags_lock:
+        _execution_registry_verified = True
+
+
 def _scrub_execution_tags(text: str) -> str:
     if _preserve_sealed_execution_tags.get():
         return text
+    with _execution_tags_lock:
+        if _execution_registry_verified and not _execution_tags:
+            return text
 
     def scrub(match: re.Match[str]) -> str:
         run = match.group()
