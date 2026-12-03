@@ -403,10 +403,13 @@ async def record_execution_verdict(
             block_code=block_code,
             artifact_ids=artifact_ids,
         )
-    except _exc_match():
-        return _fail("broker request failed")
+    except _exc_match() as exc:
+        code = getattr(exc, "code", None)
+        if code in ("lease_expired", "stale_generation"):
+            return _fail("broker rejected verdict", code=code)
+        return _fail("verdict outcome unknown; reconcile before retrying")
     if not _safe_broker_reply(data):
-        return _fail("broker response refused")
+        return _fail("broker response refused; verdict outcome unknown; reconcile before retrying")
     with _lease_cache_lock:
         _lease_cache.pop(lease_id, None)
     _persist_leases()

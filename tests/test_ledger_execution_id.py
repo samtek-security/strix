@@ -16,19 +16,19 @@ from strix.tools.ledger import tools as ledger
 SYNTHETIC_TAG = "ab" * 32
 
 
-def assert_refusal_at_sinks(run_dir, output, reason):
-    assert json.loads(output) == {"success": False, "error": reason}
+def assert_refusal_at_sinks(run_dir, tool, args, reason):
+    db = run_dir / "agents.db"
     close_log = setup_scan_logging(run_dir)
     try:
+        output = asyncio.run(tool.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args)))
+        assert json.loads(output) == {"success": False, "error": reason}
         logging.getLogger("strix.test").info("%s", output)
+        session = open_agent_session("fixture", db)
+        item = {"type": "function_call_output", "call_id": "call-1", "output": output}
+        asyncio.run(session.add_items([item]))
     finally:
         close_log()
     assert reason in (run_dir / "reconcore.log").read_text()
-
-    db = run_dir / "agents.db"
-    session = open_agent_session("fixture", db)
-    item = {"type": "function_call_output", "call_id": "call-1", "output": output}
-    asyncio.run(session.add_items([item]))
     with sqlite3.connect(db) as conn:
         rows = conn.execute("SELECT message_data FROM agent_messages").fetchall()
         assert len(rows) == 1
@@ -60,14 +60,13 @@ def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
     case_ids = ["c1", "c2"]
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
     args = {"revision_id": "rev-1", "revision_num": 1, "case_ids": case_ids, "objective": "verify"}
-    out = asyncio.run(
-        ledger.reserve_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args))
+    assert_refusal_at_sinks(
+        tmp_path, ledger.reserve_execution_cases, args, "execution lease acquisition is disabled"
     )
     lookup.assert_not_called()
     client.reserve.assert_not_called()
     assert not client.mock_calls
     assert leases == []
-    assert_refusal_at_sinks(tmp_path, out, "execution lease acquisition is disabled")
     assert not (tmp_path / "leases.json").exists()
 
 
@@ -92,7 +91,34 @@ def test_tag_bearing_reply_refused_before_storage(operation, monkeypatch, tmp_pa
             verdict="passed",
             digest="fixture",
         )
-    out = asyncio.run(getattr(ledger, operation).on_invoke_tool(_Ctx(), json.dumps(args)))
+    reason = "broker response refused"
+    if operation == "record_execution_verdict":
+        reason += "; verdict outcome unknown; reconcile before retrying"
+    assert_refusal_at_sinks(tmp_path, getattr(ledger, operation), args, reason)
     assert len(client.mock_calls) == 1
     persist.assert_not_called()
-    assert_refusal_at_sinks(tmp_path, out, "broker response refused")
+
+
+@pytest.mark.parametrize("code", ["lease_expired", "stale_generation", SYNTHETIC_TAG])
+def test_verdict_error_exposes_only_known_codes(monkeypatch, code):
+    exc = RuntimeError(SYNTHETIC_TAG)
+    exc.code = code
+    client = Mock()
+    client.finalize.side_effect = exc
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    monkeypatch.setattr(ledger, "_exc_match", lambda: (RuntimeError,))
+    args = {
+        "revision_id": "r1",
+        "revision_num": 1,
+        "case_id": "c1",
+        "lease_id": "l1",
+        "generation": 1,
+        "outcome": "verdict",
+        "verdict": "passed",
+        "digest": "fixture",
+    }
+    out = asyncio.run(ledger.record_execution_verdict.on_invoke_tool(_Ctx(), json.dumps(args)))
+    assert SYNTHETIC_TAG not in out
+    result = json.loads(out)
+    assert result["success"] is False
+    assert result.get("code") == (None if code == SYNTHETIC_TAG else code)
