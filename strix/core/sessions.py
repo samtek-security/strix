@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
@@ -70,12 +69,9 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
-_BARE_BROKER_TAG = re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{64}(?![0-9A-Fa-f])")
-
-
 def _scrub_unsealed_item(value: Any) -> Any:
     if isinstance(value, str):
-        return _BARE_BROKER_TAG.sub(redaction.REDACTED, value)
+        return redaction.redact_execution_tags(value)
     if isinstance(value, list):
         return [_scrub_unsealed_item(child) for child in value]
     if isinstance(value, dict):
@@ -127,11 +123,13 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
 class _PooledConnectionSession(SQLiteSession):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
+        session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
+        if redaction.redact_execution_tags(session_id) != session_id:
+            raise ValueError("invalid session identifier")
         self._bound_binding = binding_for(Path(db_path))
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
         self._run_id = self._bound_binding[1] if self._bound_binding else ""
         if self._bound_sealer is not None and str(db_path) != ":memory:":
-            session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
             with fresh_session(Path(db_path), session_id) as first:
                 if first:
                     _prepare_protected_db(Path(db_path), self._bound_sealer, self._run_id)
@@ -204,7 +202,7 @@ class _PooledConnectionSession(SQLiteSession):
 
     async def add_items(self, items: list[TResponseInputItem]) -> None:
         self._session_sealer()
-        await super().add_items(await self._redact_for_storage(items))
+        await super().add_items(await self._redact_items(items))
 
     def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
         sealer = self._session_sealer()
@@ -330,7 +328,7 @@ class _PooledConnectionSession(SQLiteSession):
         sealer = self._session_sealer()
         if sealer is None:
             raise ValueError("session is not protected")
-        items = await self._redact_for_storage(items)
+        items = await self._redact_items(items)
 
         def replace() -> None:
             with self._locked_connection() as conn:
@@ -359,7 +357,7 @@ class _PooledConnectionSession(SQLiteSession):
         sealer = self._session_sealer()
         if sealer is None or len(items) != len(message_ids):
             raise ValueError("protected message batch is invalid")
-        items = await self._redact_for_storage(items)
+        items = await self._redact_items(items)
 
         def add() -> list[TResponseInputItem]:
             inserted = []
@@ -403,7 +401,7 @@ class _PooledConnectionSession(SQLiteSession):
     ) -> list[TResponseInputItem]:
         if self._session_sealer() is not None or len(items) != len(message_ids):
             raise ValueError("mailbox message batch is invalid")
-        items = await self._redact_for_storage(items)
+        items = await self._redact_items(items)
 
         def add() -> list[TResponseInputItem]:
             inserted = []
@@ -427,14 +425,6 @@ class _PooledConnectionSession(SQLiteSession):
             return inserted
 
         return await asyncio.to_thread(add)
-
-    async def _redact_for_storage(
-        self, items: list[TResponseInputItem]
-    ) -> list[TResponseInputItem]:
-        if self._session_sealer() is not None:
-            with redaction.preserve_sealed_execution_tags():
-                return await self._redact_items(items)
-        return await self._redact_items(items)
 
     async def _redact_items(self, items: list[TResponseInputItem]) -> list[TResponseInputItem]:
         unredacted_call_ids = await self._unredacted_call_ids(items)

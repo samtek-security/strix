@@ -1,6 +1,7 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Lease issuance requires the actual agent session to be sealed."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -99,18 +100,24 @@ async def test_sealed_reopen_preserves_history_and_withholds_tag(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_fresh_unsealed_write_without_registered_tag(tmp_path, monkeypatch):
-    monkeypatch.setattr(redaction, "_execution_tags", set())
-    tag = "ab" * 32
+async def test_fresh_unsealed_write_without_registered_tag(tmp_path):
+    tag = "rtag1_4c00c1c02ba71ba466ecae7493fd7aaf549fb1ef773f59c6346986d3ed10a0ca"
+    digest = hashlib.sha256(b"offline request").hexdigest()
     near = tag[:-1]
     db = tmp_path / "agents.db"
+    with pytest.raises(ValueError, match="invalid session identifier"):
+        open_agent_session(tag, db)
     session = open_agent_session("agent-1", db)
     try:
-        await session.add_items([{"role": "user", "content": f"tag={tag} near={near}"}])
+        item = {"role": "user", "content": f"tag={tag} near={near}", "request_digest": digest}
+        await session.add_items([item])
         with sqlite3.connect(db) as conn:
-            raw, = conn.execute("SELECT message_data FROM agent_messages").fetchone()
-        assert tag not in raw
-        assert json.loads(raw)["content"] == f"tag={redaction.REDACTED} near={near}"
+            rows = conn.execute("SELECT message_data FROM agent_messages").fetchall()
+            assert tag not in "\n".join(conn.iterdump())
+        assert len(rows) == 1
+        stored = json.loads(rows[0][0])
+        assert stored["content"] == f"tag={redaction.REDACTED} near={near}"
+        assert stored["request_digest"] == digest
     finally:
         session.close()
 
@@ -145,3 +152,14 @@ async def test_runner_refuses_existing_state_before_reading_or_logging(tmp_path,
         await runner.run_strix_scan(scan_config={}, scan_id="existing", image="unused")
     assert list(state.iterdir()) == [db]
     assert db.read_bytes() == b"synthetic retained history"
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_orphaned_sidecar_blocks_fresh_sealed_open(tmp_path, suffix):
+    db = tmp_path / "agents.db"
+    sidecar = tmp_path / (db.name + suffix)
+    sidecar.write_bytes(b"prior state")
+    with protect_state(tmp_path, Sealer(), run_id="fresh"), pytest.raises(ValueError, match="resume"):
+        open_agent_session("root", db)
+    assert not db.exists()
+    assert sidecar.read_bytes() == b"prior state"

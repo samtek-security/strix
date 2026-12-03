@@ -37,12 +37,10 @@ subscription-backend access token) is redacted even when it matches no shape.
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import json
 import logging
 import re
-import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -129,61 +127,11 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # Exact literal secrets registered at config time (the configured api_key, the
 # subscription-backend access token), redacted even when they match no shape.
 _literal_secrets: set[str] = set()
-_execution_tags: set[str] = set()
-_execution_tags_lock = threading.Lock()
-_execution_registry_verified = False
-_hex_run = re.compile(r"[0-9a-f]{64,}")
-_preserve_sealed_execution_tags = contextvars.ContextVar(
-    "preserve_sealed_execution_tags", default=False
-)
+_EXECUTION_TAG = re.compile(r"rtag1_[0-9a-f]{64}")
 
 
-@contextlib.contextmanager
-def preserve_sealed_execution_tags() -> Iterator[None]:
-    token = _preserve_sealed_execution_tags.set(True)
-    try:
-        yield
-    finally:
-        _preserve_sealed_execution_tags.reset(token)
-
-
-def register_execution_tag(value: str) -> None:
-    """Register the broker's fixed-length HMAC without a per-tag text scan."""
-    if not re.fullmatch(r"[0-9a-f]{64}", value):
-        raise ValueError("invalid execution tag")
-    with _execution_tags_lock:
-        _execution_tags.add(value)
-
-
-def mark_execution_registry_verified() -> None:
-    global _execution_registry_verified  # noqa: PLW0603
-    with _execution_tags_lock:
-        _execution_registry_verified = True
-
-
-def _scrub_execution_tags(text: str) -> str:
-    if _preserve_sealed_execution_tags.get():
-        return text
-    with _execution_tags_lock:
-        if _execution_registry_verified and not _execution_tags:
-            return text
-
-    def scrub(match: re.Match[str]) -> str:
-        run = match.group()
-        result = []
-        i = 0
-        with _execution_tags_lock:
-            while i <= len(run) - 64:
-                if run[i : i + 64] in _execution_tags:
-                    result.append(REDACTED)
-                    i += 64
-                else:
-                    result.append(run[i])
-                    i += 1
-        result.append(run[i:])
-        return "".join(result)
-
-    return _hex_run.sub(scrub, text)
+def redact_execution_tags(text: str) -> str:
+    return _EXECUTION_TAG.sub(REDACTED, text)
 
 
 def register_secret(value: object) -> None:
@@ -216,16 +164,6 @@ def is_sensitive_name(name: object) -> bool:
     return _normalize_name(name) in _SENSITIVE_NAMES
 
 
-def _sensitive_in_storage(name: object) -> bool:
-    normalized = _normalize_name(name)
-    if _preserve_sealed_execution_tags.get() and normalized in {
-        "execution-tag",
-        "x-recon-execution-tag",
-    }:
-        return False
-    return normalized in _SENSITIVE_NAMES
-
-
 def _scrub_literals(text: str) -> str:
     """Replace every registered literal, in both its raw and JSON-escaped
     forms.
@@ -244,7 +182,7 @@ def _scrub_literals(text: str) -> str:
         escaped = json.dumps(secret)[1:-1]
         if escaped != secret and escaped in text:
             text = text.replace(escaped, REDACTED)
-    return _scrub_execution_tags(text)
+    return redact_execution_tags(text)
 
 
 def redact_text(text: str) -> str:
@@ -294,7 +232,7 @@ def _redact_value(value: Any, depth: int) -> Any:
             safe_key = redact_text(key) if isinstance(key, str) else key
             if isinstance(safe_key, str):
                 safe_key = _dedupe_key(safe_key, out)
-            if _sensitive_in_storage(key):
+            if is_sensitive_name(key):
                 out[safe_key] = REDACTED
             else:
                 out[safe_key] = _redact_value(item, depth + 1)
@@ -355,7 +293,7 @@ def _redact_value_json_aware(value: Any, depth: int) -> Any:
             safe_key = redact_text(key) if isinstance(key, str) else key
             if isinstance(safe_key, str):
                 safe_key = _dedupe_key(safe_key, out)
-            if _sensitive_in_storage(key):
+            if is_sensitive_name(key):
                 out[safe_key] = REDACTED
             else:
                 out[safe_key] = _redact_value_json_aware(item, depth + 1)
