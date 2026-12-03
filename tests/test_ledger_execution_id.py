@@ -3,8 +3,8 @@
 import asyncio
 import json
 
-from strix.tools.ledger import tools as ledger
 from strix.llm import redaction
+from strix.tools.ledger import tools as ledger
 
 
 class _Ctx:
