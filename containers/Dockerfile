@@ -369,6 +369,12 @@ RUN python3 -m venv /app/.venv && \
     chmod +x /home/pentester/.local/bin/jwt_tool
 
 COPY --chown=pentester:pentester strix/tools/proxy/caido_api.py /opt/recon-python/caido_api.py
+COPY containers/notices/ /tmp/standalone-notices/
+RUN set -eu; cd /tmp/standalone-notices; sha256sum -c SHA256SUMS; \
+    cp -R caido-cli gitleaks opengrep trivy trufflehog uv /usr/share/doc/; \
+    rm -rf /tmp/standalone-notices
+RUN curl -fsSL https://codeload.github.com/trufflesecurity/trufflehog/tar.gz/refs/tags/v3.99.2 -o /usr/share/doc/trufflehog/source.tar.gz && \
+    echo "acce1a028575040a7ff95456111fd5ea4c7c4282ac55705de10b7fa52c7a37b3  /usr/share/doc/trufflehog/source.tar.gz" | sha256sum -c
 COPY --chown=pentester:pentester LICENSE NOTICE NOTICE.CHANGES /usr/share/doc/samtek-strix/
 ENV PYTHONPATH=/opt/recon-python
 

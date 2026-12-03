@@ -1,0 +1,1 @@
+This image includes the upstream TruffleHog v3.99.2 source archive alongside its binary. Retrieve /usr/share/doc/trufflehog/source.tar.gz from the image. The archive includes the upstream Makefile and .goreleaser.yml release recipe.
