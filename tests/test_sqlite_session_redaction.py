@@ -382,12 +382,7 @@ async def test_decoded_json_scalar_string_literal_is_redacted(tmp_path: Path) ->
     assert secret not in stored[1]["output"]
 
 
-async def test_no_literal_match_preserves_raw_json_byte_for_byte(tmp_path: Path) -> None:
-    """When nothing is registered (or nothing registered appears), a
-    JSON-encoded carrier output must survive exactly as captured - a
-    reparse+reserialize round-trip would silently drop a duplicate key and
-    renormalize number/non-ASCII formatting, corrupting target evidence
-    that was never touched."""
+async def test_ambiguous_serialized_json_gets_encoded_marker(tmp_path: Path) -> None:
     session = _session(tmp_path)
     raw = '{"a": 1, "a": 2, "val": 1.50, "name": "café"}'
     await session.add_items(
@@ -397,7 +392,7 @@ async def test_no_literal_match_preserves_raw_json_byte_for_byte(tmp_path: Path)
         ]
     )
     stored = await session.get_items()
-    assert stored[1]["output"] == raw
+    assert json.loads(stored[1]["output"]) == redaction.REDACTED
 
 
 async def test_literal_hidden_by_a_duplicate_json_key_is_still_redacted(

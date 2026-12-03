@@ -11,6 +11,7 @@ import pytest
 from agents.tool_context import ToolContext
 
 from strix.core import execution
+from strix.core.sealed_state import fresh_launch
 from strix.core.agents import AgentCoordinator
 from strix.report import dedupe
 from strix.report.state import ReportState, set_global_report_state
@@ -240,6 +241,7 @@ async def test_a_duplicate_promotion_takes_the_queued_class_before_the_promoters
 
 
 @pytest.mark.asyncio
+@fresh_launch()
 async def test_reports_carry_the_class_of_the_agent_that_filed_them(
     report_state: ReportState, tmp_path: Path
 ) -> None:

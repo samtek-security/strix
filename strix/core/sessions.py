@@ -111,7 +111,7 @@ class _PooledConnectionSession(SQLiteSession):
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
         session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
         self._bound_binding = binding_for(Path(db_path))
-        if redaction.redact_storage_tags(session_id) != session_id:
+        if redaction.scrub_storage_item(session_id, redact_bare=True) != session_id:
             raise ValueError("invalid session identifier")
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
         self._run_id = self._bound_binding[1] if self._bound_binding else ""

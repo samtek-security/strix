@@ -17,6 +17,13 @@ class _Ctx:
 
 def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
     client = Mock()
+    leases = []
+
+    def unsupported_response(*_args, **_kwargs):
+        leases.append("synthetic-lease")
+        return {"leases": leases, "execution_tag": "ab" * 32}
+
+    client.reserve.side_effect = unsupported_response
     lookup = Mock(return_value=client)
     monkeypatch.setattr(ledger, "_get_agent_client", lookup)
     case_ids = ["c1", "c2"]
@@ -28,6 +35,7 @@ def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
     lookup.assert_not_called()
     client.reserve.assert_not_called()
     assert not client.mock_calls
+    assert leases == []
     result = json.loads(out)
     assert result["success"] is False
     assert "leases" not in result

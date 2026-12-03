@@ -701,3 +701,48 @@ async def test_unsealed_json_number_uses_original_spelling_at_write(tmp_path):
         await session.add_items([{"role": "user", "content": '{"number":' + number + '}'}])
         (item,) = await session.get_items()
         assert json.loads(item["content"]) == {"number": "[redacted]"}
+
+
+@pytest.mark.asyncio
+async def test_reject_credential_shaped_sealed_ids_before_sqlite(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    db = tmp_path / "agents.db"
+    digest = "bc" * 32
+    with protect_state(tmp_path, Sealer(), run_id="fresh"):
+        with closing(open_agent_session("first", db)) as session:
+            await session.add_items([{"role": "user", "content": "retained"}])
+        before = db.read_bytes()
+        with monkeypatch.context() as m:
+            m.setattr(sqlite3, "connect", lambda *_a, **_k: pytest.fail("opened SQLite"))
+            for bad in (digest, "rtag1_" + digest, digest.replace("b", r"\u0062")):
+                with pytest.raises(ValueError, match="invalid session identifier"):
+                    open_agent_session(bad, db)
+        assert db.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_persisted_serialized_values_strictly_reparse(tmp_path):
+    from contextlib import closing
+    from strix.llm.redaction import REDACTED
+
+    db = tmp_path / "agents.db"
+    token = "ab" * 32
+    fields = [
+        '{"bad":', '{"x":1,"x":2}', '{"x":NaN}', '{"x":1e9999}',
+        '{"execution\\u005ftag":"sentinel"}', '{"x":1e' + "0" * 62 + '}',
+    ]
+    with closing(open_agent_session("root", db)) as session:
+        await session.add_items([{"role": "user", "content": f} for f in fields])
+        await session.add_items([{"role": "user", "content": "prefix " + token.replace("a", r"\u0061")}])
+    with closing(sqlite3.connect(db)) as conn:
+        values = [json.loads(row[0])["content"] for row in conn.execute(
+            "SELECT message_data FROM agent_messages ORDER BY id"
+        )]
+    assert values[:4] == [json.dumps(REDACTED)] * 4
+    def invalid(token):
+        pytest.fail(f"nonstandard numeric constant {token}")
+    assert [json.loads(v, parse_constant=invalid) for v in values[:-1]] == [
+        REDACTED, REDACTED, REDACTED, REDACTED, {"execution_tag": REDACTED}, {"x": REDACTED},
+    ]
+    assert values[-1] == REDACTED

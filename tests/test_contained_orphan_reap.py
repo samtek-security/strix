@@ -924,7 +924,9 @@ async def test_a_rejected_call_leaves_the_active_owners_liveness_callback_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     real_create = session_manager.create_or_reuse  # _wire_runner stubs the module attribute
-    _wire_runner(monkeypatch, tmp_path)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    _wire_runner(monkeypatch, run_dir)
     monkeypatch.setattr(session_manager, "create_or_reuse", real_create)
     monkeypatch.setattr(
         session_manager, "_compute_gateway_policy_fingerprint", lambda *_a, **_k: "fp"

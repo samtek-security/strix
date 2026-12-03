@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -235,34 +236,54 @@ def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return fields
 
 
-def scrub_storage_item(value: Any, *, redact_bare: bool) -> Any:
-    """Remove legacy and typed tags, including inside serialized tool output."""
-    if isinstance(value, str):
-        scrubbed = redact_storage_tags(value, redact_bare=redact_bare)
-        if value.lstrip().startswith(("{", "[", '"')):
-            try:
-                def number(token: str) -> int | float | str:
-                    nonlocal numeric_tag
-                    if redact_bare and BARE_EXECUTION_DIGEST.search(token):
-                        numeric_tag = True
-                        return REDACTED
-                    return float(token) if any(c in token for c in ".eE") else int(token)
+def _invalid_json_constant(_token: str) -> Any:
+    raise ValueError("non-finite JSON number")
 
-                numeric_tag = False
-                decoded = json.loads(value, object_pairs_hook=_unique_fields, parse_int=number, parse_float=number)
-            except json.JSONDecodeError:
-                if _escaped_tag(value, redact_bare=redact_bare):
-                    return REDACTED
-            except (ValueError, RecursionError):
-                # Ambiguous JSON can still be retained when it contains neither
-                # a credential nor any possible spelling of a tag field.
-                if scrubbed == value and "\\u" not in value and "tag" not in value.lower():
-                    return value
-                return REDACTED
-            else:
-                safe = scrub_storage_item(decoded, redact_bare=redact_bare)
-                return json.dumps(safe, ensure_ascii=False) if numeric_tag or safe != decoded else value
-        return scrubbed
+
+def _serialized(text: str) -> bool:
+    stripped = text.lstrip()
+    if stripped == REDACTED:
+        return False
+    if stripped.startswith(("{", '"')):
+        return True
+    # Log levels, errno and mailbox prefixes introduce ordinary prose.
+    return stripped.startswith("[") and not re.match(r"^\[[A-Za-z][^\[\]{}\r\n]*\]\s+\S", stripped)
+
+
+def _scrub_json(text: str, *, redact_bare: bool) -> str:
+    changed_number = False
+
+    def number(token: str) -> str | float | int:
+        nonlocal changed_number
+        if redact_bare and BARE_EXECUTION_DIGEST.search(token):
+            changed_number = True
+            return REDACTED
+        if not any(c in token for c in ".eE"):
+            return int(token)
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("unrepresentable JSON number")
+        return value
+
+    try:
+        decoded = json.loads(text, object_pairs_hook=_unique_fields, parse_int=number,
+                             parse_float=number, parse_constant=_invalid_json_constant)
+        safe = scrub_storage_item(decoded, redact_bare=redact_bare)
+        if changed_number or safe != decoded:
+            return json.dumps(safe, allow_nan=False)
+        return text
+    except (ValueError, RecursionError, OverflowError):
+        return json.dumps(REDACTED)
+
+
+def scrub_storage_item(value: Any, *, redact_bare: bool) -> Any:
+    """Inspect decoded field names and values before persistence."""
+    if isinstance(value, str):
+        if _serialized(value):
+            return _scrub_json(value, redact_bare=redact_bare)
+        if _escaped_tag(value, redact_bare=redact_bare):
+            return REDACTED
+        return redact_storage_tags(value, redact_bare=redact_bare)
     if redact_bare and isinstance(value, int) and 10**63 <= abs(value) < 10**64:
         return REDACTED
     if isinstance(value, list):
@@ -284,15 +305,17 @@ def scrub_storage_item(value: Any, *, redact_bare: bool) -> Any:
 
 def redact_diagnostic(text: str) -> str:
     """Scrub credentials before persisting a diagnostic, including unlabelled legacy tags."""
-    if text.lstrip().startswith(("{", "[", '"')):
+    if _serialized(text):
         if any(secret in text for secret in _literal_secrets):
-            return REDACTED
-        scrubbed = scrub_storage_item(text, redact_bare=True)
+            return json.dumps(REDACTED)
         try:
-            decoded = json.loads(scrubbed, object_pairs_hook=_unique_fields)
-        except (ValueError, RecursionError):
-            return BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(scrubbed))
-        return json.dumps(redact_structure_json_aware(decoded), ensure_ascii=False)
+            scrubbed = _scrub_json(text, redact_bare=True)
+            decoded = json.loads(scrubbed)
+            return json.dumps(redact_structure_json_aware(decoded), allow_nan=False)
+        except (ValueError, RecursionError, OverflowError):
+            return json.dumps(REDACTED)
+    if re.search(r"""(?i)["'](?:execution[-_]tag|x-recon-execution-tag)["']\s*:""", text):
+        return json.dumps(REDACTED)
     if _escaped_tag(text, redact_bare=True):
         return REDACTED
     return BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(text))

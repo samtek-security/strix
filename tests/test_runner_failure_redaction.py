@@ -98,3 +98,13 @@ def test_serialized_failure_redacts_decoded_multiline_names_and_typed_tags():
     source = '{"rows":[{"execution\\u005ftag"\n:\n"legacy sentinel"}],"typed":"rtag1_' + tag + '"}'
     outgoing = str(runner._sanitized_failure(RuntimeError(source)))
     assert json.loads(outgoing) == {"rows": [{"execution_tag": redaction.REDACTED}], "typed": redaction.REDACTED}
+
+
+def test_diagnostic_collisions_and_prefixed_multiline_tags_are_safe():
+    import json
+
+    ambiguous = '{"execution_tag=one":1,"execution_tag=two":2}'
+    assert json.loads(str(runner._sanitized_failure(RuntimeError(ambiguous)))) == redaction.REDACTED
+    record = logging.makeLogRecord({"msg": 'traceback\n{"execution_tag"\n:\n"legacy sentinel"}'})
+    redaction.RedactingFilter().filter(record)
+    assert "legacy sentinel" not in record.getMessage()
