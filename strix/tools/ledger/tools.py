@@ -234,8 +234,9 @@ def _exc_match() -> tuple[type[Exception], ...]:
     return classes if classes else (Exception,)
 
 
-# Issuance is held. An unlabelled legacy tag has the same wire shape as a digest.
-_BROKER_CREDENTIAL = re.compile(r"execution_tag|x-recon-execution-tag|[0-9a-f]{64}", re.I)
+# Issuance is held. A tag is recognised by its field name or its typed prefix; a bare
+# 64-hex value is indistinguishable from a verdict digest, which the broker echoes back.
+_BROKER_CREDENTIAL = re.compile(r"execution[\s_-]?tag|rtag1_", re.I)
 
 
 def _safe_broker_reply(reply: Any) -> bool:
@@ -262,9 +263,6 @@ def _safe_broker_reply(reply: Any) -> bool:
                     pending.append(decoded)
                 except (ValueError, RecursionError):
                     return False
-        elif isinstance(node, int) and abs(node) >= 10**63:
-            # A JSON number can carry a 64-digit legacy credential too.
-            return False
     return True
 
 

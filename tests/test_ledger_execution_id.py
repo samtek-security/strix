@@ -90,7 +90,7 @@ def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
         ),
         pytest.param({"next_cursor": r'{"execution\u005ftag":"opaque-fixture"}'}, id="escaped-key"),
         pytest.param({"next_cursor": "rtag1_" + SYNTHETIC_TAG}, id="unnamed-typed"),
-        pytest.param({"next_cursor": SYNTHETIC_TAG}, id="unnamed-legacy"),
+        pytest.param({"cases": [{"X-Recon-Execution-Tag": "opaque-fixture"}]}, id="header-alias"),
     ],
 )
 def test_tag_bearing_reply_refused_before_storage(operation, reply, monkeypatch, tmp_path):
@@ -173,3 +173,41 @@ def test_verdict_error_exposes_only_known_codes(
 
 def test_credential_free_embedded_json_is_allowed():
     assert ledger._safe_broker_reply({"cases": [{"role": "reader"}], "next_cursor": '{"offset":3}'})
+
+
+def test_bare_digest_outside_a_tag_field_is_allowed():
+    assert ledger._safe_broker_reply({"next_cursor": SYNTHETIC_TAG})
+    assert ledger._safe_broker_reply({"cases": [{"digest": SYNTHETIC_TAG.upper()}]})
+    assert ledger._safe_broker_reply({"n": int("9" * 64)})
+
+
+def test_finalize_echoing_its_digest_is_accepted(monkeypatch):
+    client = Mock()
+    client.finalize.return_value = {
+        "receipt": {"id": "r1", "generation": 1, "outcome": "verdict", "digest": SYNTHETIC_TAG},
+        "duplicate": False,
+    }
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    persist = Mock()
+    monkeypatch.setattr(ledger, "_persist_leases", persist)
+    args = {
+        "revision_id": "r1",
+        "revision_num": 1,
+        "case_id": "c1",
+        "lease_id": "l1",
+        "generation": 1,
+        "outcome": "verdict",
+        "verdict": "passed",
+        "digest": SYNTHETIC_TAG,
+    }
+    out = json.loads(
+        asyncio.run(ledger.record_execution_verdict.on_invoke_tool(_Ctx(), json.dumps(args)))
+    )
+    assert out == {
+        "success": True,
+        "receipt_id": "r1",
+        "duplicate": False,
+        "generation": 1,
+        "outcome": "verdict",
+    }
+    persist.assert_called_once()
