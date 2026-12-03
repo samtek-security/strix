@@ -662,11 +662,14 @@ async def test_nested_legacy_tag_in_stored_objects_and_json(tmp_path, sealed):
     scope = protect_state(tmp_path, Sealer(), run_id="fresh") if sealed else nullcontext()
     with scope, closing(open_agent_session("first", db)) as session:
         await session.add_items([
-            {"role": "user", "content": encoded, "metadata": nested, "request_digest": payload}
+            {"role": "user", "content": encoded, "metadata": nested, "request_digest": payload,
+             "headers": f"X-Recon-Execution-Tag: {payload}", "typed": f"rtag1_{payload}"}
         ])
         stored, = await session.get_items()
     expected = {"rows": [{"execution_tag": REDACTED}, {"X-Recon-Execution-Tag": REDACTED}]}
     assert stored["metadata"] == json.loads(stored["content"]) == expected
+    assert stored["headers"] == f"X-Recon-Execution-Tag: {REDACTED}"
+    assert stored["typed"] == REDACTED
     assert stored["request_digest"] == (payload if sealed else REDACTED)
     if not sealed:
         with closing(sqlite3.connect(db)) as conn:

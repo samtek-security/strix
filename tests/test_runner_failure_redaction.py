@@ -80,3 +80,12 @@ def test_persisted_log_scrubs_legacy_headers_assignments_and_bare_digest(tmp_pat
         f"execution_tag={redaction.REDACTED}",
         f"free text {redaction.REDACTED}",
     ]
+
+
+def test_failure_payload_scrubs_named_and_unlabelled_execution_tags() -> None:
+    legacy = "c0" * 32
+    exc = RuntimeError(f"execution_tag={legacy}\nX-Recon-Execution-Tag: {legacy}\n"
+                       f"diagnostic {legacy} rtag1_{legacy}")
+    safe = str(runner._sanitized_failure(exc))
+    assert legacy not in safe
+    assert safe.count(redaction.REDACTED) == 4

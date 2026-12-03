@@ -214,6 +214,11 @@ def redact_text(text: str) -> str:
     return text
 
 
+def redact_diagnostic(text: str) -> str:
+    """Scrub credentials before persisting a diagnostic, including unlabelled legacy tags."""
+    return BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(text))
+
+
 def _dedupe_key(key: str, out: dict[Any, Any]) -> str:
     """Return ``key`` unchanged, or a disambiguated variant if ``key`` is
     already in ``out``.
@@ -686,7 +691,7 @@ class RedactingFilter(logging.Filter):
                 message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
             if record.stack_info:
                 message = f"{message}\n{record.stack_info}"
-            record.msg = BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(message))
+            record.msg = redact_diagnostic(message)
             record.args = ()
             record.exc_info = None
             record.exc_text = None
