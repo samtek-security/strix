@@ -1,0 +1,143 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""Exercise the fork adapter against the actual SQLite writer with synthetic messages."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from strix.core.protected_storage_rpc import ProtectedStorageAdapter, StorageUnavailableError
+from strix.core.sealed_state import protect_state
+from strix.core.sessions import open_agent_session
+from tests.test_sealed_state import Sealer
+
+
+class Channel:
+    capabilities = frozenset({"add", "get", "pop", "clear", "replace", "protected_add"})
+
+    def __init__(self, writer):
+        self.writer = writer
+        self.calls = []
+        self.failure = None
+
+    async def call(self, operation_id, operation, arguments):
+        self.calls.append((operation_id, operation))
+        if self.writer is None:
+            raise ConnectionError("writer lost")
+        handlers = {
+            "add": self.writer.add_items,
+            "get": self.writer.get_items,
+            "pop": self.writer.pop_item,
+            "clear": self.writer.clear_session,
+            "replace": self.writer.replace_protected_items,
+            "protected_add": self.writer.add_protected_messages,
+        }
+        try:
+            return await handlers[operation](**arguments)
+        except sqlite3.IntegrityError as exc:
+            self.failure = exc
+            raise
+
+
+@pytest.fixture
+def writer(tmp_path):
+    with (
+        protect_state(tmp_path, Sealer(), run_id="offline"),
+        closing(open_agent_session("root", tmp_path / "agents.db")) as session,
+    ):
+        yield session
+
+
+@pytest.mark.parametrize("missing", ["protected_add", "replace"])
+def test_missing_capability_refuses_before_any_call(missing):
+    channel = Channel(None)
+    channel.capabilities -= {missing}
+    with pytest.raises(StorageUnavailableError):
+        ProtectedStorageAdapter(channel)
+    assert channel.calls == []
+
+
+async def test_lost_writer_refuses_without_local_fallback(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    channel = Channel(None)
+    storage = ProtectedStorageAdapter(channel)
+    with pytest.raises(StorageUnavailableError):
+        await storage.replace_protected_items([])
+    with pytest.raises(StorageUnavailableError):
+        await storage.clear_session()
+    assert [op for _, op in channel.calls] == ["replace"]
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("operation", "table"),
+    [
+        ("replace", "agent_messages"),
+        ("protected_add", "agent_messages"),
+        ("protected_add", "sealed_chat_delivery"),
+    ],
+)
+async def test_interruption_rolls_back_history_and_delivery(writer, tmp_path, operation, table):
+    channel = Channel(writer)
+    storage = ProtectedStorageAdapter(channel)
+    original = {"role": "user", "content": "prior"}
+    batch = [{"role": "user", "content": value} for value in ["first", "second"]]
+    await storage.add_protected_messages([original], ["prior-id"])
+    with closing(sqlite3.connect(tmp_path / "agents.db")) as observer:
+
+        def rows():
+            return (
+                observer.execute("SELECT * FROM agent_messages ORDER BY id").fetchall(),
+                observer.execute(
+                    "SELECT * FROM sealed_chat_delivery ORDER BY message_hash"
+                ).fetchall(),
+            )
+
+        before = rows()
+        count = 2 if operation == "replace" else 3
+        observer.execute(
+            f"CREATE TRIGGER interrupt AFTER INSERT ON {table} "  # noqa: S608 - fixture constants
+            f"WHEN (SELECT count(*) FROM {table}) = {count} "
+            "BEGIN SELECT RAISE(FAIL, 'synthetic interruption'); END"
+        )
+        with pytest.raises(StorageUnavailableError):
+            if operation == "replace":
+                await storage.replace_protected_items(batch)
+            else:
+                await storage.add_protected_messages(batch, ["first-id", "second-id"])
+        assert str(channel.failure) == "synthetic interruption"
+        assert rows() == before
+    assert await writer.get_items() == [original]
+
+
+async def test_mailbox_retry_and_six_storage_operations(writer):
+    storage = ProtectedStorageAdapter(Channel(writer))
+    original = {"role": "user", "content": "prior"}
+    delivery = {"role": "user", "content": "delivery"}
+    await storage.add_items([original])
+    assert await storage.add_protected_messages([delivery], ["same-id"]) == [delivery]
+    assert await storage.add_protected_messages([delivery], ["same-id"]) == []
+    assert await storage.get_items() == [original, delivery]
+    assert await storage.pop_item() == delivery
+    await storage.replace_protected_items([delivery])
+    assert await storage.get_items(limit=1) == [delivery]
+    await storage.clear_session()
+    assert await storage.pop_item() is None
+
+
+async def test_lost_ack_leaves_committed_delivery_and_refuses_retry(writer):
+    class LostAck(Channel):
+        async def call(self, operation_id, operation, arguments):
+            await super().call(operation_id, operation, arguments)
+            raise ConnectionError("synthetic lost acknowledgement")
+
+    channel = LostAck(writer)
+    storage = ProtectedStorageAdapter(channel)
+    delivery = {"role": "user", "content": "delivery"}
+    for _ in range(2):
+        with pytest.raises(StorageUnavailableError):
+            await storage.add_protected_messages([delivery], ["stable"])
+    assert [op for _, op in channel.calls] == ["protected_add"]
+    assert await writer.get_items() == [delivery]
