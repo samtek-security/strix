@@ -40,6 +40,7 @@ import contextlib
 import json
 import logging
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
@@ -127,6 +128,36 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # Exact literal secrets registered at config time (the configured api_key, the
 # subscription-backend access token), redacted even when they match no shape.
 _literal_secrets: set[str] = set()
+_execution_tags: set[str] = set()
+_execution_tags_lock = threading.Lock()
+_hex_run = re.compile(r"[0-9a-f]{64,}")
+
+
+def register_execution_tag(value: str) -> None:
+    """Register the broker's fixed-length HMAC without a per-tag text scan."""
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("invalid execution tag")
+    with _execution_tags_lock:
+        _execution_tags.add(value)
+
+
+def _scrub_execution_tags(text: str) -> str:
+    def scrub(match: re.Match[str]) -> str:
+        run = match.group()
+        result = []
+        i = 0
+        with _execution_tags_lock:
+            while i <= len(run) - 64:
+                if run[i : i + 64] in _execution_tags:
+                    result.append(REDACTED)
+                    i += 64
+                else:
+                    result.append(run[i])
+                    i += 1
+        result.append(run[i:])
+        return "".join(result)
+
+    return _hex_run.sub(scrub, text)
 
 
 def register_secret(value: object) -> None:
@@ -177,7 +208,7 @@ def _scrub_literals(text: str) -> str:
         escaped = json.dumps(secret)[1:-1]
         if escaped != secret and escaped in text:
             text = text.replace(escaped, REDACTED)
-    return text
+    return _scrub_execution_tags(text)
 
 
 def redact_text(text: str) -> str:

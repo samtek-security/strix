@@ -51,17 +51,30 @@ def _output(call_id: str, output: str) -> dict[str, Any]:
 
 async def test_execution_tag_is_absent_from_unsealed_session(tmp_path: Path) -> None:
     tag = "ab" * 32
-    redaction.register_secret(tag)
+    redaction.register_execution_tag(tag)
     session = _session(tmp_path)
-    await session.add_items([
-        _call("reserve_execution_cases", "reserve"),
-        _output("reserve", json.dumps({"leases": [{"execution_tag": tag}]})),
-        _call("execute_command", "command", command=f"send {tag}"),
-        _output("command", f"repeated {tag}"),
-    ])
+    await session.add_items(
+        [
+            _call("reserve_execution_cases", "reserve"),
+            _output("reserve", json.dumps({"leases": [{"execution_tag": tag}]})),
+            _call("execute_command", "command", command=f"send {tag}"),
+            _output("command", f"repeated {tag}"),
+        ]
+    )
     stored = await session.get_items()
     assert tag not in json.dumps(stored)
     assert tag.encode() not in (tmp_path / "agents.db").read_bytes()
+
+
+def test_execution_tag_scrubber_handles_many_tags_and_embedded_values() -> None:
+    for i in range(10000):
+        redaction.register_execution_tag(f"{i:064x}")
+    tag = f"{9999:064x}"
+    assert tag not in redaction.redact_literals_only("f" + tag + "e")
+    other = "f" * 64
+    assert redaction.redact_literals_only(other) == other
+    with pytest.raises(ValueError):
+        redaction.register_execution_tag("invalid")
 
 
 @pytest.fixture(autouse=True)
@@ -70,12 +83,16 @@ def _isolate_registered_literals() -> Iterator[None]:
     # (not just clear it) so this module can't leave the registry emptied
     # for whatever test file runs after it in the same process.
     before = set(redaction._literal_secrets)
+    tags_before = set(redaction._execution_tags)
     redaction._literal_secrets.clear()
+    redaction._execution_tags.clear()
     try:
         yield
     finally:
         redaction._literal_secrets.clear()
         redaction._literal_secrets.update(before)
+        redaction._execution_tags.clear()
+        redaction._execution_tags.update(tags_before)
 
 
 async def test_unredacted_tool_call_and_output_pass_through_verbatim(tmp_path: Path) -> None:
