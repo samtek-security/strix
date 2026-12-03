@@ -45,7 +45,7 @@ trufflehog-source-bundle.sh check           pins agree with the image's TruffleH
 trufflehog-source-bundle.sh pins            pins equal the modules the binary links (needs go and network)
 trufflehog-source-bundle.sh build <dir>     download the source and every pinned module into a new <dir>
 trufflehog-source-bundle.sh verify <dir>    recheck a built bundle against the pins, offline
-trufflehog-source-bundle.sh repin           print a MANIFEST for the version in the Dockerfile
+trufflehog-source-bundle.sh repin           print a MANIFEST for the version and digest in the Dockerfile
 ```
 
 The linked modules are the packages `go list -deps` reports for the main package on linux/amd64 and
@@ -53,8 +53,15 @@ linux/arm64 with CGO off, as the release builds it. Go checks each download agai
 `go.sum`, and the script refuses a module `go.sum` does not list. A module that is linked but missing
 from the MANIFEST, pinned but no longer linked, or different from its pinned digest fails the build.
 `modules/` in the bundle is laid out as a Go module proxy, so `ASSEMBLE` rebuilds the binary offline
-with `GOPROXY=file://`. `TRUFFLEHOG_SOURCE_PROXY` points the downloads at a mirror. Set `TMPDIR` to a
+with `GOPROXY=file://`, naming `GOOS=linux` and `GOARCH=amd64` or `arm64`. `TRUFFLEHOG_SOURCE_PROXY` points the downloads at a mirror. Set `TMPDIR` to a
 disk with 2 GiB free: Go unpacks every module while the script works.
 
+`build` refuses a destination that already exists, so two builds to one path cannot both run. It
+stages the files in a private directory beside the destination and renames them into place only after
+`verify` passes; a failed build leaves nothing at the path. The destination's parent must exist and
+its name must not hold a newline.
+
 Bumping `TRUFFLEHOG_VERSION` in the Dockerfile, or the source archive digest beside it, fails `check`
-until `repin` output replaces the MANIFEST and `notices/trufflehog/` is updated.
+until `repin` output replaces the MANIFEST and `notices/trufflehog/` is updated. `repin` reads the
+version and digest from the Dockerfile, not from the MANIFEST it replaces, and prints a MANIFEST only
+after it passes `check`.

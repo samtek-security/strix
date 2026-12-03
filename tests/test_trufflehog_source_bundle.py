@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ if [ -n "${FAKE_GO_FAILS:-}" ]; then
   echo $((n + 1)) > "$FAKE_GO_COUNT"
   [ "$n" -ge "$FAKE_GO_FAILS" ] || { echo "go: stream error" >&2; exit 1; }
 fi
+[ -z "${FAKE_GO_SLEEP:-}" ] || sleep "$FAKE_GO_SLEEP"
 list="$FAKE_LIST"
 [ "$GOARCH" != arm64 ] || [ ! -f "$FAKE_LIST_ARM64" ] || list="$FAKE_LIST_ARM64"
 echo
@@ -316,8 +318,9 @@ def test_build_refuses_a_module_that_does_not_match_its_pin(tmp_path):
     assert result.returncode == 1 and "does not match its pinned checksum" in result.stderr, (
         result.stderr
     )
-    # A bundle that failed its check is not left behind to be published.
-    assert not any(out.rglob("*.zip"))
+    # A bundle that failed its check is not left behind to be published, nor is its staging dir.
+    assert not out.exists()
+    assert not list(tmp_path.glob(".trufflehog-stage.*"))
 
 
 def test_build_refuses_a_source_archive_that_does_not_match_its_pin(tmp_path):
@@ -450,26 +453,110 @@ def test_build_refuses_a_linked_or_escaping_bundle_directory(tmp_path, mode):
     assert not list(real.iterdir())
 
 
-def test_build_refuses_a_directory_that_is_not_empty(tmp_path):
+@pytest.mark.parametrize("existing", ["empty", "full"])
+def test_build_refuses_a_destination_that_already_exists(tmp_path, existing):
     root, env = _layout(tmp_path)
     out = tmp_path / "bundle"
     out.mkdir()
-    (out / "old").write_text("x")
+    if existing == "full":
+        (out / "old").write_text("x")
     result = _run(_bash(), root / SCRIPT.name, "build", str(out), env=env)
-    assert result.returncode == 1 and "is not empty" in result.stderr, result.stderr
+    assert result.returncode == 1 and "already exists" in result.stderr, result.stderr
+    # Nothing that was there is touched.
+    assert [p.name for p in out.iterdir()] == (["old"] if existing == "full" else [])
 
 
-def test_repin_prints_a_manifest_that_check_accepts(tmp_path):
+def test_two_builds_to_one_path_never_delete_each_others_output(tmp_path):
+    root, env = _layout(tmp_path)
+    out = tmp_path / "bundle"
+    slow = {**env, "FAKE_GO_SLEEP": "1.5"}
+    first = subprocess.Popen(  # noqa: S603
+        [_bash(), str(root / SCRIPT.name), "build", str(out)],
+        env=slow,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    for _ in range(100):
+        if out.is_dir():
+            break
+        time.sleep(0.05)
+    assert out.is_dir(), "the first build never claimed the path"
+    # The second build would fail anyway (its module server is down); it must not reach the path.
+    second = _run(
+        _bash(), root / SCRIPT.name, "build", str(out), env={**env, "FAKE_GO_FAILS": "99"}
+    )
+    assert second.returncode == 1 and "already exists" in second.stderr, second.stderr
+    _, stderr = first.communicate(timeout=60)
+    assert first.returncode == 0, stderr
+    assert _run(_bash(), root / SCRIPT.name, "verify", str(out), env=env).returncode == 0
+    assert oct(out.stat().st_mode & 0o777) == "0o755"
+    assert not list(tmp_path.glob(".trufflehog-stage.*"))
+
+
+def test_the_path_holds_nothing_until_the_bundle_is_complete(tmp_path):
+    root, env = _layout(tmp_path)
+    out = tmp_path / "bundle"
+    first = subprocess.Popen(  # noqa: S603
+        [_bash(), str(root / SCRIPT.name), "build", str(out)],
+        env={**env, "FAKE_GO_SLEEP": "1.5"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for _ in range(100):
+        if out.is_dir():
+            break
+        time.sleep(0.05)
+    assert out.is_dir() and not list(out.iterdir()), "a half-built bundle is visible at the path"
+    assert first.wait(timeout=60) == 0
+    assert (out / "MANIFEST").is_file()
+
+
+@pytest.mark.parametrize("mode", ["build", "verify"])
+def test_a_directory_name_with_a_newline_is_refused_up_front(tmp_path, mode):
+    root, env = _layout(tmp_path)
+    result = _run(_bash(), root / SCRIPT.name, mode, str(tmp_path / "bun\ndle"), env=env)
+    assert result.returncode == 1 and "holds a newline" in result.stderr, result.stderr
+    assert not list(tmp_path.glob("bun*"))
+
+
+def test_repin_reads_the_version_and_digest_from_the_dockerfile(tmp_path):
     root, env = _layout(tmp_path)
     manifest = root / "trufflehog-source/MANIFEST"
     expected = manifest.read_text()
-    # Start from the bootstrap MANIFEST: the version and the source digest, no modules yet.
-    manifest.write_text(
-        "".join(ln + "\n" for ln in expected.splitlines() if ln.startswith(("version", "source")))
-    )
+    # A stale MANIFEST, as after a bump: the old version and a digest the image no longer ships.
+    manifest.write_text("version 0.9.0\nsource " + "0" * 64 + "\n")
     printed = _run(_bash(), root / SCRIPT.name, "repin", env=env)
     assert printed.returncode == 0, printed.stderr
     pins = [ln for ln in printed.stdout.splitlines() if not ln.startswith("#")]
     assert pins == [ln for ln in expected.splitlines() if not ln.startswith("#")]
     manifest.write_text(printed.stdout)
     assert _run(_bash(), root / SCRIPT.name, "check", env=env).returncode == 0
+    # It needs no MANIFEST at all.
+    manifest.unlink()
+    assert _run(_bash(), root / SCRIPT.name, "repin", env=env).stdout == printed.stdout
+
+
+def test_repin_prints_nothing_when_the_manifest_it_made_fails_check(tmp_path):
+    root, env = _layout(tmp_path)
+    # The image moves to 2.0.0 but the notices still say 1.0.0.
+    dockerfile = root / "Dockerfile"
+    dockerfile.write_text(dockerfile.read_text().replace(f"={VERSION}", "=2.0.0"))
+    result = _run(_bash(), root / SCRIPT.name, "repin", env=env)
+    assert result.returncode == 1 and result.stdout == "", result.stdout
+    assert "does not pass check" in result.stderr and "notices/trufflehog/VERSION" in result.stderr
+
+
+def test_repin_refuses_a_dockerfile_without_a_digest(tmp_path):
+    root, env = _layout(tmp_path)
+    dockerfile = root / "Dockerfile"
+    dockerfile.write_text(re.sub(r"RUN echo .*\n", "", dockerfile.read_text()))
+    result = _run(_bash(), root / SCRIPT.name, "repin", env=env)
+    assert result.returncode == 1 and "no SHA-256" in result.stderr and result.stdout == ""
+
+
+def test_the_assembly_steps_name_the_platform(tmp_path):
+    _, _, out, built = _build(tmp_path)
+    assert built.returncode == 0, built.stderr
+    steps = (out / "ASSEMBLE").read_text()
+    assert "GOOS=linux GOARCH=amd64 " in steps and "GOARCH=arm64" in steps

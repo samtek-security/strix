@@ -11,7 +11,7 @@
 #   trufflehog-source-bundle.sh pins            the pins are exactly the modules the binary links
 #   trufflehog-source-bundle.sh build <dir>     download the source and every pinned module into a new <dir>
 #   trufflehog-source-bundle.sh verify <dir>    recheck a built bundle against the pins, offline
-#   trufflehog-source-bundle.sh repin           print a MANIFEST for the version in the Dockerfile
+#   trufflehog-source-bundle.sh repin           print a MANIFEST for the version and digest in the Dockerfile
 #
 # Every mode runs check first, so a version bump that misses any pin fails before anything ships.
 # pins, build and repin need the Go toolchain: the linked modules are the packages `go list -deps`
@@ -35,7 +35,6 @@ escape() { printf '%s' "$1" | sed -E 's/[A-Z]/!\L&/g'; }
 modules() { awk '$1 == "module" { print $2, $3, $4, $5 }' "$manifest"; }
 
 check() {
-    # $1 is the mode, so repin can start from an empty module list.
     [ -r "$manifest" ] || die "missing $manifest"
     version="$(awk '$1 == "version" { print $2 }' "$manifest")"
     [ -n "$version" ] && [ "$(grep -c '^version ' "$manifest")" = 1 ] || die "MANIFEST needs exactly one version line"
@@ -65,8 +64,7 @@ check() {
     done < "$manifest"
     [ -z "$(modules | awk '{ print $1 }' | sort | uniq -d)" ] || die "MANIFEST pins a module twice"
     count="$(modules | wc -l)"
-    # repin starts from a MANIFEST that holds only the version and the source digest.
-    [ "$count" -ge 1 ] || [ "${1:-}" = repin ] || die "MANIFEST lists no modules"
+    [ "$count" -ge 1 ] || die "MANIFEST lists no modules"
     # Anything in MANIFEST that is not a comment or one of the three line kinds is a typo that would
     # otherwise be ignored.
     [ -z "$(awk '$1 != "version" && $1 != "source" && $1 != "module" && $1 !~ /^#/ && NF' "$manifest")" ] \
@@ -142,8 +140,9 @@ assembly() {
     echo
     echo "  mkdir trufflehog && tar -xzf source/trufflehog-$version.tar.gz -C trufflehog --strip-components=1"
     echo "  cd trufflehog"
-    echo "  GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 go build ."
+    echo "  GOOS=linux GOARCH=amd64 GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 go build ."
     echo
+    echo "Use GOARCH=arm64 for the arm64 binary. These are the two platforms the MANIFEST pins the modules for."
     echo "MANIFEST lists the SHA-256 of the source archive and of each module's zip and go.mod."
     echo "modules/ is laid out as a Go module proxy; go.sum in the archive checks every module."
 }
@@ -152,6 +151,8 @@ assembly() {
 # symbolic link: a link would put the files somewhere other than where the caller looked.
 bundle_dir() {
     local d="$1" cur="" part
+    # A newline would split the name when callers read paths line by line.
+    [[ "$d" != *$'\n'* ]] || die "the bundle directory name holds a newline"
     while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
     [ -n "$d" ] || die "no bundle directory given"
     [[ "/$d/" != */../* ]] || die "$1 climbs out with .."
@@ -168,6 +169,8 @@ bundle_dir() {
 filecheck() { echo "$1  $2" | sha256sum -c --quiet - >/dev/null 2>&1; }
 
 verify() {
+    # Local: build calls this with its staging directory and still needs its own $dir afterwards.
+    local dir archive list gosum actual want base path ver zip mod
     dir="$(bundle_dir "$1")"
     [ -d "$dir" ] || die "no bundle at $dir"
     [ -z "$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)" ] || die "$dir holds a link or special file"
@@ -198,58 +201,86 @@ verify() {
 }
 
 build() (
-    dir="$(bundle_dir "$1")"
-    [ ! -e "$dir" ] || [ -z "$(ls -A "$dir")" ] || die "$dir is not empty"
+    dest="$(bundle_dir "$1")"
+    # Not "dir": verify, called below, has a local of that name that an exit trap would see.
+    parent="$(dirname "$dest")"
+    [ -d "$parent" ] || die "$parent does not exist"
+    # mkdir claims the destination atomically: of two builds to one path only one gets past it, and a
+    # build that never claimed the path never removes anything from it. Files are staged in a private
+    # directory beside it and renamed into the claimed one, so the path never holds a half-built bundle.
+    mkdir "$dest" 2>/dev/null || die "$dest already exists; build into a new directory"
+    work="" stage="" done_ok=0
+    cleanup() {
+        [ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"; }
+        [ -z "$stage" ] || { chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"; }
+        # Only the empty directory this build claimed is removed, never one holding another build's files.
+        [ "$done_ok" = 1 ] || rmdir "$dest" 2>/dev/null || true
+    }
+    trap cleanup EXIT
     work="$(mktemp -d)"
-    # The directory was empty or absent, so a build that fails leaves nothing that could be published.
-    done_ok=0
-    trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; [ "$done_ok" = 1 ] || find "$dir" -mindepth 1 -delete 2>/dev/null || true' EXIT
+    stage="$(mktemp -d "$parent/.trufflehog-stage.XXXXXX")"
+    chmod 0755 "$stage"
     mkdir "$work/src"
     fetch_source "$work/source.tar.gz"
     unpack_source "$work/source.tar.gz" "$work/src"
     linked "$work/src" "$work/mod"
     samelist "MANIFEST modules differ from the modules v$version links (< linked, > pinned)" \
         "$(cat "$work/mod.linked")" "$(modules | awk '{ print $1, $2 }' | sort)"
-    mkdir -p "$dir/source"
-    cp "$manifest" "$dir/MANIFEST"
-    cp "$notices/LICENSE" "$dir/LICENSE"
-    cp "$notices/SOURCE" "$dir/SOURCE"
-    assembly > "$dir/ASSEMBLE"
-    cp "$work/source.tar.gz" "$dir/source/trufflehog-$version.tar.gz"
+    mkdir "$stage/source"
+    cp "$manifest" "$stage/MANIFEST"
+    cp "$notices/LICENSE" "$stage/LICENSE"
+    cp "$notices/SOURCE" "$stage/SOURCE"
+    assembly > "$stage/ASSEMBLE"
+    cp "$work/source.tar.gz" "$stage/source/trufflehog-$version.tar.gz"
     while read -r path ver zip mod; do
         base="modules/$(escape "$path")/@v/$ver"
-        mkdir -p "$dir/$(dirname "$base")"
+        mkdir -p "$stage/$(dirname "$base")"
         for kind in zip mod; do
             from="$work/mod/cache/download/$(escape "$path")/@v/$ver.$kind"
             [ -f "$from" ] || die "go did not download $path $ver.$kind"
-            cp "$from" "$dir/$base.$kind"
+            cp "$from" "$stage/$base.$kind"
         done
     done < <(modules)
-    verify "$dir"
+    verify "$stage" >/dev/null
+    # Renaming a directory onto the empty one this build claimed is a single step.
+    mv -T "$stage" "$dest" || die "cannot move the bundle into $dest"
     done_ok=1
+    echo "verified $tag: $count modules in $dest"
 )
 
 repin() (
     work="$(mktemp -d)"
     trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+    # The Dockerfile is what the image ships, so it is where a bump starts: the version and the
+    # digest come from it, not from the MANIFEST being replaced.
+    version="$(sed -n 's/^ARG TRUFFLEHOG_VERSION=//p' "$here/Dockerfile")"
+    source_sha="$(sed -n 's#^.*echo "\([0-9a-f]\{64\}\)  /usr/share/doc/trufflehog/source.tar.gz".*$#\1#p' "$here/Dockerfile")"
+    [[ "$version" =~ ^[0-9][A-Za-z0-9._+-]*$ ]] || die "Dockerfile TRUFFLEHOG_VERSION is '${version:-missing}', not a version"
+    [[ "$source_sha" =~ ^[0-9a-f]{64}$ ]] || die "Dockerfile has no SHA-256 for the TruffleHog source archive"
     mkdir "$work/src"
     fetch_source "$work/source.tar.gz"
     unpack_source "$work/source.tar.gz" "$work/src"
     linked "$work/src" "$work/mod"
-    echo "# Complete corresponding source for the TruffleHog binary in the sandbox image (AGPL-3.0)."
-    echo "# containers/trufflehog-source-bundle.sh builds and verifies the bundle from these pins."
-    echo "# Fields: module path, version, SHA-256 of its zip, SHA-256 of its go.mod, as the module proxy serves them."
-    echo "# Regenerate with 'trufflehog-source-bundle.sh repin' when TRUFFLEHOG_VERSION in containers/Dockerfile changes."
-    echo "version $version"
-    echo "source $source_sha"
-    while read -r path ver; do
-        base="$work/mod/cache/download/$(escape "$path")/@v/$ver"
-        [ -f "$base.zip" ] && [ -f "$base.mod" ] || die "go did not download $path $ver"
-        echo "module $path $ver $(sha256sum < "$base.zip" | cut -d' ' -f1) $(sha256sum < "$base.mod" | cut -d' ' -f1)"
-    done < "$work/mod.linked"
+    {
+        echo "# Complete corresponding source for the TruffleHog binary in the sandbox image (AGPL-3.0)."
+        echo "# containers/trufflehog-source-bundle.sh builds and verifies the bundle from these pins."
+        echo "# Fields: module path, version, SHA-256 of its zip, SHA-256 of its go.mod, as the module proxy serves them."
+        echo "# Regenerate with 'trufflehog-source-bundle.sh repin' when TRUFFLEHOG_VERSION in containers/Dockerfile changes."
+        echo "version $version"
+        echo "source $source_sha"
+        while read -r path ver; do
+            base="$work/mod/cache/download/$(escape "$path")/@v/$ver"
+            [ -f "$base.zip" ] && [ -f "$base.mod" ] || die "go did not download $path $ver"
+            echo "module $path $ver $(sha256sum < "$base.zip" | cut -d' ' -f1) $(sha256sum < "$base.mod" | cut -d' ' -f1)"
+        done < "$work/mod.linked"
+    } > "$work/MANIFEST" || die "cannot write the MANIFEST"
+    # Print it only once it passes the same check every other mode starts with.
+    manifest="$work/MANIFEST"
+    ( check ) || die "the generated MANIFEST does not pass check; update notices/trufflehog first"
+    cat "$manifest"
 )
 
-check "$@"
+[ "${1:-}" = repin ] || check
 case "${1:-}" in
     check) echo "ok $tag: $count modules pinned" ;;
     tag) echo "$tag" ;;
