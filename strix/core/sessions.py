@@ -19,7 +19,14 @@ from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 from agents.memory.session_settings import resolve_session_limit
 
-from strix.core.sealed_state import StateSealer, binding_for, fresh_session, is_sealed, open_bytes, seal_bytes
+from strix.core.sealed_state import (
+    StateSealer,
+    binding_for,
+    fresh_session,
+    is_sealed,
+    open_bytes,
+    seal_bytes,
+)
 from strix.llm import redaction
 
 
@@ -76,7 +83,9 @@ def _purpose(kind: str, *parts: object) -> str:
 def verify_protected_session_marker(
     conn: sqlite3.Connection, sealer: StateSealer, run_id: str
 ) -> None:
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'").fetchone():
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sealed_state'"
+    ).fetchone():
         raise ValueError("protected session requires its database marker")
     row = conn.execute("SELECT version, marker FROM sealed_state").fetchone()
     if row is not None and row[0] == 1:

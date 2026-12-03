@@ -15,6 +15,8 @@ session item (not parsed dicts), so the fixtures below match that shape.
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -581,19 +583,29 @@ if __name__ == "__main__":
 
 @pytest.mark.asyncio
 async def test_unsealed_sqlite_scrubs_raw_headers_and_encoded_tokens(tmp_path: Path) -> None:
-    import sqlite3
-    from contextlib import closing
 
     tag = "abc123ef" * 8
     numeric = int("1" * 64)
     raw = "X-Recon-Execution-Tag: legacy-sentinel"
     escaped = r"\u0061" + tag[1:]
     with closing(_session(tmp_path)) as session:
-        await session.add_items([{"role": "user", "content": raw},
-                                 {"role": "user", "content": '{"text":"' + escaped
-                                  + '","number":' + str(numeric) + '}'}])
+        await session.add_items(
+            [
+                {"role": "user", "content": raw},
+                {
+                    "role": "user",
+                    "content": '{"text":"' + escaped + '","number":' + str(numeric) + "}",
+                },
+            ]
+        )
         with closing(sqlite3.connect(tmp_path / "agents.db")) as db:
-            rows = [json.loads(r[0]) for r in db.execute("SELECT message_data FROM agent_messages ORDER BY id")]
+            rows = [
+                json.loads(r[0])
+                for r in db.execute("SELECT message_data FROM agent_messages ORDER BY id")
+            ]
             assert "legacy-sentinel" not in "\n".join(db.iterdump())
         assert rows[0]["content"] == f"X-Recon-Execution-Tag: {redaction.REDACTED}"
-        assert json.loads(rows[1]["content"]) == {"text": redaction.REDACTED, "number": redaction.REDACTED}
+        assert json.loads(rows[1]["content"]) == {
+            "text": redaction.REDACTED,
+            "number": redaction.REDACTED,
+        }

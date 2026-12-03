@@ -244,10 +244,16 @@ def _serialized(text: str) -> bool:
     stripped = text.lstrip()
     if stripped == REDACTED:
         return False
-    if stripped.startswith(("{", '"')):
+    if stripped.startswith('"'):
+        try:
+            _, end = json.JSONDecoder().raw_decode(stripped)
+        except ValueError:
+            return True
+        return not (stripped[end : end + 1].isspace() and stripped[end:].strip())
+    if stripped.startswith("{"):
         return True
-    # Log levels, errno and mailbox prefixes introduce ordinary prose.
-    return stripped.startswith("[") and not re.match(r"^\[[A-Za-z][^\[\]{}\r\n]*\]\s+\S", stripped)
+    # Bracketed diagnostic labels can also be numeric, e.g. [404].
+    return stripped.startswith("[") and not re.match(r"^\[[^\[\]{}\r\n]+\]\s+\S", stripped)
 
 
 def _scrub_json(text: str, *, redact_bare: bool) -> str:
@@ -266,24 +272,37 @@ def _scrub_json(text: str, *, redact_bare: bool) -> str:
         return value
 
     try:
-        decoded = json.loads(text, object_pairs_hook=_unique_fields, parse_int=number,
-                             parse_float=number, parse_constant=_invalid_json_constant)
+        decoded = json.loads(
+            text,
+            object_pairs_hook=_unique_fields,
+            parse_int=number,
+            parse_float=number,
+            parse_constant=_invalid_json_constant,
+        )
         safe = scrub_storage_item(decoded, redact_bare=redact_bare)
         if changed_number or safe != decoded:
             return json.dumps(safe, allow_nan=False)
-        return text
     except (ValueError, RecursionError, OverflowError):
         return json.dumps(REDACTED)
+    else:
+        return text
+
+
+_EMBEDDED_TAG_FIELD = re.compile(r"""(?i)["'](?:execution[-_]tag|x-recon-execution-tag)["']\s*:""")
+
+
+def _scrub_storage_text(value: str, *, redact_bare: bool) -> str:
+    if _serialized(value):
+        return _scrub_json(value, redact_bare=redact_bare)
+    if _escaped_tag(value, redact_bare=redact_bare) or _EMBEDDED_TAG_FIELD.search(value):
+        return REDACTED
+    return redact_storage_tags(value, redact_bare=redact_bare)
 
 
 def scrub_storage_item(value: Any, *, redact_bare: bool) -> Any:
     """Inspect decoded field names and values before persistence."""
     if isinstance(value, str):
-        if _serialized(value):
-            return _scrub_json(value, redact_bare=redact_bare)
-        if _escaped_tag(value, redact_bare=redact_bare):
-            return REDACTED
-        return redact_storage_tags(value, redact_bare=redact_bare)
+        return _scrub_storage_text(value, redact_bare=redact_bare)
     if redact_bare and isinstance(value, int) and 10**63 <= abs(value) < 10**64:
         return REDACTED
     if isinstance(value, list):
@@ -314,7 +333,7 @@ def redact_diagnostic(text: str) -> str:
             return json.dumps(redact_structure_json_aware(decoded), allow_nan=False)
         except (ValueError, RecursionError, OverflowError):
             return json.dumps(REDACTED)
-    if re.search(r"""(?i)["'](?:execution[-_]tag|x-recon-execution-tag)["']\s*:""", text):
+    if _EMBEDDED_TAG_FIELD.search(text):
         return json.dumps(REDACTED)
     if _escaped_tag(text, redact_bare=True):
         return REDACTED

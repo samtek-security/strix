@@ -105,10 +105,16 @@ def test_retained_session_refused_before_hook_or_delivery(
 
     report = tmp_path / "run.json"
     report.write_bytes(b"original report")
+
     def unexpected(*_args, **_kwargs):
         pytest.fail("retained state reached a startup callback")
-    for owner, name in [(runner, "setup_scan_logging"), (session_manager, "create_or_reuse"),
-                        (AgentCoordinator, "restore"), (runner, "open_agent_session")]:
+
+    for owner, name in [
+        (runner, "setup_scan_logging"),
+        (session_manager, "create_or_reuse"),
+        (AgentCoordinator, "restore"),
+        (runner, "open_agent_session"),
+    ]:
         monkeypatch.setattr(owner, name, unexpected)
 
     async def hook(*_args: Any) -> str:
@@ -142,7 +148,7 @@ async def test_failure_capture_preserves_retry_state(
 
 
 def test_its_text_joins_the_instructions_and_only_one_call_sees_a_new_sandbox(
-    seen: dict[str, Any], tmp_path: Any
+    seen: dict[str, Any],
 ) -> None:
     calls: list[tuple[Any, bool]] = []
 
@@ -331,3 +337,19 @@ async def test_audit_failure_joins_teardown_after_cancellation(
     with pytest.raises(AuditUnavailableError, match="audit unavailable"):
         await asyncio.wait_for(task, 1)
     assert finished.is_set()
+
+
+def test_log_only_directory_is_refused_before_startup(seen, tmp_path, monkeypatch):
+    log = tmp_path / "reconcore.log"
+    log.write_bytes(b"retained log")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("retained log reached startup")
+
+    monkeypatch.setattr(runner, "setup_scan_logging", unexpected)
+    monkeypatch.setattr(session_manager, "create_or_reuse", unexpected)
+    with pytest.raises(ValueError, match="retained run directory"):
+        _scan(unexpected)
+    assert set(tmp_path.iterdir()) == {log}
+    assert log.read_bytes() == b"retained log"
+    assert set(seen) == {"bundle"}

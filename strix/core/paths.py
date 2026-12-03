@@ -18,7 +18,9 @@ def run_dir_for(run_name: str, *, cwd: Path | None = None) -> Path:
     return base / RUNS_DIR_NAME / run_name
 
 
-_prepared_dir: ContextVar[tuple[Path, int, int] | None] = ContextVar("prepared_run_dir", default=None)
+_prepared_dir: ContextVar[tuple[Path, int, int] | None] = ContextVar(
+    "prepared_run_dir", default=None
+)
 
 
 def reserve_new_run_dir(path: Path) -> None:
@@ -35,7 +37,9 @@ def claim_run_state(path: Path, state: Path) -> None:
     _prepared_dir.set(None)
     path.mkdir(parents=True, exist_ok=True)
     st = path.lstat()
-    if path.is_symlink() or (ticket != (path.absolute(), st.st_dev, st.st_ino) and any(path.iterdir())):
+    if path.is_symlink() or (
+        ticket != (path.absolute(), st.st_dev, st.st_ino) and any(path.iterdir())
+    ):
         raise ValueError("session resume is disabled; retained run directory is read-only")
     try:
         state.mkdir(mode=0o700)

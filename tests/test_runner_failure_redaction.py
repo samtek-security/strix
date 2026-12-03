@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +12,7 @@ from openai import APIStatusError
 
 from strix.core import runner
 from strix.llm import redaction
+
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -84,27 +86,50 @@ def test_persisted_log_scrubs_legacy_headers_assignments_and_bare_digest(tmp_pat
 
 def test_failure_payload_scrubs_named_and_unlabelled_execution_tags() -> None:
     legacy = "c0" * 32
-    exc = RuntimeError(f"execution_tag={legacy}\nX-Recon-Execution-Tag: {legacy}\n"
-                       f"diagnostic {legacy} rtag1_{legacy}")
+    exc = RuntimeError(
+        f"execution_tag={legacy}\nX-Recon-Execution-Tag: {legacy}\n"
+        f"diagnostic {legacy} rtag1_{legacy}"
+    )
     safe = str(runner._sanitized_failure(exc))
     assert legacy not in safe
     assert safe.count(redaction.REDACTED) == 4
 
 
 def test_serialized_failure_redacts_decoded_multiline_names_and_typed_tags():
-    import json
 
     tag = "ab" * 32
     source = '{"rows":[{"execution\\u005ftag"\n:\n"legacy sentinel"}],"typed":"rtag1_' + tag + '"}'
     outgoing = str(runner._sanitized_failure(RuntimeError(source)))
-    assert json.loads(outgoing) == {"rows": [{"execution_tag": redaction.REDACTED}], "typed": redaction.REDACTED}
+    assert json.loads(outgoing) == {
+        "rows": [{"execution_tag": redaction.REDACTED}],
+        "typed": redaction.REDACTED,
+    }
 
 
 def test_diagnostic_collisions_and_prefixed_multiline_tags_are_safe():
-    import json
 
     ambiguous = '{"execution_tag=one":1,"execution_tag=two":2}'
     assert json.loads(str(runner._sanitized_failure(RuntimeError(ambiguous)))) == redaction.REDACTED
     record = logging.makeLogRecord({"msg": 'traceback\n{"execution_tag"\n:\n"legacy sentinel"}'})
     redaction.RedactingFilter().filter(record)
     assert "legacy sentinel" not in record.getMessage()
+
+
+def test_registered_literal_in_numeric_json_at_final_log_sink(tmp_path):
+    path = tmp_path / "diagnostics.log"
+    literal = "1234567890"
+    redaction.register_secret(literal)
+    try:
+        with path.open("w") as stream:
+            handler = logging.StreamHandler(stream)
+            handler.addFilter(redaction.RedactingFilter())
+            handler.handle(logging.makeLogRecord({"msg": '{"value":912345678901}'}))
+            for message in ('"file missing" while reading config', "[404] resource missing"):
+                handler.handle(logging.makeLogRecord({"msg": message}))
+    finally:
+        redaction._literal_secrets.discard(literal)
+    encoded, quoted, bracketed = path.read_text().splitlines()
+    assert literal not in encoded
+    assert json.loads(encoded) == redaction.REDACTED
+    assert quoted == '"file missing" while reading config'
+    assert bracketed == "[404] resource missing"

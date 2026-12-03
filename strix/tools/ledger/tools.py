@@ -44,7 +44,6 @@ from typing import Any
 from agents import RunContextWrapper, function_tool
 
 
-
 logger = logging.getLogger(__name__)
 
 # ── local lease cache (reconciliation ONLY) ───────────────────────────────────

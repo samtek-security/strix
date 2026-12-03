@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sqlite3
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from strix.core.agents import AgentCoordinator
 from strix.core.sealed_state import protect_state, read_snapshot
 from strix.core.sessions import _PooledConnectionSession, open_agent_session, replace_session_items
 from strix.llm import redaction
+from strix.llm.redaction import REDACTED
 from strix.report.coverage import read_agent_graph
 
 
@@ -96,7 +98,10 @@ async def test_protected_state_refuses_plaintext_and_wrong_key(tmp_path):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "secret"}])
         session.close()
-    with protect_state(tmp_path, Sealer(), run_id="run-1"), pytest.raises(ValueError, match="resume is disabled"):
+    with (
+        protect_state(tmp_path, Sealer(), run_id="run-1"),
+        pytest.raises(ValueError, match="resume is disabled"),
+    ):
         open_agent_session("root", db)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT count(*) FROM agent_messages").fetchone()[0] == 1
@@ -419,7 +424,10 @@ async def test_session_cannot_move_between_runs_with_shared_key(tmp_path):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "private"}])
         session.close()
-    with protect_state(tmp_path, key, run_id="run-2"), pytest.raises(ValueError, match="resume is disabled"):
+    with (
+        protect_state(tmp_path, key, run_id="run-2"),
+        pytest.raises(ValueError, match="resume is disabled"),
+    ):
         open_agent_session("root", db)
 
 
@@ -539,7 +547,7 @@ async def test_retained_unsealed_session_refused_before_sqlite_open(tmp_path, mo
     await session.add_items([{"role": "user", "content": "plaintext"}])
     session.close()
     before = db.read_bytes()
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("opened retained DB"))
+    monkeypatch.setattr(sqlite3, "connect", lambda *_a, **_kw: pytest.fail("opened retained DB"))
     with pytest.raises(ValueError, match="resume is disabled"):
         open_agent_session("another-agent", db)
     assert db.read_bytes() == before
@@ -631,10 +639,16 @@ async def test_second_agent_cannot_recreate_missing_marker(tmp_path):
         first = open_agent_session("first", db)
         try:
             digest = "ab" * 32
-            await first.add_items([{
-                "role": "user", "content": "X-Recon-Execution-Tag: legacy-sentinel",
-                "request_digest": digest, "receipt_digest": digest,
-            }])
+            await first.add_items(
+                [
+                    {
+                        "role": "user",
+                        "content": "X-Recon-Execution-Tag: legacy-sentinel",
+                        "request_digest": digest,
+                        "receipt_digest": digest,
+                    }
+                ]
+            )
             item = (await first.get_items())[0]
             assert "legacy-sentinel" not in item["content"]
             assert item["request_digest"] == item["receipt_digest"] == digest
@@ -651,9 +665,6 @@ async def test_second_agent_cannot_recreate_missing_marker(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sealed", [False, True])
 async def test_nested_legacy_tag_in_stored_objects_and_json(tmp_path, sealed):
-    from contextlib import closing, nullcontext
-
-    from strix.llm.redaction import REDACTED
 
     payload = "ab" * 32
     nested = {"rows": [{"execution_tag": payload}, {"X-Recon-Execution-Tag": "legacy-sentinel"}]}
@@ -661,11 +672,19 @@ async def test_nested_legacy_tag_in_stored_objects_and_json(tmp_path, sealed):
     db = tmp_path / "agents.db"
     scope = protect_state(tmp_path, Sealer(), run_id="fresh") if sealed else nullcontext()
     with scope, closing(open_agent_session("first", db)) as session:
-        await session.add_items([
-            {"role": "user", "content": encoded, "metadata": nested, "request_digest": payload,
-             "headers": f"X-Recon-Execution-Tag: {payload}", "typed": f"rtag1_{payload}"}
-        ])
-        stored, = await session.get_items()
+        await session.add_items(
+            [
+                {
+                    "role": "user",
+                    "content": encoded,
+                    "metadata": nested,
+                    "request_digest": payload,
+                    "headers": f"X-Recon-Execution-Tag: {payload}",
+                    "typed": f"rtag1_{payload}",
+                }
+            ]
+        )
+        (stored,) = await session.get_items()
     expected = {"rows": [{"execution_tag": REDACTED}, {"X-Recon-Execution-Tag": REDACTED}]}
     assert stored["metadata"] == json.loads(stored["content"]) == expected
     assert stored["headers"] == f"X-Recon-Execution-Tag: {REDACTED}"
@@ -680,7 +699,6 @@ async def test_nested_legacy_tag_in_stored_objects_and_json(tmp_path, sealed):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sealed", [False, True])
 async def test_colliding_storage_keys_refuse_batch_without_changing_prior_history(tmp_path, sealed):
-    from contextlib import closing, nullcontext
 
     scope = protect_state(tmp_path, Sealer(), run_id="fresh") if sealed else nullcontext()
     with scope, closing(open_agent_session("root", tmp_path / "agents.db")) as session:
@@ -694,18 +712,16 @@ async def test_colliding_storage_keys_refuse_batch_without_changing_prior_histor
 
 @pytest.mark.asyncio
 async def test_unsealed_json_number_uses_original_spelling_at_write(tmp_path):
-    from contextlib import closing
 
     number = "1e" + "0" * 62
     with closing(open_agent_session("root", tmp_path / "agents.db")) as session:
-        await session.add_items([{"role": "user", "content": '{"number":' + number + '}'}])
+        await session.add_items([{"role": "user", "content": '{"number":' + number + "}"}])
         (item,) = await session.get_items()
         assert json.loads(item["content"]) == {"number": "[redacted]"}
 
 
 @pytest.mark.asyncio
 async def test_reject_credential_shaped_sealed_ids_before_sqlite(tmp_path, monkeypatch):
-    from contextlib import closing
 
     db = tmp_path / "agents.db"
     digest = "bc" * 32
@@ -723,26 +739,58 @@ async def test_reject_credential_shaped_sealed_ids_before_sqlite(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_persisted_serialized_values_strictly_reparse(tmp_path):
-    from contextlib import closing
-    from strix.llm.redaction import REDACTED
 
     db = tmp_path / "agents.db"
     token = "ab" * 32
     fields = [
-        '{"bad":', '{"x":1,"x":2}', '{"x":NaN}', '{"x":1e9999}',
-        '{"execution\\u005ftag":"sentinel"}', '{"x":1e' + "0" * 62 + '}',
+        '{"bad":',
+        '{"x":1,"x":2}',
+        '{"x":NaN}',
+        '{"x":1e9999}',
+        '{"execution\\u005ftag":"sentinel"}',
+        '{"x":1e' + "0" * 62 + "}",
     ]
     with closing(open_agent_session("root", db)) as session:
         await session.add_items([{"role": "user", "content": f} for f in fields])
-        await session.add_items([{"role": "user", "content": "prefix " + token.replace("a", r"\u0061")}])
+        await session.add_items(
+            [{"role": "user", "content": "prefix " + token.replace("a", r"\u0061")}]
+        )
     with closing(sqlite3.connect(db)) as conn:
-        values = [json.loads(row[0])["content"] for row in conn.execute(
-            "SELECT message_data FROM agent_messages ORDER BY id"
-        )]
+        values = [
+            json.loads(row[0])["content"]
+            for row in conn.execute("SELECT message_data FROM agent_messages ORDER BY id")
+        ]
     assert values[:4] == [json.dumps(REDACTED)] * 4
+
     def invalid(token):
         pytest.fail(f"nonstandard numeric constant {token}")
+
     assert [json.loads(v, parse_constant=invalid) for v in values[:-1]] == [
-        REDACTED, REDACTED, REDACTED, REDACTED, {"execution_tag": REDACTED}, {"x": REDACTED},
+        REDACTED,
+        REDACTED,
+        REDACTED,
+        REDACTED,
+        {"execution_tag": REDACTED},
+        {"x": REDACTED},
     ]
     assert values[-1] == REDACTED
+
+
+async def test_prefixed_multiline_label_scrubbed_in_sealed_history(tmp_path):
+    digest = "be" * 32
+    with (
+        protect_state(tmp_path, Sealer(), run_id="fresh"),
+        closing(open_agent_session("root", tmp_path / "agents.db")) as session,
+    ):
+        await session.add_items(
+            [
+                {
+                    "role": "user",
+                    "content": 'failure: {"execution_tag":\n"' + digest + '"}',
+                    "request_digest": digest,
+                }
+            ]
+        )
+        (item,) = await session.get_items()
+    assert item["content"] == REDACTED
+    assert item["request_digest"].encode("ascii") == digest.encode("ascii")

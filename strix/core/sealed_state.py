@@ -54,7 +54,9 @@ def fresh_session(path: Path, session_id: str) -> Iterator[bool]:
             databases = {}
         ids = databases.get(path.absolute())
         if ids is None:
-            files = (path.with_name(path.name + suffix) for suffix in ("", "-wal", "-shm", "-journal"))
+            files = (
+                path.with_name(path.name + suffix) for suffix in ("", "-wal", "-shm", "-journal")
+            )
             if any(file.exists() or file.is_symlink() for file in files):
                 raise ValueError("session resume is disabled")
             ids = set()

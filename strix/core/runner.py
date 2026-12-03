@@ -733,7 +733,8 @@ async def _run_scan(
                 pre_agent_error = exc
                 raise
             if note:
-                joined = "\n\n".join(filter(None, [str(scan_config.get("user_instructions") or ""), note]))
+                prior = str(scan_config.get("user_instructions") or "")
+                joined = "\n\n".join(filter(None, [prior, note]))
                 scan_config = {**scan_config, "user_instructions": joined}
         # Inside the lifecycle: a status_sink that raises here fails the scan through the handlers
         # below, so the finally block tears the sandbox down and stops the heartbeat.
