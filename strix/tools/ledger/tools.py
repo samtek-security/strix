@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import uuid
@@ -233,19 +234,37 @@ def _exc_match() -> tuple[type[Exception], ...]:
     return classes if classes else (Exception,)
 
 
+# Issuance is held. An unlabelled legacy tag has the same wire shape as a digest.
+_BROKER_CREDENTIAL = re.compile(r"execution_tag|x-recon-execution-tag|[0-9a-f]{64}", re.I)
+
+
 def _safe_broker_reply(reply: Any) -> bool:
-    """Reject the complete broker reply if it contains an execution credential field."""
+    """Only object envelopes are valid. Inspect their keys, values and embedded JSON."""
     if not isinstance(reply, dict):
         return False
     pending = [reply]
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
-            if any(key.lower() in {"execution_tag", "x-recon-execution-tag"} for key in node):
-                return False
+            pending.extend(node.keys())
             pending.extend(node.values())
-        elif isinstance(node, list):
+        elif isinstance(node, (list, tuple)):
             pending.extend(node)
+        elif isinstance(node, str):
+            if _BROKER_CREDENTIAL.search(node):
+                return False
+            if node.lstrip().startswith(("{", "[", '"')):
+                try:
+                    # Keep duplicate members visible and numeric tokens in their original form.
+                    decoded = json.loads(
+                        node, object_pairs_hook=list, parse_int=str, parse_float=str
+                    )
+                    pending.append(decoded)
+                except (ValueError, RecursionError):
+                    return False
+        elif isinstance(node, int) and abs(node) >= 10**63:
+            # A JSON number can carry a 64-digit legacy credential too.
+            return False
     return True
 
 

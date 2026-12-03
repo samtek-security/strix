@@ -35,7 +35,9 @@ def assert_refusal_at_sinks(run_dir, tool, args, reason):
         assert json.loads(rows[0][0])["output"] == output
         assert SYNTHETIC_TAG not in "\n".join(conn.iterdump())
     for path in run_dir.iterdir():
-        assert SYNTHETIC_TAG.encode() not in path.read_bytes()
+        contents = path.read_bytes()
+        assert SYNTHETIC_TAG.encode() not in contents
+        assert b"opaque-fixture" not in contents
 
 
 class _Ctx:
@@ -73,9 +75,26 @@ def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "operation", ["list_execution_cases", "reconcile_execution_leases", "record_execution_verdict"]
 )
-def test_tag_bearing_reply_refused_before_storage(operation, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param({"execution_tag": SYNTHETIC_TAG}, id="dict"),
+        pytest.param([{"execution_tag": SYNTHETIC_TAG}], id="list-envelope"),
+        pytest.param({"cases": [[{"nested": {"execution_tag": SYNTHETIC_TAG}}]]}, id="nested"),
+        pytest.param(
+            {"next_cursor": json.dumps([{"execution_tag": SYNTHETIC_TAG}])}, id="json-field"
+        ),
+        pytest.param(
+            {"next_cursor": json.dumps({"inner": json.dumps({"execution_tag": SYNTHETIC_TAG})})},
+            id="repeated-json",
+        ),
+        pytest.param({"next_cursor": r'{"execution\u005ftag":"opaque-fixture"}'}, id="escaped-key"),
+        pytest.param({"next_cursor": "rtag1_" + SYNTHETIC_TAG}, id="unnamed-typed"),
+        pytest.param({"next_cursor": SYNTHETIC_TAG}, id="unnamed-legacy"),
+    ],
+)
+def test_tag_bearing_reply_refused_before_storage(operation, reply, monkeypatch, tmp_path):
     client = Mock()
-    reply = {"cases": [{"execution_tag": SYNTHETIC_TAG}]}
     client.list_cases.return_value = reply
     client.finalize.return_value = reply
     monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
@@ -148,3 +167,7 @@ def test_verdict_error_exposes_only_known_codes(
     assert result["success"] is False
     assert result["error"] == expected_error
     assert result.get("code") == expected_code
+
+
+def test_credential_free_embedded_json_is_allowed():
+    assert ledger._safe_broker_reply({"cases": [{"role": "reader"}], "next_cursor": '{"offset":3}'})
