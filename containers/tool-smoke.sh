@@ -14,7 +14,7 @@ status=0
 set -u
 fail=0
 check() { name="$1"; shift; if out="$("$@" 2>&1)"; then echo "ok    $name"; else echo "FAIL  $name: $(echo "$out" | tail -n1)"; fail=1; fi; }
-for doc in caido-cli/NOTICE gitleaks/LICENSE opengrep/LICENSE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
+for doc in caido-cli/NOTICE gitleaks/LICENSE opengrep/LICENSE opengrep/SOURCE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
     check "$doc" test -s "/usr/share/doc/$doc"
 done
 # A notice must describe the binary that ships: one whole version the tool reports, prerelease and

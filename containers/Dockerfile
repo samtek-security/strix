@@ -285,15 +285,18 @@ RUN set -eux; \
     test "$(dpkg-query -W -f='${Version}' libbrotli1)" = "1.2.0-4.1"; \
     node -e 'const z=require("zlib");z.brotliDecompressSync(z.brotliCompressSync(Buffer.from("ok")))'
 
-# Opengrep 1.31.0 (LGPL-2.1) replaces Semgrep for the agent's SAST skill, as a
-# checksummed release binary.
+# Opengrep (LGPL-2.1) replaces Semgrep for the agent's SAST skill, as a
+# checksummed release binary. Its complete source ships as a separate bundle
+# built from this version (containers/opengrep-source-bundle.sh), so a bump here
+# fails that script until containers/opengrep-source/MANIFEST is re-pinned.
+ARG OPENGREP_VERSION=1.31.0
 RUN set -eux; \
     case "$(uname -m)" in \
         x86_64) OG_ARCH="x86"; OG_SHA="dbbe3c2058dbe600c449a8ba22ea79a1643a6660658400090d0323a8d0d31147" ;; \
         aarch64|arm64) OG_ARCH="aarch64"; OG_SHA="2b713a29a00237f85408b83002fc111db5b94c7fa8d263f0a93184a960655d9d" ;; \
         *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/opengrep "https://github.com/opengrep/opengrep/releases/download/v1.31.0/opengrep_manylinux_${OG_ARCH}"; \
+    curl -fsSL -o /tmp/opengrep "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_${OG_ARCH}"; \
     echo "${OG_SHA}  /tmp/opengrep" | sha256sum -c; \
     install -m 0755 /tmp/opengrep /usr/local/bin/opengrep; \
     rm -f /tmp/opengrep; \
