@@ -82,14 +82,14 @@ def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
         pytest.param([{"execution_tag": SYNTHETIC_TAG}], id="list-envelope"),
         pytest.param({"cases": [[{"nested": {"execution_tag": SYNTHETIC_TAG}}]]}, id="nested"),
         pytest.param(
-            {"next_cursor": json.dumps([{"execution_tag": SYNTHETIC_TAG}])}, id="json-field"
+            {"notice": json.dumps([{"execution_tag": SYNTHETIC_TAG}])}, id="json-field"
         ),
         pytest.param(
-            {"next_cursor": json.dumps({"inner": json.dumps({"execution_tag": SYNTHETIC_TAG})})},
+            {"notice": json.dumps({"inner": json.dumps({"execution_tag": SYNTHETIC_TAG})})},
             id="repeated-json",
         ),
-        pytest.param({"next_cursor": r'{"execution\u005ftag":"opaque-fixture"}'}, id="escaped-key"),
-        pytest.param({"next_cursor": "rtag1_" + SYNTHETIC_TAG}, id="unnamed-typed"),
+        pytest.param({"notice": r'{"execution\u005ftag":"opaque-fixture"}'}, id="escaped-key"),
+        pytest.param({"notice": "rtag1_" + SYNTHETIC_TAG}, id="unnamed-typed"),
         pytest.param({"cases": [{"X-Recon-Execution-Tag": "opaque-fixture"}]}, id="header-alias"),
     ],
 )
@@ -136,7 +136,10 @@ class _StaleError(Exception):
         (_BoundsError, None, "verdict request exceeds accepted bounds", None),
         (_StaleError, "expired_lease", "broker rejected verdict", "expired_lease"),
         (_ConflictError, "stale_generation", "broker rejected verdict", "stale_generation"),
-        (_ConflictError, SYNTHETIC_TAG, "verdict outcome unknown; reconcile before retrying", None),
+        (_ConflictError, "foreign_lease", "broker rejected verdict", "foreign_lease"),
+        (_ConflictError, "idempotency_conflict", "broker rejected verdict", "idempotency_conflict"),
+        (_ConflictError, SYNTHETIC_TAG, "broker rejected verdict", None),
+        (_StaleError, None, "broker rejected verdict", None),
         (RuntimeError, "expired_lease", "verdict outcome unknown; reconcile before retrying", None),
     ],
 )
@@ -172,11 +175,26 @@ def test_verdict_error_exposes_only_known_codes(
 
 
 def test_credential_free_embedded_json_is_allowed():
-    assert ledger._safe_broker_reply({"cases": [{"role": "reader"}], "next_cursor": '{"offset":3}'})
+    assert ledger._safe_broker_reply({"cases": [{"role": "reader"}], "notice": '{"offset":3}'})
+
+
+def test_bracketed_text_is_allowed_and_still_checked():
+    assert ledger._safe_broker_reply({"cases": [{"role": "[external] reader"}]})
+    assert not ledger._safe_broker_reply({"notice": r'{"execution\u005ftag": opaque-fixture'})
+    assert not ledger._safe_broker_reply({"notice": "[rtag1_" + SYNTHETIC_TAG})
+
+
+def test_next_cursor_must_be_a_signed_broker_cursor():
+    signed = "eyJvZmZzZXQiOjN9." + "A" * 43
+    assert ledger._safe_broker_reply({"next_cursor": signed})
+    assert ledger._safe_broker_reply({"next_cursor": ""})
+    assert not ledger._safe_broker_reply({"next_cursor": SYNTHETIC_TAG})
+    assert not ledger._safe_broker_reply({"next_cursor": signed + ".x"})
+    assert not ledger._safe_broker_reply({"next_cursor": int("9" * 64)})
 
 
 def test_bare_digest_outside_a_tag_field_is_allowed():
-    assert ledger._safe_broker_reply({"next_cursor": SYNTHETIC_TAG})
+    assert ledger._safe_broker_reply({"notice": SYNTHETIC_TAG})
     assert ledger._safe_broker_reply({"cases": [{"digest": SYNTHETIC_TAG.upper()}]})
     assert ledger._safe_broker_reply({"n": int("9" * 64)})
 
