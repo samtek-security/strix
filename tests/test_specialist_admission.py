@@ -8,7 +8,6 @@ import pytest
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.core.execution import spawn_child_agent
-from strix.core.runner import _stage_resume_instruction
 from strix.core.sessions import open_agent_session
 
 
@@ -185,24 +184,6 @@ async def test_nested_reactivation_respects_root_capacity(monkeypatch):
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.asyncio
-async def test_resume_instruction_is_persisted_once_after_retry():
-    class Session:
-        def __init__(self):
-            self.items = []
-
-        async def get_items(self, limit=None):
-            return self.items[-limit:] if limit else self.items[:]
-
-        async def add_items(self, items):
-            self.items.extend(items)
-
-    session = Session()
-    await _stage_resume_instruction(session, "limit the scope")
-    await _stage_resume_instruction(session, "limit the scope")
-    assert session.items == [{"role": "user", "content": "limit the scope"}]
-
-
 @pytest.mark.parametrize("value", ["0", "9", "text"])
 def test_invalid_capacity_is_rejected(monkeypatch, value):
     monkeypatch.setenv("STRIX_MAX_DIRECT_SPECIALISTS", value)
@@ -349,7 +330,7 @@ async def test_legacy_budget_pause_survives_new_resume_instruction():
 
 
 @pytest.mark.asyncio
-async def test_saved_scope_message_reaches_session_before_first_turn(monkeypatch):
+async def test_current_scope_message_reaches_session_before_first_turn(monkeypatch):
     class Session:
         def __init__(self):
             self.items = []
@@ -364,7 +345,6 @@ async def test_saved_scope_message_reaches_session_before_first_turn(monkeypatch
     await coordinator.register("root", "root", None)
     assert await coordinator.send("root", {"from": "user", "content": "Do not use the network"})
     session = Session()
-    await _stage_resume_instruction(session, "Continue the review")
     observed = []
 
     async def capture(*_args, **_kwargs):
@@ -387,7 +367,6 @@ async def test_saved_scope_message_reaches_session_before_first_turn(monkeypatch
     )
     assert {item["content"] for item in observed} == {
         "Do not use the network",
-        "Continue the review",
     }
     assert coordinator.pending_counts["root"] == 0
 

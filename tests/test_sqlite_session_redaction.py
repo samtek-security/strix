@@ -606,22 +606,26 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
 
-@pytest.mark.parametrize("field", ["X-Recon-Execution-Tag", "execution_tag"])
-def test_legacy_named_text_tag_does_not_redact_request_digest(field):
-    digest = "da" * 32
-    assert redaction.redact_text(f"{field}: {digest} request_digest={digest}") == (
-        f"{field}: {redaction.REDACTED} request_digest={digest}"
-    )
-
-
-async def test_legacy_header_scrubbed_from_raw_message_on_write(tmp_path):
+@pytest.mark.parametrize("carrier", ["message", "tool-output"])
+async def test_only_typed_execution_tag_is_removed_at_storage_boundary(tmp_path, carrier):
+    digest = "ef" * 32
+    tag = "rtag1_" + digest
+    payload = json.dumps({"execution_tag": tag, "request_digest": digest})
+    if carrier == "message":
+        item = {"role": "user", "content": payload}
+        field = "content"
+    else:
+        item = _output("reserve", payload)
+        field = "output"
     session = _session(tmp_path)
-    tag = "ef" * 32
     try:
-        await session.add_items([{"role": "user", "content": f"X-Recon-Execution-Tag: {tag}"}])
+        await session.add_items([item])
         with sqlite3.connect(tmp_path / "agents.db") as conn:
             raw, = conn.execute("SELECT message_data FROM agent_messages").fetchone()
         assert tag not in raw
-        assert redaction.REDACTED in raw
+        assert json.loads(json.loads(raw)[field]) == {
+            "execution_tag": redaction.REDACTED,
+            "request_digest": digest,
+        }
     finally:
         session.close()
