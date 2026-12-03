@@ -69,52 +69,6 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
-def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("ambiguous JSON fields")
-    return fields
-
-
-def _scrub_session_item(value: Any, *, redact_bare: bool) -> Any:
-    """Remove legacy and typed tags, including inside serialized tool output."""
-    if isinstance(value, str):
-        scrubbed = redaction.redact_storage_tags(value, redact_bare=redact_bare)
-        if value.lstrip().startswith(("{", "[", '"')):
-            try:
-                decoded = json.loads(value, object_pairs_hook=_unique_fields)
-            except json.JSONDecodeError:
-                if "\\u" in value:
-                    return redaction.REDACTED
-            except (ValueError, RecursionError):
-                # Ambiguous JSON can still be retained when it contains neither
-                # a credential nor any possible spelling of a tag field.
-                if scrubbed == value and "\\u" not in value and "tag" not in value.lower():
-                    return value
-                return redaction.REDACTED
-            else:
-                safe = _scrub_session_item(decoded, redact_bare=redact_bare)
-                return json.dumps(safe, ensure_ascii=False) if safe != decoded else value
-        return scrubbed
-    if redact_bare and isinstance(value, int) and 10**63 <= abs(value) < 10**64:
-        return redaction.REDACTED
-    if isinstance(value, list):
-        return [_scrub_session_item(item, redact_bare=redact_bare) for item in value]
-    if isinstance(value, dict):
-        result = {}
-        for key, item in value.items():
-            clean = _scrub_session_item(key, redact_bare=redact_bare)
-            if clean in result:
-                raise ValueError("credential redaction would overwrite a session field")
-            result[clean] = (
-                redaction.REDACTED
-                if redaction.is_execution_tag_name(key)
-                else _scrub_session_item(item, redact_bare=redact_bare)
-            )
-        return result
-    return value
-
-
 def _purpose(kind: str, *parts: object) -> str:
     return kind + ":" + json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
 
@@ -247,7 +201,7 @@ class _PooledConnectionSession(SQLiteSession):
 
     def _insert_items(self, conn: sqlite3.Connection, items: list[TResponseInputItem]) -> None:
         sealer = self._session_sealer()
-        items = [_scrub_session_item(item, redact_bare=sealer is None) for item in items]
+        items = [redaction.scrub_storage_item(item, redact_bare=sealer is None) for item in items]
         if sealer is None:
             super()._insert_items(conn, items)
             return

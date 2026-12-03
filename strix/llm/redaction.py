@@ -214,8 +214,87 @@ def redact_text(text: str) -> str:
     return text
 
 
+def _escaped_tag(text: str, *, redact_bare: bool) -> bool:
+    """Inspect escape spellings for credentials without modifying benign prose."""
+    for _ in range(8):
+        decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
+        if decoded == text:
+            return False
+        if redact_storage_tags(decoded, redact_bare=redact_bare) != decoded:
+            return True
+        if "execution_tag" in decoded.lower() or "execution-tag" in decoded.lower():
+            return True
+        text = decoded
+    return True
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("ambiguous JSON fields")
+    return fields
+
+
+def scrub_storage_item(value: Any, *, redact_bare: bool) -> Any:
+    """Remove legacy and typed tags, including inside serialized tool output."""
+    if isinstance(value, str):
+        scrubbed = redact_storage_tags(value, redact_bare=redact_bare)
+        if value.lstrip().startswith(("{", "[", '"')):
+            try:
+                def number(token: str) -> int | float | str:
+                    nonlocal numeric_tag
+                    if redact_bare and BARE_EXECUTION_DIGEST.search(token):
+                        numeric_tag = True
+                        return REDACTED
+                    return float(token) if any(c in token for c in ".eE") else int(token)
+
+                numeric_tag = False
+                decoded = json.loads(value, object_pairs_hook=_unique_fields, parse_int=number, parse_float=number)
+            except json.JSONDecodeError:
+                if _escaped_tag(value, redact_bare=redact_bare):
+                    return REDACTED
+            except (ValueError, RecursionError):
+                # Ambiguous JSON can still be retained when it contains neither
+                # a credential nor any possible spelling of a tag field.
+                if scrubbed == value and "\\u" not in value and "tag" not in value.lower():
+                    return value
+                return REDACTED
+            else:
+                safe = scrub_storage_item(decoded, redact_bare=redact_bare)
+                return json.dumps(safe, ensure_ascii=False) if numeric_tag or safe != decoded else value
+        return scrubbed
+    if redact_bare and isinstance(value, int) and 10**63 <= abs(value) < 10**64:
+        return REDACTED
+    if isinstance(value, list):
+        return [scrub_storage_item(item, redact_bare=redact_bare) for item in value]
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            clean = scrub_storage_item(key, redact_bare=redact_bare)
+            if clean in result:
+                raise ValueError("credential redaction would overwrite a session field")
+            result[clean] = (
+                REDACTED
+                if is_execution_tag_name(key)
+                else scrub_storage_item(item, redact_bare=redact_bare)
+            )
+        return result
+    return value
+
+
 def redact_diagnostic(text: str) -> str:
     """Scrub credentials before persisting a diagnostic, including unlabelled legacy tags."""
+    if text.lstrip().startswith(("{", "[", '"')):
+        if any(secret in text for secret in _literal_secrets):
+            return REDACTED
+        scrubbed = scrub_storage_item(text, redact_bare=True)
+        try:
+            decoded = json.loads(scrubbed, object_pairs_hook=_unique_fields)
+        except (ValueError, RecursionError):
+            return BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(scrubbed))
+        return json.dumps(redact_structure_json_aware(decoded), ensure_ascii=False)
+    if _escaped_tag(text, redact_bare=True):
+        return REDACTED
     return BARE_EXECUTION_DIGEST.sub(REDACTED, redact_text(text))
 
 

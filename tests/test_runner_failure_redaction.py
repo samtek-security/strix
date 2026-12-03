@@ -89,3 +89,12 @@ def test_failure_payload_scrubs_named_and_unlabelled_execution_tags() -> None:
     safe = str(runner._sanitized_failure(exc))
     assert legacy not in safe
     assert safe.count(redaction.REDACTED) == 4
+
+
+def test_serialized_failure_redacts_decoded_multiline_names_and_typed_tags():
+    import json
+
+    tag = "ab" * 32
+    source = '{"rows":[{"execution\\u005ftag"\n:\n"legacy sentinel"}],"typed":"rtag1_' + tag + '"}'
+    outgoing = str(runner._sanitized_failure(RuntimeError(source)))
+    assert json.loads(outgoing) == {"rows": [{"execution_tag": redaction.REDACTED}], "typed": redaction.REDACTED}

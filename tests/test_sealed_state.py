@@ -675,3 +675,29 @@ async def test_nested_legacy_tag_in_stored_objects_and_json(tmp_path, sealed):
         with closing(sqlite3.connect(db)) as conn:
             dump = "\n".join(conn.iterdump())
         assert "legacy-sentinel" not in dump and payload not in dump
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sealed", [False, True])
+async def test_colliding_storage_keys_refuse_batch_without_changing_prior_history(tmp_path, sealed):
+    from contextlib import closing, nullcontext
+
+    scope = protect_state(tmp_path, Sealer(), run_id="fresh") if sealed else nullcontext()
+    with scope, closing(open_agent_session("root", tmp_path / "agents.db")) as session:
+        prior = {"role": "user", "content": r"[path] C:\users\demo"}
+        await session.add_items([prior])
+        collision = {"execution_tag=one": "first", "execution_tag=two": "second"}
+        with pytest.raises(ValueError, match="overwrite"):
+            await session.add_items([{"role": "user", "content": "next"}, collision])
+        assert await session.get_items() == [prior]
+
+
+@pytest.mark.asyncio
+async def test_unsealed_json_number_uses_original_spelling_at_write(tmp_path):
+    from contextlib import closing
+
+    number = "1e" + "0" * 62
+    with closing(open_agent_session("root", tmp_path / "agents.db")) as session:
+        await session.add_items([{"role": "user", "content": '{"number":' + number + '}'}])
+        (item,) = await session.get_items()
+        assert json.loads(item["content"]) == {"number": "[redacted]"}

@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from strix.config import Settings, codex, load_settings
-from strix.core.paths import run_dir_for
+from strix.core.paths import reserve_new_run_dir, run_dir_for
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -246,7 +246,8 @@ def prepare_run(args: argparse.Namespace) -> None:
     args.run_name = args.resume or generate_run_name(args.targets_info)
 
     if args.resume:
-        return
+        raise ValueError("session resume is disabled")
+    reserve_new_run_dir(run_dir_for(args.run_name))
 
     for target_info in args.targets_info:
         if target_info["type"] == "repository":
