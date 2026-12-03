@@ -34,14 +34,26 @@ case "$1" in
   env)
     case "$2" in
       GOVERSION) echo "${FAKE_GO_VERSION:-go1.27.1}" ;;
-      GOOS) echo "${FAKE_GOOS:-linux}" ;;
-      GOARCH) echo "${FAKE_GOARCH:-amd64}" ;;
     esac
+    shift
+    # Platform questions must not let go pick another toolchain first.
+    case " $* " in
+      *" GOHOST"*) [ "${GOTOOLCHAIN:-}" = local ] || { echo "not local" >&2; exit 3; } ;;
+    esac
+    for v in "$@"; do
+      case "$v" in
+        GOHOSTOS) echo "${FAKE_GOOS:-linux}" ;;
+        GOHOSTARCH) echo "${FAKE_GOARCH:-amd64}" ;;
+        GOOS) echo "${GOOS:-${FAKE_GOOS:-linux}}" ;;
+        GOARCH) echo "${GOARCH:-${FAKE_GOARCH:-amd64}}" ;;
+      esac
+    done
     exit 0 ;;
   build)
     # Writes a program that reports the version the -ldflags stamp in, like the real binary.
     [[ "$GOPROXY" == file://* ]] || { echo "build must use the bundle's file proxy" >&2; exit 3; }
     [ "${GONOPROXY:-}" = none ] || { echo "GONOPROXY must be none" >&2; exit 3; }
+    [ "${GOWORK:-}" = off ] || { echo "GOWORK must be off" >&2; exit 3; }
     shift; out=""; stamped=dev
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -59,7 +71,8 @@ case "$1" in
     printf '#!/bin/sh\necho "trufflehog %s"\n' "${stamped:-dev}" > "$out"
     chmod +x "$out"
     exit 0 ;;
-  list) [ "${GONOPROXY:-}" = none ] || { echo "GONOPROXY must be none" >&2; exit 3; } ;;
+  list)
+    [ "${GONOPROXY:-}" = none ] && [ "${GOWORK:-}" = off ] || { echo "bad go env" >&2; exit 3; } ;;
   *) exit 2 ;;
 esac
 if [ -n "${FAKE_GO_FAILS:-}" ]; then
@@ -756,3 +769,40 @@ def test_rebuild_never_writes_into_a_directory_that_appears_at_the_output_path(t
     result = _run(_bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env=racing)
     assert result.returncode == 1 and "appeared during the build" in result.stderr, result.stderr
     assert binary.is_dir() and not list(binary.iterdir()), "the binary was moved into the directory"
+
+
+@pytest.mark.parametrize("mode", ["pins", "build", "rebuild"])
+def test_a_workspace_in_the_environment_cannot_change_the_module_set(tmp_path, mode):
+    root, env = _layout(tmp_path)
+    work = tmp_path / "unrelated"
+    work.mkdir()
+    (work / "go.work").write_text("go 1.27\n")
+    # The fake go refuses any run that does not pin GOWORK=off, as a go that would load this file.
+    workspace = {**env, "GOWORK": str(work / "go.work")}
+    bundle = tmp_path / "bundle"
+    if mode == "rebuild":
+        assert _run(_bash(), root / SCRIPT.name, "build", str(bundle), env=env).returncode == 0
+        args = ("rebuild", str(bundle), str(tmp_path / "trufflehog"))
+    else:
+        args = (mode, str(bundle)) if mode == "build" else (mode,)
+    result = _run(_bash(), root / SCRIPT.name, *args, env=workspace)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_assembly_steps_turn_the_workspace_off(tmp_path):
+    _, _, out, built = _build(tmp_path)
+    assert built.returncode == 0, built.stderr
+    assert "GOARCH=amd64 GOWORK=off GONOPROXY=none" in (out / "ASSEMBLE").read_text()
+
+
+def test_rebuild_reads_the_host_platform_not_a_goarch_in_the_environment(tmp_path):
+    root, env, bundle = _bundle(tmp_path)
+    binary = tmp_path / "trufflehog"
+    # An exported GOARCH=riscv64 or GOOS=darwin makes `go env GOARCH` lie about the machine
+    # that runs the binary; GOHOSTARCH does not.
+    result = _run(
+        _bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary),
+        env={**env, "GOARCH": "riscv64", "GOOS": "darwin"},
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    assert binary.exists()

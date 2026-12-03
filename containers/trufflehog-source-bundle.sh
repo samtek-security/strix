@@ -108,7 +108,7 @@ linked() {
         # A module server that drops a stream is retried; go keeps what it already downloaded and
         # verified, so each attempt starts further along. Three failures in a row stop the build.
         try=1
-        until out="$(cd "$src" && GOMODCACHE="$cache" GOPROXY="$proxy" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local \
+        until out="$(cd "$src" && GOMODCACHE="$cache" GOPROXY="$proxy" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local GOWORK=off \
             GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
             go list -deps -f '{{with .Module}}{{if not .Main}}{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}}{{else}}{{.Path}} {{.Version}}{{end}}{{end}}{{end}}' .)"; do
             [ "$try" -lt 3 ] || die "go list failed for linux/$arch"
@@ -154,9 +154,10 @@ assembly() {
     echo
     echo "  mkdir trufflehog && tar -xzf source/trufflehog-$version.tar.gz -C trufflehog --strip-components=1"
     echo "  cd trufflehog"
-    echo "  GOOS=linux GOARCH=amd64 GONOPROXY=none GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
+    echo "  GOOS=linux GOARCH=amd64 GOWORK=off GONOPROXY=none GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
     echo "    go build -ldflags \"$(ldflags)\" ."
     echo
+    echo "GOWORK=off keeps a go.work file in a parent directory from changing the module set."
     echo "GONOPROXY=none keeps a GOPRIVATE setting in your environment from sending any module to the network."
     echo "Use GOARCH=arm64 for the arm64 binary. These are the two platforms the MANIFEST pins the modules for."
     echo "The binary then reports 'trufflehog $version'; without the -ldflags it reports 'trufflehog dev'."
@@ -275,8 +276,11 @@ rebuild() (
     bundle="$(cd "$bundle" && pwd)"
     # The module proxy is named by a file:// URL, so the path must not need escaping in one.
     [[ "$bundle" =~ ^[A-Za-z0-9_./+-]+$ ]] || die "rebuild needs a bundle path of letters, digits and _./+- only"
-    [ "$(go env GOOS)" = linux ] || die "rebuild runs the binary it builds, so it needs a linux host"
-    arch="$(go env GOARCH)"
+    # GOHOSTOS and GOHOSTARCH ignore a GOOS or GOARCH in the environment, and GOTOOLCHAIN=local keeps
+    # go from switching toolchains before the platform is known.
+    host="$(GOTOOLCHAIN=local go env GOHOSTOS GOHOSTARCH)" || die "cannot run go"
+    [ "${host%%$'\n'*}" = linux ] || die "rebuild runs the binary it builds, so it needs a linux host"
+    arch="${host#*$'\n'}"
     [ "$arch" = amd64 ] || [ "$arch" = arm64 ] || die "the MANIFEST pins modules for amd64 and arm64, not $arch"
     have="$(GOTOOLCHAIN=local go env GOVERSION)" || die "cannot run go"
     [ "$have" = "$toolchain" ] || die "the upstream release was built with $toolchain and this host has $have; install $toolchain and rerun"
@@ -284,7 +288,7 @@ rebuild() (
     trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
     mkdir "$work/src"
     unpack_source "$bundle/source/trufflehog-$version.tar.gz" "$work/src"
-    (cd "$work/src" && GOMODCACHE="$work/mod" GOPROXY="file://$bundle/modules" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local \
+    (cd "$work/src" && GOMODCACHE="$work/mod" GOPROXY="file://$bundle/modules" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local GOWORK=off \
         GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
         go build -ldflags "$(ldflags)" -o "$work/trufflehog" .) || die "the offline build failed"
     reported="$("$work/trufflehog" --version 2>&1)" || die "the rebuilt binary does not run"
