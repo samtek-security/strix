@@ -312,3 +312,30 @@ def test_verify_refuses_a_linked_bundle_directory(tmp_path):
         result = _run(bash, root / SCRIPT.name, "verify", target, env=env)
         assert result.returncode == 1
         assert "symbolic link" in result.stderr
+
+
+def test_a_mirror_missing_the_last_dependency_fails_pins(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path, nested="pinned")
+    ok = _run(bash, root / SCRIPT.name, "pins", env=env)
+    assert ok.returncode == 0, ok.stderr
+    shutil.rmtree(tmp_path / "upstream/example/nested.git")
+    for args in (["pins"], ["build", str(tmp_path / "bundle")]):
+        result = _run(bash, root / SCRIPT.name, *args, env=env)
+        assert result.returncode == 1, args
+        assert "ok opengrep-source" not in result.stdout
+        assert "cannot read" in result.stderr
+    assert not (tmp_path / "bundle").exists()
+
+
+@pytest.mark.parametrize("command", ["build", "verify"])
+def test_a_bundle_directory_under_a_linked_parent_is_refused(tmp_path, command):
+    bash = _bash()
+    root, _, env = _layout(tmp_path)
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "parent").symlink_to(real)
+    result = _run(bash, root / SCRIPT.name, command, str(tmp_path / "parent/bundle"), env=env)
+    assert result.returncode == 1
+    assert "symbolic link" in result.stderr
+    assert list(real.iterdir()) == []

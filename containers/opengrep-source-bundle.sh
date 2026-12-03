@@ -98,7 +98,11 @@ upstream_pins() (
 )
 
 pins() {
-    want="$(upstream_pins | sort)"
+    # The status is read here, not left to errexit: a caller such as `pins && echo` runs this function
+    # with errexit off, and a failed read of the last repository would otherwise leave a list that
+    # only looks whole.
+    want="$(upstream_pins)" || die "cannot read the v$version submodule tree upstream"
+    want="$(sort <<<"$want")"
     have="$(awk '$1 == "archive" && $2 != "." { print $2, $3, $4 }' "$manifest" | sort)"
     [ "$have" = "$want" ] || die "MANIFEST submodules differ from the v$version tree: $(diff <(echo "$want") <(echo "$have") | grep '^[<>]' | head -3 | tr '\n' ' ')"
 }
@@ -132,14 +136,20 @@ verify() {
     echo "verified $tag: $count archives in $dir"
 }
 
-# A bundle directory is a real directory named without "..": a link or an escaping path would put the
-# archives somewhere other than where the caller looked.
+# A bundle directory is named without "..", and neither it nor any part of its path that exists is a
+# symbolic link: a link would put the archives somewhere other than where the caller looked.
 bundle_dir() {
-    local d="$1"
+    local d="$1" cur="" part
     while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
     [ -n "$d" ] || die "no bundle directory given"
     [[ "/$d/" != */../* ]] || die "$1 climbs out with .."
-    [ ! -L "$d" ] || die "$1 is a symbolic link"
+    [[ "$d" != /* ]] || cur="/"
+    while IFS= read -r -d / part || [ -n "$part" ]; do
+        [ -n "$part" ] || continue
+        cur="${cur}${part}"
+        [ ! -L "$cur" ] || die "$1 passes through the symbolic link $cur"
+        cur="$cur/"
+    done < <(printf '%s' "$d")
     printf '%s\n' "$d"
 }
 
