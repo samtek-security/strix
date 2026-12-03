@@ -339,3 +339,24 @@ def test_a_bundle_directory_under_a_linked_parent_is_refused(tmp_path, command):
     assert result.returncode == 1
     assert "symbolic link" in result.stderr
     assert list(real.iterdir()) == []
+
+
+def test_a_failing_tree_listing_is_not_read_as_a_repository_without_submodules(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path, nested="pinned")
+    real_git = shutil.which("git")
+    wrapper = tmp_path / "bin/git"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do [ "$a" = ls-tree ] && [ -n "$FAKE_LSTREE_FAIL" ] && exit 1; done\n'
+        f'exec {real_git} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    ok = _run(bash, root / SCRIPT.name, "pins", env=env | {"FAKE_LSTREE_FAIL": ""})
+    assert ok.returncode == 0, ok.stderr
+    for args in (["pins"], ["build", str(tmp_path / "bundle")]):
+        result = _run(bash, root / SCRIPT.name, *args, env=env | {"FAKE_LSTREE_FAIL": "1"})
+        assert result.returncode == 1, args
+        assert "ok opengrep-source" not in result.stdout
+        assert "cannot list the tree" in result.stderr
+    assert not (tmp_path / "bundle").exists()

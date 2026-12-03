@@ -64,31 +64,35 @@ upstream_pins() (
     reads=0
     # walk <repo> <ref> <path prefix> <depth>
     walk() {
-        local repo="$1" ref="$2" prefix="$3" depth="$4" dir key path url sub found
+        local repo="$1" ref="$2" prefix="$3" depth="$4" dir key path url sub found names have_paths have_links
         [ "$depth" -le 6 ] || die "submodules nest deeper than 6 levels under ${prefix:-the tag}"
         reads=$((reads + 1))
         [ "$reads" -le 300 ] || die "more than 300 repositories under the v$version tree"
         dir="$work/$reads"
-        mkdir "$dir"
-        git -C "$dir" init -q
+        # This function runs on the left of an `||`, where errexit is off, so each step states its own
+        # status: a failed git command must never read as a repository with no submodules.
+        mkdir "$dir" || die "cannot create $dir"
+        git -C "$dir" init -q || die "cannot start reading $repo"
         git -C "$dir" fetch -q --depth 1 --filter=blob:none "$git_base/$repo.git" "$ref" \
             || die "cannot read $repo $ref from $git_base"
-        git -C "$dir" ls-tree -r FETCH_HEAD | awk '$2 == "commit" { print $4, $3 }' | sort > "$dir/links"
+        git -C "$dir" ls-tree -r FETCH_HEAD > "$dir/tree" || die "cannot list the tree of $repo $ref"
+        awk '$2 == "commit" { print $4, $3 }' "$dir/tree" | sort > "$dir/links" || die "cannot read the submodule commits of $repo $ref"
         [ -s "$dir/links" ] || return 0
         git -C "$dir" cat-file -p FETCH_HEAD:.gitmodules > "$dir/gitmodules" || die "$repo $ref has submodules but no .gitmodules"
+        names="$(git config -f "$dir/gitmodules" --get-regexp '^submodule\..*\.path$')" || die "$repo $ref: .gitmodules names no submodule path"
         : > "$dir/paths"
         while read -r key path; do
-            url="$(git config -f "$dir/gitmodules" --get "${key%.path}.url")"
+            url="$(git config -f "$dir/gitmodules" --get "${key%.path}.url")" || die "$repo $ref: no url for submodule $path"
             sub="${url#"$git_base"/}"
             sub="${sub#https://github.com/}"
             sub="${sub%.git}"
             [[ "$sub" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$repo $ref names submodule $path by '$url', not a GitHub repository"
             echo "$path $sub" >> "$dir/paths"
-        done < <(git config -f "$dir/gitmodules" --get-regexp '^submodule\..*\.path$')
-        sort -o "$dir/paths" "$dir/paths"
-        [ "$(cut -d' ' -f1 "$dir/paths")" = "$(cut -d' ' -f1 "$dir/links")" ] \
-            || die "$repo $ref: .gitmodules and its submodule commits disagree"
-        found="$(join "$dir/paths" "$dir/links")"
+        done <<<"$names"
+        sort -o "$dir/paths" "$dir/paths" || die "cannot sort the submodule paths of $repo"
+        have_paths="$(cut -d' ' -f1 "$dir/paths")" && have_links="$(cut -d' ' -f1 "$dir/links")" || die "cannot compare the submodules of $repo"
+        [ "$have_paths" = "$have_links" ] || die "$repo $ref: .gitmodules and its submodule commits disagree"
+        found="$(join "$dir/paths" "$dir/links")" || die "cannot join the submodules of $repo"
         while read -r path sub ref2; do
             echo "$prefix$path $sub $ref2"
             walk "$sub" "$ref2" "$prefix$path/" $((depth + 1))
