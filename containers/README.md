@@ -45,15 +45,21 @@ trufflehog-source-bundle.sh check           pins agree with the image's TruffleH
 trufflehog-source-bundle.sh pins            pins equal the modules the binary links (needs go and network)
 trufflehog-source-bundle.sh build <dir>     download the source and every pinned module into a new <dir>
 trufflehog-source-bundle.sh verify <dir>    recheck a built bundle against the pins, offline
-trufflehog-source-bundle.sh repin           print a MANIFEST for the version and digest in the Dockerfile
+trufflehog-source-bundle.sh rebuild <dir> <out>   build the binary from a verified bundle, offline, and check its version
+trufflehog-source-bundle.sh repin <go version>    print a MANIFEST for the version and digest in the Dockerfile
 ```
 
 The linked modules are the packages `go list -deps` reports for the main package on linux/amd64 and
-linux/arm64 with CGO off, as the release builds it. Go checks each download against the archive's own
+linux/arm64 with CGO off, as the release builds it. The package set depends on the compiler's version
+(`x/net/http2` has go1.27 build constraints), so the MANIFEST's `toolchain` line names the Go version
+the upstream release binary reports in `go version -m`, and `pins`, `build`, `rebuild` and `repin`
+refuse any other. `repin` takes that version as its argument. Go checks each download against the archive's own
 `go.sum`, and the script refuses a module `go.sum` does not list. A module that is linked but missing
 from the MANIFEST, pinned but no longer linked, or different from its pinned digest fails the build.
 `modules/` in the bundle is laid out as a Go module proxy, so `ASSEMBLE` rebuilds the binary offline
-with `GOPROXY=file://`, naming `GOOS=linux` and `GOARCH=amd64` or `arm64`. `TRUFFLEHOG_SOURCE_PROXY` points the downloads at a mirror. Set `TMPDIR` to a
+with `GOPROXY=file://`, naming `GOOS=linux` and `GOARCH=amd64` or `arm64` and the release's version
+`-ldflags`. `rebuild <dir> <out>` runs those steps for the host's architecture from a bundle that passes
+`verify`, and refuses a binary that does not report `trufflehog <version>`. `TRUFFLEHOG_SOURCE_PROXY` points the downloads at a mirror. Set `TMPDIR` to a
 disk with 2 GiB free: Go unpacks every module while the script works.
 
 `build` refuses a destination that already exists, so two builds to one path cannot both run. It

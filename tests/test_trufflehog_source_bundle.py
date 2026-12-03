@@ -29,7 +29,35 @@ esac
 # Stands in for `go list -deps`: fails FAKE_GO_FAILS times first, then fills the module cache from
 # FAKE_MODS the way a download would and prints the modules in FAKE_LIST (FAKE_LIST_ARM64 on arm64).
 FAKE_GO = r"""#!/usr/bin/env bash
-[ "$1" = list ] || exit 2
+case "$1" in
+  env)
+    case "$2" in
+      GOVERSION) echo "${FAKE_GO_VERSION:-go1.27.1}" ;;
+      GOOS) echo "${FAKE_GOOS:-linux}" ;;
+      GOARCH) echo "${FAKE_GOARCH:-amd64}" ;;
+    esac
+    exit 0 ;;
+  build)
+    # Writes a program that reports the version the -ldflags stamp in, like the real binary.
+    [[ "$GOPROXY" == file://* ]] || { echo "build must use the bundle's file proxy" >&2; exit 3; }
+    shift; out=""; stamped=dev
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -ldflags)
+          stamped="$(printf '%s' "$2" | sed -n 's/.*BuildVersion=\([^ ]*\).*/\1/p')"
+          shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [ -z "${FAKE_GO_BUILD_FAILS:-}" ] || exit 1
+    [ -z "${FAKE_REPORT:-}" ] || stamped="$FAKE_REPORT"
+    printf '#!/bin/sh\necho "trufflehog %s"\n' "${stamped:-dev}" > "$out"
+    chmod +x "$out"
+    exit 0 ;;
+  list) ;;
+  *) exit 2 ;;
+esac
 if [ -n "${FAKE_GO_FAILS:-}" ]; then
   n="$(cat "$FAKE_GO_COUNT" 2>/dev/null || echo 0)"
   echo $((n + 1)) > "$FAKE_GO_COUNT"
@@ -121,7 +149,7 @@ def _layout(
         f'RUN echo "{source_sha}  /usr/share/doc/trufflehog/source.tar.gz" | sha256sum -c\n'
     )
     mods = tmp_path / "mods"
-    lines = [f"version {VERSION}", f"source {source_sha}"]
+    lines = [f"version {VERSION}", f"source {source_sha}", "toolchain go1.27.1"]
     every = list(MODULES)
     for extra in (pinned or []), (listed or []), (listed_arm64 or []):
         every += [m for m in extra if m not in every]
@@ -299,7 +327,10 @@ def test_source_notice_must_name_exactly_the_tag(tmp_path, text):
             "not a version",
         ),
         (lambda t: t + "modul example.com/y v1.0.0\n", "not version, source, module or a comment"),
-        (lambda t: t + t.splitlines()[2] + "\n", "pins a module twice"),
+        (lambda t: t + t.splitlines()[3] + "\n", "pins a module twice"),
+        (lambda t: t.replace("toolchain go1.27.1\n", ""), "exactly one toolchain line"),
+        (lambda t: t.replace("toolchain go1.27.1", "toolchain 1.27"), "exactly one toolchain line"),
+        (lambda t: t + "toolchain go1.27.1\n", "exactly one toolchain line"),
     ],
 )
 def test_a_malformed_manifest_is_refused(tmp_path, edit, message):
@@ -526,7 +557,7 @@ def test_repin_reads_the_version_and_digest_from_the_dockerfile(tmp_path):
     expected = manifest.read_text()
     # A stale MANIFEST, as after a bump: the old version and a digest the image no longer ships.
     manifest.write_text("version 0.9.0\nsource " + "0" * 64 + "\n")
-    printed = _run(_bash(), root / SCRIPT.name, "repin", env=env)
+    printed = _run(_bash(), root / SCRIPT.name, "repin", "go1.27.1", env=env)
     assert printed.returncode == 0, printed.stderr
     pins = [ln for ln in printed.stdout.splitlines() if not ln.startswith("#")]
     assert pins == [ln for ln in expected.splitlines() if not ln.startswith("#")]
@@ -534,7 +565,7 @@ def test_repin_reads_the_version_and_digest_from_the_dockerfile(tmp_path):
     assert _run(_bash(), root / SCRIPT.name, "check", env=env).returncode == 0
     # It needs no MANIFEST at all.
     manifest.unlink()
-    assert _run(_bash(), root / SCRIPT.name, "repin", env=env).stdout == printed.stdout
+    assert _run(_bash(), root / SCRIPT.name, "repin", "go1.27.1", env=env).stdout == printed.stdout
 
 
 def test_repin_prints_nothing_when_the_manifest_it_made_fails_check(tmp_path):
@@ -542,7 +573,7 @@ def test_repin_prints_nothing_when_the_manifest_it_made_fails_check(tmp_path):
     # The image moves to 2.0.0 but the notices still say 1.0.0.
     dockerfile = root / "Dockerfile"
     dockerfile.write_text(dockerfile.read_text().replace(f"={VERSION}", "=2.0.0"))
-    result = _run(_bash(), root / SCRIPT.name, "repin", env=env)
+    result = _run(_bash(), root / SCRIPT.name, "repin", "go1.27.1", env=env)
     assert result.returncode == 1 and result.stdout == "", result.stdout
     assert "does not pass check" in result.stderr and "notices/trufflehog/VERSION" in result.stderr
 
@@ -551,7 +582,7 @@ def test_repin_refuses_a_dockerfile_without_a_digest(tmp_path):
     root, env = _layout(tmp_path)
     dockerfile = root / "Dockerfile"
     dockerfile.write_text(re.sub(r"RUN echo .*\n", "", dockerfile.read_text()))
-    result = _run(_bash(), root / SCRIPT.name, "repin", env=env)
+    result = _run(_bash(), root / SCRIPT.name, "repin", "go1.27.1", env=env)
     assert result.returncode == 1 and "no SHA-256" in result.stderr and result.stdout == ""
 
 
@@ -560,3 +591,103 @@ def test_the_assembly_steps_name_the_platform(tmp_path):
     assert built.returncode == 0, built.stderr
     steps = (out / "ASSEMBLE").read_text()
     assert "GOOS=linux GOARCH=amd64 " in steps and "GOARCH=arm64" in steps
+
+
+@pytest.mark.parametrize("mode", ["pins", "build", "rebuild"])
+def test_a_go_other_than_the_release_toolchain_is_refused(tmp_path, mode):
+    root, env = _layout(tmp_path)
+    out = tmp_path / "out"
+    wrong = {**env, "FAKE_GO_VERSION": "go1.26.11"}
+    if mode == "rebuild":
+        built = _run(_bash(), root / SCRIPT.name, "build", str(tmp_path / "bundle"), env=env)
+        assert built.returncode == 0, built.stderr
+        args = ("rebuild", str(tmp_path / "bundle"), str(out))
+    else:
+        args = (mode, str(out)) if mode == "build" else (mode,)
+    result = _run(_bash(), root / SCRIPT.name, *args, env=wrong)
+    assert result.returncode == 1, result.stdout
+    assert "built with go1.27.1 and this host has go1.26.11" in result.stderr, result.stderr
+    assert not out.exists()
+
+
+def test_repin_names_the_toolchain_and_refuses_a_different_go(tmp_path):
+    root, env = _layout(tmp_path)
+    printed = _run(_bash(), root / SCRIPT.name, "repin", "go1.27.1", env=env)
+    assert printed.returncode == 0 and "\ntoolchain go1.27.1\n" in printed.stdout, printed.stderr
+    # The argument must match the go that derives the modules.
+    other = _run(_bash(), root / SCRIPT.name, "repin", "go1.27.2", env=env)
+    assert other.returncode == 1 and "has go1.27.1" in other.stderr and other.stdout == ""
+    for bad in ("1.27", "go1.27", "latest"):
+        result = _run(_bash(), root / SCRIPT.name, "repin", bad, env=env)
+        assert result.returncode == 1 and "such as go1.27.1" in result.stderr, (bad, result.stderr)
+    assert _run(_bash(), root / SCRIPT.name, "repin", env=env).returncode != 0
+
+
+def test_assemble_stamps_the_release_version_and_names_the_toolchain(tmp_path):
+    _, _, out, built = _build(tmp_path)
+    assert built.returncode == 0, built.stderr
+    steps = (out / "ASSEMBLE").read_text()
+    stamp = f"-X github.com/trufflesecurity/trufflehog/v3/pkg/version.BuildVersion={VERSION}"
+    assert stamp in steps and "-s -w" in steps and "Go 1.27.1" in steps, steps
+    assert "reports 'trufflehog 1.0.0'" in steps
+
+
+def _bundle(tmp_path):
+    root, env, out, built = _build(tmp_path)
+    assert built.returncode == 0, built.stderr
+    return root, env, out
+
+
+def test_rebuild_builds_offline_and_checks_the_reported_version(tmp_path):
+    root, env, bundle = _bundle(tmp_path)
+    binary = tmp_path / "trufflehog"
+    result = _run(_bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env=env)
+    assert result.returncode == 0, result.stderr
+    assert "reports 'trufflehog 1.0.0'" in result.stdout
+    assert subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout == (  # noqa: S603
+        "trufflehog 1.0.0\n"
+    )
+    assert not list((tmp_path / "tmp").iterdir()), "the rebuild left its work directory behind"
+
+
+def test_rebuild_refuses_a_binary_that_does_not_report_the_release_version(tmp_path):
+    root, env, bundle = _bundle(tmp_path)
+    binary = tmp_path / "trufflehog"
+    result = _run(
+        _bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary),
+        env={**env, "FAKE_REPORT": "dev"},
+    )  # fmt: skip
+    assert (
+        result.returncode == 1
+        and "reports 'trufflehog dev', not 'trufflehog 1.0.0'" in result.stderr
+    )
+    assert not binary.exists()
+
+
+@pytest.mark.parametrize("extra,message", [
+    ({"FAKE_GO_BUILD_FAILS": "1"}, "the offline build failed"),
+    ({"FAKE_GOOS": "darwin"}, "needs a linux host"),
+    ({"FAKE_GOARCH": "riscv64"}, "not riscv64"),
+])  # fmt: skip
+def test_rebuild_refuses_a_host_or_build_it_cannot_trust(tmp_path, extra, message):
+    root, env, bundle = _bundle(tmp_path)
+    binary = tmp_path / "trufflehog"
+    result = _run(
+        _bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env={**env, **extra}
+    )
+    assert result.returncode == 1 and message in result.stderr, result.stderr
+    assert not binary.exists()
+
+
+def test_rebuild_refuses_a_damaged_bundle_and_an_existing_output(tmp_path):
+    root, env, bundle = _bundle(tmp_path)
+    binary = tmp_path / "trufflehog"
+    binary.write_text("keep me")
+    refused = _run(_bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env=env)
+    assert refused.returncode == 1 and "already exists" in refused.stderr
+    assert binary.read_text() == "keep me"
+    binary.unlink()
+    (bundle / "modules/example.com/!foo/@v/v1.2.3.zip").write_bytes(b"swapped")
+    damaged = _run(_bash(), root / SCRIPT.name, "rebuild", str(bundle), str(binary), env=env)
+    assert damaged.returncode == 1 and "does not match its pinned checksum" in damaged.stderr
+    assert not binary.exists()

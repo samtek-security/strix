@@ -11,11 +11,15 @@
 #   trufflehog-source-bundle.sh pins            the pins are exactly the modules the binary links
 #   trufflehog-source-bundle.sh build <dir>     download the source and every pinned module into a new <dir>
 #   trufflehog-source-bundle.sh verify <dir>    recheck a built bundle against the pins, offline
-#   trufflehog-source-bundle.sh repin           print a MANIFEST for the version and digest in the Dockerfile
+#   trufflehog-source-bundle.sh rebuild <dir> <out>   build the binary from a verified bundle, offline, and check its version
+#   trufflehog-source-bundle.sh repin <go version>    print a MANIFEST for the version and digest in the Dockerfile
 #
 # Every mode runs check first, so a version bump that misses any pin fails before anything ships.
-# pins, build and repin need the Go toolchain: the linked modules are the packages `go list -deps`
-# reports for the main package on linux/amd64 and linux/arm64 with CGO off, as the release builds it.
+# pins, build, rebuild and repin need the Go toolchain: the linked modules are the packages `go list
+# -deps` reports for the main package on linux/amd64 and linux/arm64 with CGO off, as the release builds
+# it. The package set depends on the compiler's version (build constraints such as go1.27), so the
+# MANIFEST names the toolchain the upstream release binary was built with, and these modes refuse any
+# other. `go version -m` on the unpacked release binary reports it; repin takes it as its argument.
 # Go checks each download against the archive's own go.sum, and this script refuses a module go.sum
 # does not list. TRUFFLEHOG_SOURCE_PROXY points the module downloads at a mirror (default
 # https://proxy.golang.org); the source archive comes from https://codeload.github.com.
@@ -48,6 +52,9 @@ check() {
     named="$(grep -oE 'trufflehog-source-[A-Za-z0-9_.-]*[A-Za-z0-9_]' "$notices/SOURCE" 2>/dev/null | sort -u || true)"
     [ "$named" = "$tag" ] || die "notices/trufflehog/SOURCE must name exactly $tag, not '${named//$'\n'/ }'"
     [ -s "$notices/LICENSE" ] || die "notices/trufflehog/LICENSE is missing"
+    toolchain="$(awk '$1 == "toolchain" { print $2 }' "$manifest")"
+    [ "$(grep -c '^toolchain ' "$manifest")" = 1 ] && [[ "$toolchain" =~ ^go1\.[0-9]+\.[0-9]+$ ]] \
+        || die "MANIFEST needs exactly one toolchain line naming a Go release, such as go1.27.1"
     # The archive is the one the image already ships, so the bundle cannot drift from it.
     image_sha="$(sed -n 's#^.*echo "\([0-9a-f]\{64\}\)  /usr/share/doc/trufflehog/source.tar.gz".*$#\1#p' "$here/Dockerfile")"
     source_sha="$(awk '$1 == "source" { print $2 }' "$manifest")"
@@ -67,7 +74,7 @@ check() {
     [ "$count" -ge 1 ] || die "MANIFEST lists no modules"
     # Anything in MANIFEST that is not a comment or one of the three line kinds is a typo that would
     # otherwise be ignored.
-    [ -z "$(awk '$1 != "version" && $1 != "source" && $1 != "module" && $1 !~ /^#/ && NF' "$manifest")" ] \
+    [ -z "$(awk '$1 != "version" && $1 != "source" && $1 != "toolchain" && $1 != "module" && $1 !~ /^#/ && NF' "$manifest")" ] \
         || die "MANIFEST has a line that is not version, source, module or a comment"
 }
 
@@ -92,7 +99,10 @@ unpack_source() {
 # replaces it, since that is the source that gets compiled; a replacement that is a local path has
 # no version and is refused.
 linked() {
-    local src="$1" cache="$2" arch out try
+    local src="$1" cache="$2" want="$3" arch out try have
+    have="$(GOTOOLCHAIN=local go env GOVERSION)" || die "cannot run go"
+    [ "$have" = "$want" ] \
+        || die "the upstream release was built with $want and this host has $have; install $want and rerun"
     : > "$cache.all"
     for arch in amd64 arm64; do
         # A module server that drops a stream is retried; go keeps what it already downloaded and
@@ -130,19 +140,25 @@ pins() (
     mkdir "$work/src"
     fetch_source "$work/source.tar.gz"
     unpack_source "$work/source.tar.gz" "$work/src"
-    linked "$work/src" "$work/mod"
+    linked "$work/src" "$work/mod" "$toolchain"
     samelist "MANIFEST modules differ from the modules v$version links (< linked, > pinned)" \
         "$(cat "$work/mod.linked")" "$(modules | awk '{ print $1, $2 }' | sort)"
 )
 
+# The version the release stamps into the binary, as .goreleaser.yml passes it.
+ldflags() { printf '%s' "-s -w -X github.com/trufflesecurity/trufflehog/v3/pkg/version.BuildVersion=$version"; }
+
 assembly() {
-    echo "TruffleHog $version complete corresponding source. To assemble and build it offline:"
+    echo "TruffleHog $version complete corresponding source. To assemble and build it offline with Go ${toolchain#go},"
+    echo "the toolchain the upstream release was built with:"
     echo
     echo "  mkdir trufflehog && tar -xzf source/trufflehog-$version.tar.gz -C trufflehog --strip-components=1"
     echo "  cd trufflehog"
-    echo "  GOOS=linux GOARCH=amd64 GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 go build ."
+    echo "  GOOS=linux GOARCH=amd64 GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
+    echo "    go build -ldflags \"$(ldflags)\" ."
     echo
     echo "Use GOARCH=arm64 for the arm64 binary. These are the two platforms the MANIFEST pins the modules for."
+    echo "The binary then reports 'trufflehog $version'; without the -ldflags it reports 'trufflehog dev'."
     echo "MANIFEST lists the SHA-256 of the source archive and of each module's zip and go.mod."
     echo "modules/ is laid out as a Go module proxy; go.sum in the archive checks every module."
 }
@@ -183,19 +199,18 @@ verify() {
     cmp -s <(assembly) "$dir/ASSEMBLE" || die "$dir/ASSEMBLE does not match the MANIFEST"
     archive="$dir/source/trufflehog-$version.tar.gz"
     filecheck "$source_sha" "$archive" || die "source/trufflehog-$version.tar.gz is missing or does not match its pinned checksum"
-    list="$(mktemp)"
+    list=""
     gosum="$(tar -xzOf "$archive" --wildcards --no-wildcards-match-slash '*/go.sum')" || die "cannot read go.sum from the source archive"
     while read -r path ver zip mod; do
         base="modules/$(escape "$path")/@v/$ver"
         filecheck "$zip" "$dir/$base.zip" || die "$base.zip is missing or does not match its pinned checksum"
         filecheck "$mod" "$dir/$base.mod" || die "$base.mod is missing or does not match its pinned checksum"
         gosum_has "$gosum" "$path" "$ver" || die "go.sum in the source archive does not list $path $ver"
-        printf '%s\n' "$base.zip" "$base.mod" >> "$list"
+        list+="$base.zip"$'\n'"$base.mod"$'\n'
     done < <(modules)
     # Nothing unpinned rides along with the source: every file is the archive, a notice or a pinned module file.
     actual="$(cd "$dir" && find . -mindepth 1 -type f | sed 's#^\./##' | sort)"
-    want="$({ printf '%s\n' ASSEMBLE LICENSE MANIFEST SOURCE "source/trufflehog-$version.tar.gz"; cat "$list"; } | sort)"
-    rm -f "$list"
+    want="$({ printf '%s\n' ASSEMBLE LICENSE MANIFEST SOURCE "source/trufflehog-$version.tar.gz"; printf '%s' "$list"; } | sort)"
     [ "$actual" = "$want" ] || die "$dir holds files the MANIFEST does not pin: $(diff <(echo "$want") <(echo "$actual") | grep '^[<>]' | head -3 | tr '\n' ' ')"
     echo "verified $tag: $count modules in $dir"
 }
@@ -223,7 +238,7 @@ build() (
     mkdir "$work/src"
     fetch_source "$work/source.tar.gz"
     unpack_source "$work/source.tar.gz" "$work/src"
-    linked "$work/src" "$work/mod"
+    linked "$work/src" "$work/mod" "$toolchain"
     samelist "MANIFEST modules differ from the modules v$version links (< linked, > pinned)" \
         "$(cat "$work/mod.linked")" "$(modules | awk '{ print $1, $2 }' | sort)"
     mkdir "$stage/source"
@@ -248,7 +263,39 @@ build() (
     echo "verified $tag: $count modules in $dest"
 )
 
+# Build the binary the way ASSEMBLE says, from a bundle that passes verify and with no module server,
+# and refuse a binary that does not report the release version.
+rebuild() (
+    bundle="$(bundle_dir "$1")"
+    out="$(bundle_dir "$2")"
+    [ ! -e "$out" ] || die "$out already exists"
+    [ -d "$(dirname "$out")" ] || die "$(dirname "$out") does not exist"
+    verify "$bundle" >/dev/null
+    bundle="$(cd "$bundle" && pwd)"
+    # The module proxy is named by a file:// URL, so the path must not need escaping in one.
+    [[ "$bundle" =~ ^[A-Za-z0-9_./+-]+$ ]] || die "rebuild needs a bundle path of letters, digits and _./+- only"
+    [ "$(go env GOOS)" = linux ] || die "rebuild runs the binary it builds, so it needs a linux host"
+    arch="$(go env GOARCH)"
+    [ "$arch" = amd64 ] || [ "$arch" = arm64 ] || die "the MANIFEST pins modules for amd64 and arm64, not $arch"
+    have="$(GOTOOLCHAIN=local go env GOVERSION)" || die "cannot run go"
+    [ "$have" = "$toolchain" ] || die "the upstream release was built with $toolchain and this host has $have; install $toolchain and rerun"
+    work="$(mktemp -d)"
+    trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+    mkdir "$work/src"
+    unpack_source "$bundle/source/trufflehog-$version.tar.gz" "$work/src"
+    (cd "$work/src" && GOMODCACHE="$work/mod" GOPROXY="file://$bundle/modules" GOSUMDB=off GOTOOLCHAIN=local \
+        GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+        go build -ldflags "$(ldflags)" -o "$work/trufflehog" .) || die "the offline build failed"
+    reported="$("$work/trufflehog" --version 2>&1)" || die "the rebuilt binary does not run"
+    [ "$reported" = "trufflehog $version" ] || die "the rebuilt binary reports '$reported', not 'trufflehog $version'"
+    mv -n "$work/trufflehog" "$out" || die "cannot write $out"
+    [ ! -e "$work/trufflehog" ] || die "$out appeared during the build; nothing was written"
+    echo "rebuilt $tag: $out reports '$reported'"
+)
+
 repin() (
+    toolchain="$1"
+    [[ "$toolchain" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || die "repin needs the Go version the release binary was built with, such as go1.27.1"
     work="$(mktemp -d)"
     trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
     # The Dockerfile is what the image ships, so it is where a bump starts: the version and the
@@ -260,14 +307,16 @@ repin() (
     mkdir "$work/src"
     fetch_source "$work/source.tar.gz"
     unpack_source "$work/source.tar.gz" "$work/src"
-    linked "$work/src" "$work/mod"
+    linked "$work/src" "$work/mod" "$toolchain"
     {
         echo "# Complete corresponding source for the TruffleHog binary in the sandbox image (AGPL-3.0)."
         echo "# containers/trufflehog-source-bundle.sh builds and verifies the bundle from these pins."
         echo "# Fields: module path, version, SHA-256 of its zip, SHA-256 of its go.mod, as the module proxy serves them."
-        echo "# Regenerate with 'trufflehog-source-bundle.sh repin' when TRUFFLEHOG_VERSION in containers/Dockerfile changes."
+        echo "# toolchain is the Go version the upstream release binary reports ('go version -m' on the unpacked binary)."
+        echo "# Regenerate with 'trufflehog-source-bundle.sh repin <toolchain>' when TRUFFLEHOG_VERSION in containers/Dockerfile changes."
         echo "version $version"
         echo "source $source_sha"
+        echo "toolchain $toolchain"
         while read -r path ver; do
             base="$work/mod/cache/download/$(escape "$path")/@v/$ver"
             [ -f "$base.zip" ] && [ -f "$base.mod" ] || die "go did not download $path $ver"
@@ -287,6 +336,7 @@ case "${1:-}" in
     pins) pins && echo "ok $tag: every pin is a module v$version links" ;;
     build) build "${2:?usage: $0 build <dir>}" ;;
     verify) verify "${2:?usage: $0 verify <dir>}" ;;
-    repin) repin ;;
-    *) die "usage: $0 check|tag|pins|build <dir>|verify <dir>|repin" ;;
+    rebuild) rebuild "${2:?usage: $0 rebuild <bundle dir> <output binary>}" "${3:?usage: $0 rebuild <bundle dir> <output binary>}" ;;
+    repin) repin "${2:?usage: $0 repin <go version, such as go1.27.1>}" ;;
+    *) die "usage: $0 check|tag|pins|build <dir>|verify <dir>|rebuild <dir> <out>|repin <go version>" ;;
 esac

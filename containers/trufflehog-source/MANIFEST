@@ -1,9 +1,11 @@
 # Complete corresponding source for the TruffleHog binary in the sandbox image (AGPL-3.0).
 # containers/trufflehog-source-bundle.sh builds and verifies the bundle from these pins.
 # Fields: module path, version, SHA-256 of its zip, SHA-256 of its go.mod, as the module proxy serves them.
-# Regenerate with 'trufflehog-source-bundle.sh repin' when TRUFFLEHOG_VERSION in containers/Dockerfile changes.
+# toolchain is the Go version the upstream release binary reports ('go version -m' on the unpacked binary).
+# Regenerate with 'trufflehog-source-bundle.sh repin <toolchain>' when TRUFFLEHOG_VERSION in containers/Dockerfile changes.
 version 3.99.2
 source acce1a028575040a7ff95456111fd5ea4c7c4282ac55705de10b7fa52c7a37b3
+toolchain go1.27.1
 module cel.dev/expr v0.25.1 12652bea2461aa29004d23052d3a08cb5911ab0a652469ef5da6efb37c12ee87 67452750d57eccae2633b174e66468b72632ede744addb4de2c0b26ddd38a8e1
 module cloud.google.com/go/auth/oauth2adapt v0.2.8 4cd64264bafc4dd05f645452d6e1485adf92309130bd82b4c595db10cd534963 17738c6a081204b38fee07bd815473d8d536a703ea78afa01ff63f0973c359d4
 module cloud.google.com/go/auth v0.18.0 ce1a952acf86a930f759f4ab09718e5f5875f16e24e3ce2c2f1f0a4dc9a205a7 186605f1a1358f1ff59f25d217e9b7a87ff0933ade82a7bd9a65299022800229
