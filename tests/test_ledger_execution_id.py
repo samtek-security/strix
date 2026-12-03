@@ -1,9 +1,44 @@
-"""reserve_execution_cases hands the agent each case's execution id (recon#2113)."""
+"""A held reservation must never reach the broker, regardless of its response format."""
 
 import asyncio
+import base64
 import json
+import logging
+import sqlite3
+from unittest.mock import Mock
 
+import pytest
+
+from strix.core.sessions import open_agent_session
+from strix.telemetry.logging import setup_scan_logging
 from strix.tools.ledger import tools as ledger
+
+
+SYNTHETIC_TAG = "ab" * 32
+
+
+def assert_refusal_at_sinks(run_dir, tool, args, reason):
+    db = run_dir / "agents.db"
+    close_log = setup_scan_logging(run_dir)
+    try:
+        output = asyncio.run(tool.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args)))
+        assert json.loads(output) == {"success": False, "error": reason}
+        logging.getLogger("strix.test").info("%s", output)
+        session = open_agent_session("fixture", db)
+        item = {"type": "function_call_output", "call_id": "call-1", "output": output}
+        asyncio.run(session.add_items([item]))
+    finally:
+        close_log()
+    assert reason in (run_dir / "reconcore.log").read_text()
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT message_data FROM agent_messages").fetchall()
+        assert len(rows) == 1
+        assert json.loads(rows[0][0])["output"] == output
+        assert SYNTHETIC_TAG not in "\n".join(conn.iterdump())
+    for path in run_dir.iterdir():
+        contents = path.read_bytes()
+        assert SYNTHETIC_TAG.encode() not in contents
+        assert b"opaque-fixture" not in contents
 
 
 class _Ctx:
@@ -14,48 +49,228 @@ class _Ctx:
         self.context = inner
 
 
-class _Client:
-    def __init__(self, execution_ids):
-        self.execution_ids = execution_ids
+def test_held_acquisition_refuses_before_any_broker_call(monkeypatch, tmp_path):
+    client = Mock()
+    leases = []
 
-    def reserve(self, _revision_id, _revision_num, case_ids, **_kwargs):
-        cases = []
-        for cid in case_ids:
-            entry = {
-                "case": {"case_id": cid},
-                "lease": {"generation": 1, "acquired_at": "2026-12-02T00:00:00Z"},
-            }
-            if cid in self.execution_ids:
-                entry["execution_id"] = self.execution_ids[cid]
-                entry["execution_tag"] = "ab" * 32
-            cases.append(entry)
-        return {"cases": cases}
+    def unsupported_response(*_args, **_kwargs):
+        leases.append("synthetic-lease")
+        return {"leases": leases, "execution_tag": SYNTHETIC_TAG}
 
-
-def _reserve(monkeypatch, tmp_path, client, case_ids):
-    monkeypatch.setattr(ledger, "_get_agent_client", lambda _ctx: client)
+    client.reserve.side_effect = unsupported_response
+    lookup = Mock(return_value=client)
+    monkeypatch.setattr(ledger, "_get_agent_client", lookup)
+    case_ids = ["c1", "c2"]
     monkeypatch.setattr(ledger, "_leases_path", tmp_path / "leases.json")
     args = {"revision_id": "rev-1", "revision_num": 1, "case_ids": case_ids, "objective": "verify"}
-    out = asyncio.run(
-        ledger.reserve_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), json.dumps(args))
+    assert_refusal_at_sinks(
+        tmp_path, ledger.reserve_execution_cases, args, "execution lease acquisition is disabled"
     )
-    return json.loads(out)
+    lookup.assert_not_called()
+    client.reserve.assert_not_called()
+    assert not client.mock_calls
+    assert leases == []
+    assert not (tmp_path / "leases.json").exists()
 
 
-def test_each_lease_carries_the_case_execution_id_the_broker_sent(monkeypatch, tmp_path):
-    client = _Client({"c1": "ex-agent.v1-tc-0123456789abcdef"})
-    out = _reserve(monkeypatch, tmp_path, client, ["c1", "c2"])
-    by_case = {lease["case_id"]: lease for lease in out["leases"]}
-    assert by_case["c1"]["execution_id"] == "ex-agent.v1-tc-0123456789abcdef"
-    assert by_case["c1"]["execution_tag"] == "ab" * 32
-    # An older broker sends none, and the lease then carries none.
-    assert "execution_id" not in by_case["c2"]
-    assert "execution_tag" not in by_case["c2"]
+@pytest.mark.parametrize(
+    "operation", ["list_execution_cases", "reconcile_execution_leases", "record_execution_verdict"]
+)
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param({"execution_tag": SYNTHETIC_TAG}, id="dict"),
+        pytest.param([{"execution_tag": SYNTHETIC_TAG}], id="list-envelope"),
+        pytest.param({"cases": [[{"nested": {"execution_tag": SYNTHETIC_TAG}}]]}, id="nested"),
+        pytest.param({"notice": json.dumps([{"execution_tag": SYNTHETIC_TAG}])}, id="json-field"),
+        pytest.param(
+            {"notice": json.dumps({"inner": json.dumps({"execution_tag": SYNTHETIC_TAG})})},
+            id="repeated-json",
+        ),
+        pytest.param({"notice": r'{"execution\u005ftag":"opaque-fixture"}'}, id="escaped-key"),
+        pytest.param({"notice": "rtag1_" + SYNTHETIC_TAG}, id="unnamed-typed"),
+        pytest.param({"cases": [{"X-Recon-Execution-Tag": "opaque-fixture"}]}, id="header-alias"),
+    ],
+)
+def test_tag_bearing_reply_refused_before_storage(operation, reply, monkeypatch, tmp_path):
+    client = Mock()
+    client.list_cases.return_value = reply
+    client.finalize.return_value = reply
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    persist = Mock()
+    monkeypatch.setattr(ledger, "_persist_leases", persist)
+    args = {"revision_id": "rev-1", "revision_num": 1}
+    if operation == "record_execution_verdict":
+        args.update(
+            case_id="c1",
+            lease_id="l1",
+            generation=1,
+            outcome="verdict",
+            verdict="passed",
+            digest="fixture",
+        )
+    reason = "broker response refused"
+    if operation == "record_execution_verdict":
+        reason += "; verdict outcome unknown; reconcile before retrying"
+    assert_refusal_at_sinks(tmp_path, getattr(ledger, operation), args, reason)
+    assert len(client.mock_calls) == 1
+    persist.assert_not_called()
 
 
-def test_the_agent_is_told_to_stamp_only_the_request_that_settles_the_case():
-    doc = ledger.reserve_execution_cases.description
-    assert "X-Recon-Execution-ID" in doc
-    assert "X-Recon-Execution-Tag" in doc
-    assert "exactly ONE request" in doc
-    assert "Never send either on any other request" in doc
+class _BoundsError(Exception):
+    pass
+
+
+class _ConflictError(Exception):
+    pass
+
+
+class _StaleError(Exception):
+    pass
+
+
+class _UnavailableError(Exception):
+    pass
+
+
+def _unavailable(status):
+    def build(message):
+        exc = _UnavailableError(message)
+        exc.status = status
+        return exc
+
+    return build
+
+
+@pytest.mark.parametrize(
+    ("error_type", "code", "expected_error", "expected_code"),
+    [
+        (_BoundsError, None, "verdict request exceeds accepted bounds", None),
+        (_StaleError, "expired_lease", "broker rejected verdict", "expired_lease"),
+        (_ConflictError, "stale_generation", "broker rejected verdict", "stale_generation"),
+        (_ConflictError, "foreign_lease", "broker rejected verdict", "foreign_lease"),
+        (_ConflictError, "idempotency_conflict", "broker rejected verdict", "idempotency_conflict"),
+        (_ConflictError, SYNTHETIC_TAG, "broker rejected verdict", None),
+        (_StaleError, None, "broker rejected verdict", None),
+        (_unavailable(400), None, "broker rejected verdict request as invalid", None),
+        (_unavailable(404), None, "broker found no such case or lease for verdict", None),
+        (_unavailable(0), None, "verdict outcome unknown; reconcile before retrying", None),
+        (
+            _unavailable(503),
+            "expired_lease",
+            "verdict outcome unknown; reconcile before retrying",
+            None,
+        ),
+    ],
+)
+def test_verdict_error_exposes_only_known_codes(
+    monkeypatch, error_type, code, expected_error, expected_code
+):
+    exc = error_type(SYNTHETIC_TAG)
+    exc.code = code
+    client = Mock()
+    client.finalize.side_effect = exc
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    monkeypatch.setattr(
+        ledger,
+        "_EXC_CACHE",
+        ledger._BrokerErrors(_UnavailableError, _ConflictError, _StaleError, _BoundsError),
+    )
+    args = {
+        "revision_id": "r1",
+        "revision_num": 1,
+        "case_id": "c1",
+        "lease_id": "l1",
+        "generation": 1,
+        "outcome": "verdict",
+        "verdict": "passed",
+        "digest": "fixture",
+    }
+    out = asyncio.run(ledger.record_execution_verdict.on_invoke_tool(_Ctx(), json.dumps(args)))
+    assert SYNTHETIC_TAG not in out
+    result = json.loads(out)
+    assert result["success"] is False
+    assert result["error"] == expected_error
+    assert result.get("code") == expected_code
+
+
+def test_credential_free_embedded_json_is_allowed():
+    assert ledger._safe_broker_reply({"cases": [{"role": "reader"}], "notice": '{"offset":3}'})
+
+
+def test_bracketed_text_is_allowed_and_still_checked():
+    assert ledger._safe_broker_reply({"cases": [{"role": "[external] reader"}]})
+    assert not ledger._safe_broker_reply({"notice": r'{"execution\u005ftag": opaque-fixture'})
+    assert not ledger._safe_broker_reply({"notice": "[rtag1_" + SYNTHETIC_TAG})
+
+
+def _cursor(payload):
+    encoded = base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+    return encoded + "." + "A" * 43
+
+
+def test_next_cursor_must_be_a_signed_broker_cursor():
+    signed = _cursor('{"limit":500,"after":"c9"}')
+    assert ledger._safe_broker_reply({"next_cursor": signed})
+    assert ledger._safe_broker_reply({"next_cursor": ""})
+    assert not ledger._safe_broker_reply({"next_cursor": SYNTHETIC_TAG})
+    assert not ledger._safe_broker_reply({"next_cursor": signed + ".x"})
+    assert not ledger._safe_broker_reply({"next_cursor": int("9" * 64)})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"after":"c9","execution_tag":"opaque-fixture"}',
+        '{"after":{"nested":[{"execution\\u005ftag":"opaque-fixture"}]}}',
+        '{"after":"rtag1_opaque-fixture"}',
+        '["not","an","object"]',
+        '{"after":',
+        "not json",
+    ],
+)
+def test_cursor_payload_with_a_tag_or_undecodable_is_refused(payload):
+    assert not ledger._safe_broker_reply({"next_cursor": _cursor(payload)})
+
+
+def test_cursor_that_is_not_valid_base64url_is_refused():
+    assert not ledger._safe_broker_reply({"next_cursor": "A" + "." + "A" * 43})
+    assert not ledger._safe_broker_reply({"next_cursor": "_w." + "A" * 43})
+
+
+def test_bare_digest_outside_a_tag_field_is_allowed():
+    assert ledger._safe_broker_reply({"notice": SYNTHETIC_TAG})
+    assert ledger._safe_broker_reply({"cases": [{"digest": SYNTHETIC_TAG.upper()}]})
+    assert ledger._safe_broker_reply({"n": int("9" * 64)})
+
+
+def test_finalize_echoing_its_digest_is_accepted(monkeypatch):
+    client = Mock()
+    client.finalize.return_value = {
+        "receipt": {"id": "r1", "generation": 1, "outcome": "verdict", "digest": SYNTHETIC_TAG},
+        "duplicate": False,
+    }
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    persist = Mock()
+    monkeypatch.setattr(ledger, "_persist_leases", persist)
+    args = {
+        "revision_id": "r1",
+        "revision_num": 1,
+        "case_id": "c1",
+        "lease_id": "l1",
+        "generation": 1,
+        "outcome": "verdict",
+        "verdict": "passed",
+        "digest": SYNTHETIC_TAG,
+    }
+    out = json.loads(
+        asyncio.run(ledger.record_execution_verdict.on_invoke_tool(_Ctx(), json.dumps(args)))
+    )
+    assert out == {
+        "success": True,
+        "receipt_id": "r1",
+        "duplicate": False,
+        "generation": 1,
+        "outcome": "verdict",
+    }
+    persist.assert_called_once()
