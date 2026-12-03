@@ -219,6 +219,8 @@ RUN git clone --no-checkout https://github.com/aravind0x7/JS-Snooper.git && \
 
 USER root
 
+# The binary and its shipped source archive both come from this one version.
+ARG TRUFFLEHOG_VERSION=3.99.2
 RUN set -eux; \
     ARCH="$(uname -m)"; \
     case "$ARCH" in \
@@ -226,7 +228,7 @@ RUN set -eux; \
         aarch64|arm64) TH_ARCH="arm64"; TH_SHA="929b81efffca752eafd58bf6f17bf725d354f338636a7bbbee65c086d2f9ddf3" ;; \
         *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/trufflehog.tgz "https://github.com/trufflesecurity/trufflehog/releases/download/v3.99.2/trufflehog_3.99.2_linux_${TH_ARCH}.tar.gz"; \
+    curl -fsSL -o /tmp/trufflehog.tgz "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_${TH_ARCH}.tar.gz"; \
     echo "${TH_SHA}  /tmp/trufflehog.tgz" | sha256sum -c; \
     tar -xzf /tmp/trufflehog.tgz -C /tmp trufflehog; \
     install -m 0755 /tmp/trufflehog /usr/local/bin/trufflehog; \
@@ -380,7 +382,7 @@ COPY containers/notices/ /tmp/standalone-notices/
 RUN set -eu; cd /tmp/standalone-notices; sha256sum -c SHA256SUMS; \
     cp -R caido-cli gitleaks opengrep trivy trufflehog uv /usr/share/doc/; \
     rm -rf /tmp/standalone-notices
-RUN curl -fsSL https://codeload.github.com/trufflesecurity/trufflehog/tar.gz/refs/tags/v3.99.2 -o /usr/share/doc/trufflehog/source.tar.gz && \
+RUN curl -fsSL "https://codeload.github.com/trufflesecurity/trufflehog/tar.gz/refs/tags/v${TRUFFLEHOG_VERSION}" -o /usr/share/doc/trufflehog/source.tar.gz && \
     echo "acce1a028575040a7ff95456111fd5ea4c7c4282ac55705de10b7fa52c7a37b3  /usr/share/doc/trufflehog/source.tar.gz" | sha256sum -c
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --chmod=0644 containers/proxy-profile.sh /etc/profile.d/proxy.sh
