@@ -607,10 +607,11 @@ if __name__ == "__main__":
 
 
 @pytest.mark.parametrize("carrier", ["message", "tool-output"])
-async def test_only_typed_execution_tag_is_removed_at_storage_boundary(tmp_path, carrier):
+async def test_bare_and_typed_digests_are_removed_from_unsealed_history(tmp_path, carrier):
     digest = "ef" * 32
     tag = "rtag1_" + digest
-    payload = json.dumps({"execution_tag": tag, "request_digest": digest})
+    bare = "aB09" * 16
+    payload = json.dumps({"execution_tag": tag, "legacy": [bare], "request_digest": digest})
     if carrier == "message":
         item = {"role": "user", "content": payload}
         field = "content"
@@ -625,7 +626,10 @@ async def test_only_typed_execution_tag_is_removed_at_storage_boundary(tmp_path,
         assert tag not in raw
         assert json.loads(json.loads(raw)[field]) == {
             "execution_tag": redaction.REDACTED,
-            "request_digest": digest,
+            "legacy": [redaction.REDACTED],
+            "request_digest": redaction.REDACTED,
         }
+        assert digest not in raw
+        assert bare not in raw
     finally:
         session.close()

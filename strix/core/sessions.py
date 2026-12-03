@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
@@ -69,10 +70,16 @@ _UNREDACTED_TOOL_NAMES = frozenset(
 )
 
 
+# Legacy credentials and request digests have the same shape in plaintext history.
+_UNSEALED_DIGEST = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+
+
 def _scrub_unsealed_item(value: Any) -> Any:
     if isinstance(value, str):
-        return redaction.redact_execution_tags(value)
-    if isinstance(value, list):
+        return _UNSEALED_DIGEST.sub(redaction.REDACTED, redaction.redact_execution_tags(value))
+    if isinstance(value, int) and 10**63 <= abs(value) < 10**64:
+        return redaction.REDACTED
+    if isinstance(value, (list, tuple)):
         return [_scrub_unsealed_item(child) for child in value]
     if isinstance(value, dict):
         result = {}
@@ -126,9 +133,11 @@ class _PooledConnectionSession(SQLiteSession):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
         session_id = kwargs["session_id"] if "session_id" in kwargs else args[0]
-        if redaction.redact_execution_tags(session_id) != session_id:
-            raise ValueError("invalid session identifier")
         self._bound_binding = binding_for(Path(db_path))
+        if redaction.redact_execution_tags(session_id) != session_id or (
+            self._bound_binding is None and _UNSEALED_DIGEST.search(session_id)
+        ):
+            raise ValueError("invalid session identifier")
         self._bound_sealer = self._bound_binding[0] if self._bound_binding else None
         self._run_id = self._bound_binding[1] if self._bound_binding else ""
         if str(db_path) != ":memory:":

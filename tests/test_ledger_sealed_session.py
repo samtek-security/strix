@@ -117,23 +117,29 @@ async def test_fresh_unsealed_write_without_registered_tag(tmp_path):
         assert len(rows) == 1
         stored = json.loads(rows[0][0])
         assert stored["content"] == f"tag={redaction.REDACTED} near={near}"
-        assert stored["request_digest"] == digest
+        assert stored["request_digest"] == redaction.REDACTED
+        assert digest not in rows[0][0]
     finally:
         session.close()
 
 
 @pytest.mark.asyncio
 async def test_fresh_sealed_request_digest_survives(tmp_path):
-    digest = "dc" * 32
+    digest = hashlib.sha256(b"synthetic request").hexdigest().encode("ascii")
+    receipt = hashlib.sha256(b"synthetic receipt").hexdigest().encode("ascii")
+    payload = json.dumps({"request_digest": digest.decode(), "receipt_digest": receipt.decode()})
     db = tmp_path / "agents.db"
     with protect_state(tmp_path, Sealer(), run_id="fresh"):
         session = open_agent_session("agent-1", db)
         try:
-            await session.add_items([{"role": "user", "content": json.dumps({"request_digest": digest})}])
-            assert json.loads((await session.get_items())[0]["content"])["request_digest"] == digest
+            await session.add_items([{"role": "user", "content": payload}])
+            restored = json.loads((await session.get_items())[0]["content"])
+            assert restored["request_digest"].encode("ascii") == digest
+            assert restored["receipt_digest"].encode("ascii") == receipt
             with sqlite3.connect(db) as conn:
                 raw, = conn.execute("SELECT message_data FROM agent_messages").fetchone()
-            assert digest not in raw
+            assert digest not in raw.encode()
+            assert receipt not in raw.encode()
         finally:
             session.close()
 
