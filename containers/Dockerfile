@@ -219,7 +219,9 @@ RUN git clone --no-checkout https://github.com/aravind0x7/JS-Snooper.git && \
 
 USER root
 
-# The binary and its shipped source archive both come from this one version.
+# The binary and its shipped source archive both come from this one version. The module sources
+# the binary links are bundled by containers/trufflehog-source-bundle.sh, so a bump here fails that
+# script until containers/trufflehog-source/MANIFEST is re-pinned.
 ARG TRUFFLEHOG_VERSION=3.99.2
 RUN set -eux; \
     ARCH="$(uname -m)"; \
