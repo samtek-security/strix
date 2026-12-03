@@ -125,24 +125,32 @@ boot() {
 refuse() {
   mode="$1"; files="$2"; want="$3"
   if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
-  local state marker_dir poll
+  local state marker_dir poll absent observation
   marker_dir="$(mktemp -d "$work/marker.XXXXXX")" || return 1
+  absent="absent:$id:${marker_dir##*/}"
   for ((poll=0; poll<=60; poll++)); do
     state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
     if [[ "$state" != "running 0" && ! "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then
       echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1
     fi
-    # A live observation can reject readiness. Only a successful post-exit copy proves absence.
-    if ! docker cp "$id:/tmp/." "$marker_dir" >/dev/null 2>&1 || [ ! -x "$marker_dir" ]; then
-      echo "FAIL  entrypoint ($mode): could not check ready marker"; return 1
-    fi
-    if [ -e "$marker_dir/recon-agent-ready" ] || [ -L "$marker_dir/recon-agent-ready" ]; then
-      echo "FAIL  entrypoint ($mode) signalled ready before it stopped"; return 1
-    fi
     if [[ "$state" != "running 0" ]]; then break; fi
+    observation="$(docker exec "$id" sh -c '
+      [ -x "${1%/*}" ] || exit 1
+      if [ -e "$1" ] || [ -L "$1" ]; then echo present; else printf "%s\n" "$2"; fi
+    ' sh /tmp/recon-agent-ready "$absent")" || return 1
+    if [[ "$observation" != "$absent" ]]; then
+      echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1
+    fi
     if ((poll == 60)); then echo "FAIL  entrypoint ($mode) still running"; return 1; fi
     sleep 1
   done
+  # Only the stopped container's successfully copied directory proves final absence.
+  if ! docker cp "$id:/tmp/." "$marker_dir" >/dev/null 2>&1 || [ ! -x "$marker_dir" ]; then
+    echo "FAIL  entrypoint ($mode): could not check ready marker"; return 1
+  fi
+  if [ -e "$marker_dir/recon-agent-ready" ] || [ -L "$marker_dir/recon-agent-ready" ]; then
+    echo "FAIL  entrypoint ($mode) signalled ready before it stopped"; return 1
+  fi
   if ! docker logs "$id" >"$work/refusal.log" 2>&1 || ! grep -Fxq -- "$want" "$work/refusal.log"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
   echo "ok    entrypoint refused ($mode)"
 }

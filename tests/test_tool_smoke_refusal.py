@@ -12,6 +12,8 @@ import pytest
         ("running", 1),
         ("unknown-state", 1),
         ("inspect-error", 1),
+        ("unrelated-success", 1),
+        ("live-probe-error", 1),
         ("zero-exit", 1),
         ("invalid-exit", 1),
         ("missing-log", 1),
@@ -58,12 +60,18 @@ docker() {
         touch "$work/exited"
         echo "exited 1"
       fi ;;
+    exec)
+      [ "$2" = fixture ] && [ "$3" = sh ] && [ "$4" = -c ] || return 1
+      [ "$7" = /tmp/recon-agent-ready ] || return 1
+      case "$scenario" in
+        unrelated-success) echo absent; return 0 ;;
+        live-probe-error) echo "$8"; return 1 ;;
+        transient-marker) touch "$work/recon-agent-ready" ;;
+      esac
+      sh -c "$5" "$6" "$work/recon-agent-ready" "$8" ;;
     cp)
       [ "$2" = "fixture:/tmp/." ] || return 1
-      if [ ! -e "$work/exited" ]; then
-        if [ "$scenario" = transient-marker ]; then touch "$3/recon-agent-ready"; fi
-        return 0
-      fi
+      [ -e "$work/exited" ] || return 1
       echo cp >>"$work/reads"
       if [ "$scenario" = copy-error ]; then echo "daemon unavailable" >&2; return 1; fi
       if [ -e "$work/late" ]; then touch "$3/recon-agent-ready"; fi
@@ -81,7 +89,7 @@ docker() {
 refuse() {
 """
         + refuse
-        + '\n}\nrefuse "fixture" none "$want"\n'
+        + '\n}\nstatus=0\nrefuse "fixture" none "$want" || status=1\nexit "$status"\n'
     )
     result = subprocess.run(  # noqa: S603
         [bash, "-c", harness, "test", str(tmp_path), scenario],
@@ -96,7 +104,7 @@ refuse() {
         assert (tmp_path / "reads").exists()
     if scenario == "transient-marker":
         assert not (tmp_path / "exited").exists()
-        assert "signalled ready" in result.stdout
+        assert "ready marker present" in result.stdout
     if scenario == "late-marker":
         assert (tmp_path / "exited").exists()
         assert "signalled ready" in result.stdout
