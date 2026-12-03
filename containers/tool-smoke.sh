@@ -17,9 +17,22 @@ check() { name="$1"; shift; if out="$("$@" 2>&1)"; then echo "ok    $name"; else
 for doc in caido-cli/NOTICE gitleaks/LICENSE opengrep/LICENSE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
     check "$doc" test -s "/usr/share/doc/$doc"
 done
-for tool in caido-cli gitleaks opengrep trivy trufflehog uv; do
-    check "$tool version" test -s "/usr/share/doc/$tool/VERSION"
-done
+# A notice must describe the binary that ships: its VERSION has to appear in the version the tool reports.
+notice() {
+    tool="$1"; shift; out=""
+    want="$(cat "/usr/share/doc/$tool/VERSION" 2>/dev/null)"
+    if [ -n "$want" ] && out="$("$@" 2>&1)" && printf "%s\n" "$out" | grep -qF -- "$want"; then
+        echo "ok    $tool notice matches $want"
+    else
+        echo "FAIL  $tool notice: VERSION ${want:-missing}, binary reports $(printf "%s\n" "$out" | head -n1)"; fail=1
+    fi
+}
+notice caido-cli caido-cli --version
+notice gitleaks gitleaks version
+notice opengrep opengrep --version
+notice trivy trivy --version
+notice trufflehog trufflehog --version
+notice uv uv --version
 check nmap nmap --version
 check ncat ncat --version
 check sqlmap sqlmap --version
