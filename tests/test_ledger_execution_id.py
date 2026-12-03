@@ -118,25 +118,25 @@ def test_tag_bearing_reply_refused_before_storage(operation, reply, monkeypatch,
     persist.assert_not_called()
 
 
-class _Bounds(Exception):
+class _BoundsError(Exception):
     pass
 
 
-class _Conflict(Exception):
+class _ConflictError(Exception):
     pass
 
 
-class _Stale(Exception):
+class _StaleError(Exception):
     pass
 
 
 @pytest.mark.parametrize(
     ("error_type", "code", "expected_error", "expected_code"),
     [
-        (_Bounds, None, "verdict request exceeds accepted bounds", None),
-        (_Stale, "expired_lease", "broker rejected verdict", "expired_lease"),
-        (_Conflict, "stale_generation", "broker rejected verdict", "stale_generation"),
-        (_Conflict, SYNTHETIC_TAG, "verdict outcome unknown; reconcile before retrying", None),
+        (_BoundsError, None, "verdict request exceeds accepted bounds", None),
+        (_StaleError, "expired_lease", "broker rejected verdict", "expired_lease"),
+        (_ConflictError, "stale_generation", "broker rejected verdict", "stale_generation"),
+        (_ConflictError, SYNTHETIC_TAG, "verdict outcome unknown; reconcile before retrying", None),
         (RuntimeError, "expired_lease", "verdict outcome unknown; reconcile before retrying", None),
     ],
 )
@@ -149,7 +149,9 @@ def test_verdict_error_exposes_only_known_codes(
     client.finalize.side_effect = exc
     monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
     monkeypatch.setattr(
-        ledger, "_EXC_CACHE", ledger._BrokerErrors(RuntimeError, _Conflict, _Stale, _Bounds)
+        ledger,
+        "_EXC_CACHE",
+        ledger._BrokerErrors(RuntimeError, _ConflictError, _StaleError, _BoundsError),
     )
     args = {
         "revision_id": "r1",
