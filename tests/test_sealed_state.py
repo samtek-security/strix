@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -14,6 +15,10 @@ from strix.core.sealed_state import protect_state, read_snapshot
 from strix.core.sessions import _PooledConnectionSession, open_agent_session, replace_session_items
 from strix.llm import redaction
 from strix.report.coverage import read_agent_graph
+
+
+if TYPE_CHECKING:
+    from strix.core.protected_storage import ProtectedSessionStorage
 
 
 class Sealer:
@@ -282,6 +287,27 @@ async def test_failed_replacement_preserves_protected_history(tmp_path):
             await replace_session_items(session, [{"role": "user", "content": "replacement"}])
         assert (await session.get_items())[0]["content"] == "original"
         session.close()
+
+
+async def test_protected_storage_contract(tmp_path):
+    with protect_state(tmp_path, Sealer(), run_id="storage-contract"):
+        session = _PooledConnectionSession(session_id="root", db_path=tmp_path / "agents.db")
+        storage: ProtectedSessionStorage = session
+        try:
+            original = {"role": "user", "content": "original"}
+            delivery = {"role": "user", "content": "delivery"}
+            await storage.add_items([original])
+            assert await storage.add_protected_messages([delivery], ["id-1"]) == [delivery]
+            assert await storage.add_protected_messages([delivery], ["id-1"]) == []
+            assert await storage.get_items(limit=1) == [delivery]
+            assert await storage.pop_item() == delivery
+            assert await storage.get_items() == [original]
+            await storage.replace_protected_items([delivery])
+            assert await storage.get_items() == [delivery]
+            await storage.clear_session()
+            assert await storage.pop_item() is None
+        finally:
+            session.close()
 
 
 async def test_key_change_cannot_append_or_clear_history(tmp_path):

@@ -1,0 +1,32 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""Storage operations for one session already bound to its protected writer."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Protocol
+
+
+if TYPE_CHECKING:
+    from agents.items import TResponseInputItem
+
+
+class ProtectedSessionStorage(Protocol):
+    """A storage contract. Method availability does not authenticate the writer."""
+
+    async def add_items(self, items: list[TResponseInputItem]) -> None: ...
+
+    async def get_items(self, limit: int | None = None) -> list[TResponseInputItem]: ...
+
+    async def pop_item(self) -> TResponseInputItem | None: ...
+
+    async def clear_session(self) -> None: ...
+
+    async def replace_protected_items(self, items: list[TResponseInputItem]) -> None:
+        """Replace history atomically, preserving the old history on failure."""
+        ...
+
+    async def add_protected_messages(
+        self, items: list[TResponseInputItem], message_ids: list[str | None]
+    ) -> list[TResponseInputItem]:
+        """Commit messages with their delivery markers and return newly inserted items."""
+        ...
