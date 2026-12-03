@@ -39,7 +39,7 @@ import tempfile
 import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from agents import RunContextWrapper, function_tool
 
@@ -194,10 +194,17 @@ def _get_agent_client(ctx: RunContextWrapper) -> Any:
 # stays importable without ``recon_engine`` on sys.path. Falls back to an empty
 # tuple (and a broad ``Exception`` catch) if the import fails — in which case no
 # broker call can succeed anyway (client construction would also fail).
-_EXC_CACHE: tuple[type[Exception], ...] | None = None
+class _BrokerErrors(NamedTuple):
+    unavailable: type[Exception]
+    conflict: type[Exception]
+    stale: type[Exception]
+    bounds: type[Exception]
 
 
-def _exc_classes() -> tuple[type[Exception], ...]:
+_EXC_CACHE: _BrokerErrors | tuple[()] | None = None
+
+
+def _exc_classes() -> _BrokerErrors | tuple[()]:
     global _EXC_CACHE  # noqa: PLW0603
     if _EXC_CACHE is None:
         try:
@@ -209,7 +216,7 @@ def _exc_classes() -> tuple[type[Exception], ...]:
                 ExecutionUnavailable,
             )
 
-            _EXC_CACHE = (
+            _EXC_CACHE = _BrokerErrors(
                 ExecutionUnavailable,
                 ExecutionConflict,
                 ExecutionStale,
@@ -404,8 +411,15 @@ async def record_execution_verdict(
             artifact_ids=artifact_ids,
         )
     except _exc_match() as exc:
+        errors = _exc_classes()
+        if errors and isinstance(exc, errors.bounds):
+            return _fail("verdict request exceeds accepted bounds")
         code = getattr(exc, "code", None)
-        if code in ("lease_expired", "stale_generation"):
+        if (
+            errors
+            and isinstance(exc, (errors.conflict, errors.stale))
+            and code in ("expired_lease", "stale_generation")
+        ):
             return _fail("broker rejected verdict", code=code)
         return _fail("verdict outcome unknown; reconcile before retrying")
     if not _safe_broker_reply(data):
