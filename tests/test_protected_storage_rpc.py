@@ -141,3 +141,35 @@ async def test_lost_ack_leaves_committed_delivery_and_refuses_retry(writer):
             await storage.add_protected_messages([delivery], ["stable"])
     assert [op for _, op in channel.calls] == ["protected_add"]
     assert await writer.get_items() == [delivery]
+
+
+@pytest.mark.parametrize("op", ["pop", "get", "protected_add"])
+async def test_malformed_acknowledgement_disables_adapter(op):
+    item = {"role": "user", "content": "one"}
+
+    class InvalidReply(Channel):
+        async def call(self, _operation_id, operation, _arguments):
+            self.calls.append(operation)
+            return {} if operation == "pop" else [item, item]
+
+    channel = InvalidReply(None)
+    storage = ProtectedStorageAdapter(channel)
+    with pytest.raises(StorageUnavailableError):
+        if op == "pop":
+            await storage.pop_item()
+        elif op == "get":
+            await storage.get_items(limit=1)
+        else:
+            await storage.add_protected_messages([item], ["one"])
+    with pytest.raises(StorageUnavailableError):
+        await storage.clear_session()
+    assert channel.calls == [op]
+
+
+async def test_mailbox_without_delivery_id_refuses_before_writer_call():
+    channel = Channel(None)
+    with pytest.raises(ValueError, match="stable delivery ID"):
+        await ProtectedStorageAdapter(channel).add_protected_messages(
+            [{"role": "user", "content": "one"}], [None]
+        )
+    assert channel.calls == []
