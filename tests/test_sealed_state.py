@@ -646,3 +646,29 @@ async def test_second_agent_cannot_recreate_missing_marker(tmp_path):
         with pytest.raises(ValueError, match="database marker"):
             open_agent_session("second", db)
         assert db.read_bytes() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sealed", [False, True])
+async def test_nested_legacy_tag_in_stored_objects_and_json(tmp_path, sealed):
+    from contextlib import closing, nullcontext
+
+    from strix.llm.redaction import REDACTED
+
+    payload = "ab" * 32
+    nested = {"rows": [{"execution_tag": payload}, {"X-Recon-Execution-Tag": "legacy-sentinel"}]}
+    encoded = json.dumps(nested).replace('": ', '"\n:\n')
+    db = tmp_path / "agents.db"
+    scope = protect_state(tmp_path, Sealer(), run_id="fresh") if sealed else nullcontext()
+    with scope, closing(open_agent_session("first", db)) as session:
+        await session.add_items([
+            {"role": "user", "content": encoded, "metadata": nested, "request_digest": payload}
+        ])
+        stored, = await session.get_items()
+    expected = {"rows": [{"execution_tag": REDACTED}, {"X-Recon-Execution-Tag": REDACTED}]}
+    assert stored["metadata"] == json.loads(stored["content"]) == expected
+    assert stored["request_digest"] == (payload if sealed else REDACTED)
+    if not sealed:
+        with closing(sqlite3.connect(db)) as conn:
+            dump = "\n".join(conn.iterdump())
+        assert "legacy-sentinel" not in dump and payload not in dump

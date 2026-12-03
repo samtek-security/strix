@@ -80,8 +80,6 @@ def _scrub_session_item(value: Any, *, redact_bare: bool) -> Any:
     """Remove legacy and typed tags, including inside serialized tool output."""
     if isinstance(value, str):
         scrubbed = redaction.redact_storage_tags(value, redact_bare=redact_bare)
-        if scrubbed == value and "\\u" not in value:
-            return value
         if value.lstrip().startswith(("{", "[", '"')):
             try:
                 decoded = json.loads(value, object_pairs_hook=_unique_fields)
@@ -89,6 +87,10 @@ def _scrub_session_item(value: Any, *, redact_bare: bool) -> Any:
                 if "\\u" in value:
                     return redaction.REDACTED
             except (ValueError, RecursionError):
+                # Ambiguous JSON can still be retained when it contains neither
+                # a credential nor any possible spelling of a tag field.
+                if scrubbed == value and "\\u" not in value and "tag" not in value.lower():
+                    return value
                 return redaction.REDACTED
             else:
                 safe = _scrub_session_item(decoded, redact_bare=redact_bare)
@@ -105,7 +107,9 @@ def _scrub_session_item(value: Any, *, redact_bare: bool) -> Any:
             if clean in result:
                 raise ValueError("credential redaction would overwrite a session field")
             result[clean] = (
-                redaction.REDACTED if redaction.is_execution_tag_name(key) else _scrub_session_item(item, redact_bare=redact_bare)
+                redaction.REDACTED
+                if redaction.is_execution_tag_name(key)
+                else _scrub_session_item(item, redact_bare=redact_bare)
             )
         return result
     return value
