@@ -19,6 +19,8 @@ import pytest
         ("log-error", 1),
         ("copy-error", 1),
         ("late-marker", 1),
+        ("transient-marker", 1),
+        ("last-poll-exit", 0),
         ("dangling-marker", 1),
     ],
 )
@@ -36,19 +38,20 @@ scenario="$2"
 want='ERROR: contained egress gateway CA is missing; refusing to start.'
 contained=(-e RECON_EGRESS_UPSTREAM=http://gateway.invalid)
 start() { id=fixture; }
-sleep() { :; }
+ticks=0
+sleep() { ticks=$((ticks + 1)); }
 docker() {
   case "$1" in
     inspect)
       case "$scenario" in
         running) echo "running 0"; return ;;
+        last-poll-exit) if [ "$ticks" -lt 60 ]; then echo "running 0"; return; fi ;;
         unknown-state) echo "dead 1"; return ;;
         inspect-error) echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
         invalid-exit) echo "exited unknown"; return ;;
       esac
-      if [ ! -e "$work/started" ]; then
-        touch "$work/started"
+      if [ "$ticks" = 0 ]; then
         echo "running 0"
       else
         if [ "$scenario" = late-marker ]; then touch "$work/late"; fi
@@ -56,8 +59,12 @@ docker() {
         echo "exited 1"
       fi ;;
     cp)
+      [ "$2" = "fixture:/tmp/." ] || return 1
+      if [ ! -e "$work/exited" ]; then
+        if [ "$scenario" = transient-marker ]; then touch "$3/recon-agent-ready"; fi
+        return 0
+      fi
       echo cp >>"$work/reads"
-      [ -e "$work/exited" ] && [ "$2" = "fixture:/tmp/." ] || return 1
       if [ "$scenario" = copy-error ]; then echo "daemon unavailable" >&2; return 1; fi
       if [ -e "$work/late" ]; then touch "$3/recon-agent-ready"; fi
       if [ "$scenario" = dangling-marker ]; then ln -s missing "$3/recon-agent-ready"; fi ;;
@@ -85,6 +92,11 @@ refuse() {
     assert result.returncode == expected, result.stdout + result.stderr
     if scenario in {"running", "unknown-state", "inspect-error", "zero-exit", "invalid-exit"}:
         assert not (tmp_path / "reads").exists()
+    if expected == 0:
+        assert (tmp_path / "reads").exists()
+    if scenario == "transient-marker":
+        assert not (tmp_path / "exited").exists()
+        assert "signalled ready" in result.stdout
     if scenario == "late-marker":
         assert (tmp_path / "exited").exists()
         assert "signalled ready" in result.stdout
