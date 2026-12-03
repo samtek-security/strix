@@ -29,18 +29,20 @@ DEFAULT_GATEWAY_UID = 10001
 STAGE_MOUNT = "/etc/recon-staged"
 SPEC_NAME = "engagement.json"
 TOKEN_NAME = "target-health-token"  # noqa: S105  (a file name, not a secret)
+AUTHORITY_NAME = "authority-token"  # noqa: S105  (a file name, not a secret)
 STAGE_ROLE = "gateway-staging-volume"
 HELPER_ROLE = "gateway-staging-helper"
 
 # Runs as root inside the helper. The umask makes every file 0400 from creation, so there is no
-# window in which a copy is readable by anyone but its owner.
-_STAGE_SCRIPT = (
-    "set -eu; umask 0277; "
-    f"cp /src/{SPEC_NAME} /stage/{SPEC_NAME}; "
-    f"cp /src/{TOKEN_NAME} /stage/{TOKEN_NAME}; "
-    'chown "$1:$1" /stage /stage/*; '
-    "chmod 0500 /stage; chmod 0400 /stage/*"
-)
+# window in which a copy is readable by anyone but its owner. The authority token, when there is
+# one, is copied last and under the same umask.
+def _stage_script(with_authority: bool) -> str:
+    copies = f"cp /src/{SPEC_NAME} /stage/{SPEC_NAME}; cp /src/{TOKEN_NAME} /stage/{TOKEN_NAME}; "
+    if with_authority:
+        copies += f"cp /src/{AUTHORITY_NAME} /stage/{AUTHORITY_NAME}; "
+    return "set -eu; umask 0277; " + copies + 'chown "$1:$1" /stage /stage/*; chmod 0500 /stage; chmod 0400 /stage/*'
+
+
 _HELPER_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER")
 
 
@@ -159,8 +161,13 @@ def stage(
     token_path: str | Path,
     uid: int | None = None,
     heartbeat_path: str = "",
+    authority_token_path: str | Path | None = None,
 ) -> Any:
-    """Create a fresh per-launch volume holding both files for the gateway's UID."""
+    """Create a fresh per-launch volume holding the files for the gateway's UID.
+
+    The signed spec and the reporter token always go in. The control-plane authority token goes in
+    when the launch has one, so the gateway can publish its capture receipts under it.
+    """
     uid = uid if uid is not None else gateway_uid()
     run_id = uuid.uuid4().hex[:12]
     name = f"recon-gwstage-{boundary_labels.get('recon.scan_id') or 'default'}-{run_id}"
@@ -171,7 +178,7 @@ def stage(
         helper = dc.containers.run(
             image,
             entrypoint=["/bin/sh", "-c"],
-            command=[_STAGE_SCRIPT, "stage", str(uid)],
+            command=[_stage_script(bool(authority_token_path)), "stage", str(uid)],
             user="0",
             network_mode="none",
             cap_drop=["ALL"],
@@ -187,6 +194,11 @@ def stage(
             volumes={
                 str(spec_path): {"bind": f"/src/{SPEC_NAME}", "mode": "ro"},
                 str(token_path): {"bind": f"/src/{TOKEN_NAME}", "mode": "ro"},
+                **(
+                    {str(authority_token_path): {"bind": f"/src/{AUTHORITY_NAME}", "mode": "ro"}}
+                    if authority_token_path
+                    else {}
+                ),
                 name: {"bind": "/stage", "mode": "rw"},
             },
         )
@@ -204,7 +216,7 @@ def stage(
             raise
         # The helper's output can echo file names, never contents, but keep the cause terse.
         raise StagingError(
-            f"could not stage the signed spec and reporter token for gateway UID {uid}: "
+            f"could not stage the signed spec and tokens for gateway UID {uid}: "
             f"{type(exc).__name__}; refusing to start (fail-closed)"
         ) from exc
     with contextlib.suppress(Exception):

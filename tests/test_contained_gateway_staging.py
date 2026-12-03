@@ -81,6 +81,8 @@ class _FakeDocker:
         self.stale_helpers: list[SimpleNamespace] = []
         self.container_filters: list[dict[str, Any]] = []
         self.helpers_removed = 0
+        self.authority_seen: list[bytes] = []
+        self.helper_run = self._helper_run
 
     def _no_volume(self, _name: str) -> Any:
         raise docker.errors.NotFound("no such volume")
@@ -109,15 +111,22 @@ class _FakeDocker:
         self.container_filters.append(filters)
         return self.stale_helpers
 
+    def _helper_run(self, _image: str, **kw: Any) -> Any:
+        self.helper_calls.append({"image": _image, **kw})
+        for source, mount in kw.get("volumes", {}).items():
+            # What the helper would copy: read now, as the helper does, before the worker removes it.
+            if mount["bind"].startswith("/src/authority"):
+                self.authority_seen.append(Path(source).read_bytes())
+        if self.helper_error is not None:
+            raise self.helper_error
+        return SimpleNamespace(
+            wait=lambda **_kw: {"StatusCode": self.helper_status},
+            remove=lambda **_kw: setattr(self, "helpers_removed", self.helpers_removed + 1),
+        )
+
     def _run(self, _image: str, **kw: Any) -> Any:
         if "entrypoint" in kw:
-            self.helper_calls.append({"image": _image, **kw})
-            if self.helper_error is not None:
-                raise self.helper_error
-            return SimpleNamespace(
-                wait=lambda **_kw: {"StatusCode": self.helper_status},
-                remove=lambda **_kw: setattr(self, "helpers_removed", self.helpers_removed + 1),
-            )
+            return self.helper_run(_image, **kw)
         self.gateway_calls.append(kw)
         return SimpleNamespace(
             remove=lambda **_: None, exec_run=lambda _cmd: (0, b""), name=kw.get("name")
@@ -486,3 +495,225 @@ def test_an_uncached_custom_image_is_pulled_before_its_user_is_read(
         _start(files[0])
     assert pulled == ["registry.example/custom-gateway:1"]
     assert fake_docker.helper_calls[0]["command"][-1] == "30001"
+
+
+AUTHORITY_URL = "http://10.250.97.1:4001"
+AUTHORITY_SECRET = "dgw1." + "A" * 60
+
+
+@pytest.fixture
+def authority(tmp_path: Path) -> str:
+    path = tmp_path / "authority-token"
+    path.write_text(AUTHORITY_SECRET)
+    path.chmod(0o600)
+    return str(path.resolve())
+
+
+def _start_with_authority(spec: str, token: str | None, url: str | None) -> None:
+    asyncio.run(
+        backends._contained_docker_backend(
+            image="agent:test",
+            manifest=SimpleNamespace(),
+            exposed_ports=(),
+            scan_id="s1",
+            gateway_spec_path=spec,
+            authority_token_path=token or "",
+            authority_url=url or "",
+        )
+    )
+
+
+def test_a_token_with_a_trailing_newline_is_accepted(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    Path(authority).write_text(AUTHORITY_SECRET + "\n")
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert len(fake_docker.helper_calls) == 1
+
+
+def test_authority_token_is_staged_for_the_gateway_alone(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, token = files
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+
+    (helper,) = fake_docker.helper_calls
+    (snapshot,) = [k for k, v in helper["volumes"].items() if v["bind"] == f"/src/{gateway_staging.AUTHORITY_NAME}"]
+    assert helper["volumes"][snapshot]["mode"] == "ro"
+    # The helper gets a private copy of the validated bytes, not the worker's own path.
+    assert snapshot != authority
+    assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
+    assert not Path(snapshot).parent.exists()
+    assert f"cp /src/{gateway_staging.AUTHORITY_NAME} /stage/{gateway_staging.AUTHORITY_NAME}" in helper["command"][0]
+    assert "umask 0277" in helper["command"][0]
+    (gateway,) = fake_docker.gateway_calls
+    env = gateway["environment"]
+    assert env["RECON_BROWSER_AUTHORITY_URL"] == AUTHORITY_URL
+    assert env["RECON_RECEIPT_KEYS_WAIT_SECONDS"] == "0"
+    assert env["RECON_BROWSER_AUTHORITY_TOKEN_FILE"] == f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_NAME}"
+    # The worker's copy is never mounted into the gateway, and the secret is in no env, argv or label.
+    assert authority not in gateway["volumes"]
+    everything = repr((gateway, helper, [v.attrs for v in fake_docker.volumes_made]))
+    assert AUTHORITY_SECRET not in everything
+    assert AUTHORITY_SECRET[:12] not in everything
+
+
+def test_authority_token_is_staged_even_for_a_worker_that_is_the_gateway_uid(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, _token = files
+    monkeypatch.setattr(gateway_staging, "gateway_uid", os.geteuid)
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    # A bind mount would hand the worker's own file to a second container.
+    assert len(fake_docker.helper_calls) == 1
+    (gateway,) = fake_docker.gateway_calls
+    assert authority not in gateway["volumes"]
+    assert authority not in fake_docker.helper_calls[0]["volumes"]
+
+
+def test_a_launch_without_an_authority_token_sets_no_authority_variables(
+    fake_docker: _FakeDocker, files: tuple[str, str]
+) -> None:
+    spec, _token = files
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start(spec)
+    (helper,) = fake_docker.helper_calls
+    (gateway,) = fake_docker.gateway_calls
+    assert gateway_staging.AUTHORITY_NAME not in helper["command"][0]
+    assert "RECON_BROWSER_AUTHORITY_URL" not in gateway["environment"]
+    assert "RECON_RECEIPT_KEYS_WAIT_SECONDS" not in gateway["environment"]
+    assert "RECON_BROWSER_AUTHORITY_TOKEN_FILE" not in gateway["environment"]
+
+
+@pytest.mark.parametrize(
+    "case", ["no url", "no token", "group readable", "empty", "blank", "two lines", "inner space", "too long", "token then padding then more", "non-ascii", "directory", "missing", "bare host", "url with path", "url with credentials"]
+)
+def test_a_bad_authority_token_fails_before_any_docker_resource(
+    case: str, fake_docker: _FakeDocker, files: tuple[str, str], authority: str, tmp_path: Path
+) -> None:
+    spec, _token = files
+    token: str | None = authority
+    url: str | None = AUTHORITY_URL
+    if case == "no url":
+        url = None
+    elif case == "no token":
+        token = None
+    elif case == "group readable":
+        os.chmod(authority, 0o640)
+    elif case == "empty":
+        Path(authority).write_text("")
+    elif case == "blank":
+        Path(authority).write_text(" \n\n")
+    elif case == "two lines":
+        Path(authority).write_text(AUTHORITY_SECRET + "\nsecond\n")
+    elif case == "inner space":
+        Path(authority).write_text("dgw1.abc def")
+    elif case == "token then padding then more":
+        Path(authority).write_text(AUTHORITY_SECRET + " " * 6000 + "second")
+    elif case == "non-ascii":
+        Path(authority).write_text("dgw1.\u20ac")
+    elif case == "too long":
+        Path(authority).write_text("a" * 5000)
+    elif case == "bare host":
+        url = "10.250.97.1:4001"
+    elif case == "url with path":
+        url = AUTHORITY_URL + "/api"
+    elif case == "url with credentials":
+        url = "http://user:pw@10.250.97.1:4001"
+    elif case == "directory":
+        token = str(tmp_path)
+    elif case == "missing":
+        token = str(tmp_path / "absent")
+    with pytest.raises(ValueError, match="authority_token_path|authority_url"):
+        _start_with_authority(spec, token, url)
+    assert not fake_docker.helper_calls
+    assert not fake_docker.gateway_calls
+    assert not fake_docker.volumes_made
+    assert not fake_docker.networks_made
+
+
+def test_a_gateway_that_cannot_read_its_authority_token_stops_the_launch(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, _token = files
+    monkeypatch.setattr(backends, "_wait_gateway_ready", lambda *_a, **_k: True)
+    seen: list[str] = []
+
+    def readable(_gateway: Any, mount: str = "") -> bool:
+        seen.append(mount)
+        return not mount.endswith(gateway_staging.AUTHORITY_NAME)
+
+    monkeypatch.setattr(backends, "_gateway_can_read_token", readable)
+    with pytest.raises(RuntimeError, match="cannot read its authority token"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert any(m.endswith(gateway_staging.AUTHORITY_NAME) for m in seen)
+
+
+def test_a_relative_authority_path_never_becomes_a_mount_source(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, _token = files
+    monkeypatch.chdir(Path(authority).parent)
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, Path(authority).name, AUTHORITY_URL)
+    (helper,) = fake_docker.helper_calls
+    # Docker would read a bare name as a named volume; the helper gets an absolute private copy.
+    sources = [k for k, v in helper["volumes"].items() if v["bind"].startswith("/src/authority")]
+    assert sources
+    assert all(os.path.isabs(k) for k in sources)
+
+
+def test_a_token_that_changes_after_validation_is_not_what_gets_staged(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    original = fake_docker.helper_run
+
+    def swap_then_run(*args: Any, **kwargs: Any) -> Any:
+        Path(authority).write_text("a different token")
+        return original(*args, **kwargs)
+
+    fake_docker.helper_run = swap_then_run
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
+
+
+def test_an_authority_token_that_is_a_symlink_is_refused(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str, tmp_path: Path
+) -> None:
+    spec, _token = files
+    link = tmp_path / "link"
+    link.symlink_to(authority)
+    with pytest.raises(ValueError, match="authority_token_path"):
+        _start_with_authority(spec, str(link), AUTHORITY_URL)
+    assert not fake_docker.helper_calls
+
+
+def test_a_rejected_authority_url_never_reaches_a_traceback(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    import traceback
+
+    spec, _token = files
+    # Built here so the test's own source line, which a traceback prints, never holds it.
+    secret = "s3" + "cret" + "-value"
+    with pytest.raises(ValueError) as caught:
+        _start_with_authority(spec, authority, f"http://user:{secret}@10.250.97.1:4001?token={secret}")
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert secret not in rendered
+
+
+def test_a_named_pipe_is_refused_without_waiting_for_a_writer(
+    fake_docker: _FakeDocker, files: tuple[str, str], tmp_path: Path
+) -> None:
+    spec, _token = files
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(ValueError, match="not a regular file"):
+        _start_with_authority(spec, str(fifo), AUTHORITY_URL)
+    assert not fake_docker.helper_calls

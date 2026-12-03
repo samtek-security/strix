@@ -364,3 +364,31 @@ def test_a_failed_report_attach_removes_the_gateway_and_refuses(
         _run_backend(tmp_path)
 
     gateway.remove.assert_called_once_with(force=True)
+
+
+def test_the_agent_is_never_attached_to_the_report_network(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # The report network carries the control plane's address. Only the gateway joins it: the agent
+    # gets the engagement's internal network and nothing else.
+    report = _network()
+    _client, gateway = _start(monkeypatch, tmp_path, report=report, egress=MagicMock())
+    seen: dict[str, Any] = {}
+
+    class _Agent:
+        def __init__(self, _dc: Any) -> None:
+            seen["agent"] = self
+
+        async def create(self, **_kw: Any) -> None:
+            seen["network"] = getattr(self, "recon_network", "")
+            raise _StopAtAgentError
+
+    monkeypatch.setattr(docker_client, "ReconDockerSandboxClient", _Agent)
+
+    with pytest.raises(_StopAtAgentError):
+        _run_backend(tmp_path)
+
+    assert seen["network"] == f"recon-net-{SCAN}"
+    assert seen["network"] != NAME
+    report.connect.assert_called_once_with(gateway)
+

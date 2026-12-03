@@ -10,6 +10,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -95,6 +97,59 @@ _REPORTER_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _REPORTER_HOST_RE = re.compile(rf"{_REPORTER_LABEL}(?:\.{_REPORTER_LABEL})*")
 _REPORTER_IPV6_RE = re.compile(r"[0-9A-Fa-f:.]+")
 _REPORTER_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/?")
+
+
+_AUTHORITY_TOKEN_RE = re.compile(rb"[A-Za-z0-9._~+/=-]{1,4096}")
+
+
+def _read_authority_token(path: str) -> bytes:
+    """Read the control-plane authority token once and return its validated bytes.
+
+    The file is opened without following a link and judged through its descriptor (a regular file
+    the worker owns, closed to group and other), so what is checked is what is read. The token must
+    be one bearer value of printable ASCII: it goes into an Authorization header. The bytes, not the
+    path, are what gets staged.
+    """
+    # O_NONBLOCK so a named pipe with no writer is refused by the type check, not waited on.
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"authority_token_path is not accessible: {exc.strerror}") from None
+    try:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode):
+            raise ValueError("authority_token_path is not a regular file")
+        if info.st_uid != os.geteuid():
+            raise ValueError("authority_token_path is not owned by the worker user")
+        if S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("authority_token_path must not be accessible by group or other")
+        raw = os.read(fd, 4098)
+        # Anything past the first read is more than a token, however much of it is whitespace.
+        if len(raw) > 4097 or os.read(fd, 1):
+            raise ValueError("authority_token_path must hold one token of at most 4096 ASCII token characters")
+    finally:
+        os.close(fd)
+    token = raw.strip()
+    if not token:
+        raise ValueError("authority_token_path is empty")
+    if not _AUTHORITY_TOKEN_RE.fullmatch(token):
+        raise ValueError("authority_token_path must hold one token of at most 4096 ASCII token characters")
+    return token
+
+
+def _stage_authority_snapshot(token: bytes) -> str:
+    """Write the validated token to a private directory only the worker can enter."""
+    directory = tempfile.mkdtemp(prefix="recon-authority-")
+    try:
+        path = os.path.join(directory, "authority-token")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(token)
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return path
 
 
 def _canonical_reporter_url(raw: str) -> str:
@@ -433,6 +488,8 @@ async def _contained_docker_backend(
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
     engagement_id: str = "",
+    authority_token_path: str = "",
+    authority_url: str = "",
 ) -> tuple[Any, Any]:
     """Own-netns contained backend (P0-2, opt-in via RECON_CONTAINED_EGRESS).
 
@@ -465,6 +522,25 @@ async def _contained_docker_backend(
     if _stat.S_IMODE(_stat_result.st_mode) & 0o077:
         raise ValueError(f"gateway_spec_path {_gsp!r} must not be accessible by group or other")
 
+    # The control-plane authority token the gateway publishes capture receipts under. It must be a
+    # private file the worker owns and a URL, and it is always staged: a bind mount would hand the
+    # worker's copy to a second container.
+    _atp = (authority_token_path or "").strip()
+    _aurl = (authority_url or "").strip()
+    if bool(_atp) != bool(_aurl):
+        raise ValueError("authority_token_path and authority_url must be given together")
+    _auth_bytes = b""
+    if _atp:
+        try:
+            if urlsplit(_canonical_reporter_url(_aurl)).path:
+                raise ValueError("a path was given")
+        except ValueError:
+            # No chained cause: the rejected URL may carry credentials, and a traceback would print it.
+            raise ValueError(
+                "authority_url must be a canonical http(s)://host[:port] base URL with no path"
+            ) from None
+        _auth_bytes = _read_authority_token(_atp)
+
     # Select before allocating resources so an invalid spec leaves nothing to reclaim.
     targets_net_name = _benchmark_targets_network(_gsp, engagement_id)
     if not targets_net_name:
@@ -478,7 +554,7 @@ async def _contained_docker_backend(
     # Resolved before any engagement resource exists, so a bad UID leaves nothing behind.
     gw_image = os.environ.get("RECON_EGRESS_GATEWAY_IMAGE", "recon/egress-gateway:latest")
     gateway_uid = gateway_staging.resolve_uid(dc, gw_image)
-    stage_for_gateway = gateway_staging.needs_staging(gateway_uid)
+    stage_for_gateway = gateway_staging.needs_staging(gateway_uid) or bool(_atp)
     # The gateway reports trips to the control plane over its own network, so the host can allow
     # the API port from that subnet alone. Verified before any engagement resource exists.
     report_net_name, report_net_subnet = report_network.settings()
@@ -637,9 +713,14 @@ async def _contained_docker_backend(
         # The worker's files are closed to every other UID, so the gateway cannot read them in
         # place. Copy them into a per-launch volume owned by the gateway's UID (mode 0400). This
         # runs after every other check that can raise, so nothing staged outlives a failure.
+        snapshot = ""
         try:
             with _suppress():
                 gateway_staging.sweep_stale(dc, boundary_labels)
+            if _auth_bytes:
+                # The helper is handed exactly the bytes checked above, from a directory only the
+                # worker can enter, never the original path.
+                snapshot = _stage_authority_snapshot(_auth_bytes)
             stage_volume = gateway_staging.stage(
                 dc,
                 image=gw_image,
@@ -648,16 +729,31 @@ async def _contained_docker_backend(
                 token_path=reporter_token_host,
                 uid=gateway_uid,
                 heartbeat_path=heartbeat_path or "",
+                authority_token_path=snapshot or None,
             )
         except BaseException:
             _cleanup_boundary()
             raise
+        finally:
+            if snapshot:
+                shutil.rmtree(os.path.dirname(snapshot), ignore_errors=True)
         volumes[stage_volume.name] = {"bind": gateway_staging.STAGE_MOUNT, "mode": "ro"}
         token_mount = f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.TOKEN_NAME}"
         gateway_env["RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE"] = token_mount
         gateway_env["RECON_ENGAGEMENT_SPEC"] = (
             f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.SPEC_NAME}"
         )
+        if _atp:
+            # A path inside the gateway's own staged volume, never the token itself: the gateway
+            # reads it on every publish, and nothing else mounts the volume.
+            gateway_env["RECON_BROWSER_AUTHORITY_URL"] = _aurl
+            # The gateway reaches the control plane only after the report network is attached,
+            # which is after its readiness check. Waiting for receipt keys before then would spend
+            # most of the startup deadline on an unreachable API; the keys load once it is reachable.
+            gateway_env["RECON_RECEIPT_KEYS_WAIT_SECONDS"] = "0"
+            gateway_env["RECON_BROWSER_AUTHORITY_TOKEN_FILE"] = (
+                f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_NAME}"
+            )
     try:
         gw = dc.containers.run(
             gw_image,
@@ -693,6 +789,20 @@ async def _contained_docker_backend(
             f"{token_mount}; refusing to start the agent (fail-closed). The token "
             "file must be readable by the gateway's user"
         )
+
+    if _atp:
+        authority_mount = f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_NAME}"
+        try:
+            authority_readable = _gateway_can_read_token(gw, authority_mount)
+        except BaseException:
+            _cleanup_boundary(gw)
+            raise
+        if not authority_readable:
+            _cleanup_boundary(gw)
+            raise RuntimeError(
+                f"egress gateway {gw_name} cannot read its authority token; refusing to start "
+                "the agent (fail-closed)"
+            )
 
     # The gateway is still on the internal network alone: prove it cannot reach the host before
     # the outbound NIC goes on and before the agent exists.
