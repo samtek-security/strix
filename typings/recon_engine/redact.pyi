@@ -1,0 +1,3 @@
+from typing import Any
+
+def redact(s: Any, *, exact: bool = ...) -> Any: ...
