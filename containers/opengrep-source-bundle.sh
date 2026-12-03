@@ -124,6 +124,9 @@ verify() {
     dir="$(bundle_dir "$1")"
     [ -d "$dir" ] || die "no bundle at $dir"
     [ -z "$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)" ] || die "$dir holds a link or special file"
+    # Command substitution drops trailing newlines, so a name that ends in one would be checked as a
+    # different path from the one on disk. No pinned name has a newline, so refuse any.
+    [ -z "$(find "$dir" -mindepth 1 -name "*"$'\n'"*" -print -quit)" ] || die "$dir holds a path with a newline in its name"
     cmp -s "$manifest" "$dir/MANIFEST" || die "$dir/MANIFEST differs from the pinned MANIFEST"
     cmp -s "$notices/LICENSE" "$dir/LICENSE" || die "$dir/LICENSE differs from the shipped notice"
     cmp -s "$notices/SOURCE" "$dir/SOURCE" || die "$dir/SOURCE differs from the shipped notice"

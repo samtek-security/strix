@@ -382,9 +382,11 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
 
 USER root
 COPY containers/notices/ /tmp/standalone-notices/
-RUN set -eu; cd /tmp/standalone-notices; sha256sum -c SHA256SUMS; \
+COPY containers/check-notices.sh /tmp/check-notices.sh
+RUN set -eu; sh /tmp/check-notices.sh /tmp/standalone-notices; \
+    cd /tmp/standalone-notices; \
     cp -R caido-cli gitleaks opengrep trivy trufflehog uv /usr/share/doc/; \
-    rm -rf /tmp/standalone-notices
+    rm -rf /tmp/standalone-notices /tmp/check-notices.sh
 RUN curl -fsSL "https://codeload.github.com/trufflesecurity/trufflehog/tar.gz/refs/tags/v${TRUFFLEHOG_VERSION}" -o /usr/share/doc/trufflehog/source.tar.gz && \
     echo "acce1a028575040a7ff95456111fd5ea4c7c4282ac55705de10b7fa52c7a37b3  /usr/share/doc/trufflehog/source.tar.gz" | sha256sum -c
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

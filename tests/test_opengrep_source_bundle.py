@@ -360,3 +360,16 @@ def test_a_failing_tree_listing_is_not_read_as_a_repository_without_submodules(t
         assert "ok opengrep-source" not in result.stdout
         assert "cannot list the tree" in result.stderr
     assert not (tmp_path / "bundle").exists()
+
+
+def test_verify_refuses_a_path_that_ends_in_a_newline(tmp_path):
+    bash = _bash()
+    root, _, env = _layout(tmp_path)
+    bundle = tmp_path / "bundle"
+    assert _run(bash, root / SCRIPT.name, "build", str(bundle), env=env).returncode == 0
+    (bundle / "archives/libs__dep.tar.gz\n").write_bytes(
+        (bundle / "archives/libs__dep.tar.gz").read_bytes()
+    )
+    result = _run(bash, root / SCRIPT.name, "verify", str(bundle), env=env)
+    assert result.returncode == 1
+    assert "newline" in result.stderr
