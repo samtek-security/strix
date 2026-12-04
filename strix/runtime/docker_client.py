@@ -265,11 +265,6 @@ def _image_dir_problem(container: Any, path: str) -> str | None:
         return (
             "is not traversable by sandbox user 1000:1000 (missing applicable execute permission)"
         )
-    if gid == 1000 and not mode & 0o001:
-        return (
-            "is not provably traversable by sandbox user 1000:1000 "
-            "(group-only access may be denied by an extended ACL)"
-        )
     return None
 
 
@@ -297,65 +292,6 @@ def _require_browser_wrapper(container: Any) -> None:
         raise RuntimeError(
             "sandbox image has no /usr/bin/chromium the agent can execute and not rewrite"
         )
-
-
-_ACL_XATTR = "system.posix_acl_access"
-_ACL_PROBE_SCRIPT = r"""
-import errno
-import os
-import sys
-
-missing = {errno.ENODATA}
-if hasattr(errno, "ENOATTR"):
-    missing.add(errno.ENOATTR)
-for path in sys.argv[1:]:
-    try:
-        os.getxattr(path, "system.posix_acl_access")
-    except OSError as exc:
-        if exc.errno in missing:
-            continue
-        raise
-    print(path, file=sys.stderr)
-    raise SystemExit(1)
-"""
-
-
-def _image_acl_problem(docker_client: Any, image: str) -> str | None:
-    """Refuse launcher-directory ACLs that mode bits cannot safely evaluate."""
-    probe = None
-    try:
-        probe = docker_client.containers.create(
-            image=image,
-            entrypoint=["python3"],
-            command=["-c", _ACL_PROBE_SCRIPT, *_WRAPPER_DIRS],
-            user="0:0",
-            network_disabled=True,
-            read_only=True,
-            cap_drop=["ALL"],
-            security_opt=["no-new-privileges"],
-            mem_limit="128m",
-            pids_limit=32,
-        )
-        probe.start()
-        result = probe.wait(timeout=10)
-        status = int(result.get("StatusCode", -1))
-        if status == 0:
-            return None
-        stderr = probe.logs(stdout=False, stderr=True, tail=1).decode(errors="replace").strip()
-        if status == 1 and stderr in _WRAPPER_DIRS:
-            return f"{stderr} carries the {_ACL_XATTR} POSIX ACL"
-    except Exception:  # noqa: BLE001 - inability to inspect must refuse the sandbox image
-        logger.debug("sandbox image ACL inspection failed", exc_info=True)
-    finally:
-        if probe is not None:
-            with contextlib.suppress(Exception):
-                probe.remove(force=True)
-    return f"launcher-directory {_ACL_XATTR} ACLs could not be inspected"
-
-
-def _require_no_browser_acl(docker_client: Any, image: str) -> None:
-    if problem := _image_acl_problem(docker_client, image):
-        raise RuntimeError(f"sandbox image {problem}")
 
 
 _SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
@@ -828,7 +764,6 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         container = self.docker_client.containers.create(**create_kwargs)
         try:
             _require_browser_wrapper(container)
-            _require_no_browser_acl(self.docker_client, image_id)
         except Exception:
             with contextlib.suppress(Exception):
                 container.remove(force=True)

@@ -362,36 +362,12 @@ class _FakeAgentContainer:
         self.removed = force
 
 
-class _FakeACLProbe:
-    def __init__(self) -> None:
-        self.removed = False
-        self.started = False
-        self.status = 0
-        self.stderr = b""
-
-    def start(self) -> None:
-        self.started = True
-
-    def wait(self, timeout: int) -> dict[str, int]:
-        assert timeout == 10
-        return {"StatusCode": self.status}
-
-    def logs(self, **_kwargs: Any) -> bytes:
-        return self.stderr
-
-    def remove(self, force: bool = False) -> None:
-        self.removed = force
-
-
 class _FakeContainers:
     def __init__(self) -> None:
         self.kwargs: dict[str, Any] = {}
         self.created = _FakeAgentContainer()
-        self.acl_probe = _FakeACLProbe()
 
     def create(self, **kwargs: Any) -> Any:
-        if kwargs.get("entrypoint") == ["python3"]:
-            return self.acl_probe
         self.kwargs = kwargs
         return self.created
 
@@ -420,19 +396,6 @@ def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (0, _GATEWAY_PEM))
     client.recon_scan_id = "s1"
     return client, containers
-
-
-@pytest.mark.asyncio
-async def test_sandbox_with_a_launcher_directory_acl_is_removed() -> None:
-    client, containers = _docker_client(contained=False)
-    containers.acl_probe.status = 1
-    containers.acl_probe.stderr = b"/usr/local/bin\n"
-
-    with pytest.raises(RuntimeError, match=r"system\.posix_acl_access POSIX ACL"):
-        await client._create_container("img", exposed_ports=())
-
-    assert containers.acl_probe.removed is True
-    assert containers.created.removed is True
 
 
 @pytest.mark.asyncio

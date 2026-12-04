@@ -21,3 +21,4 @@ zygote exits without `chroot`. `clone3` stays `ENOSYS` (its flags sit behind a p
 cannot read), and `mount`, `setns` and `pivot_root` stay refused. The loader in
 `strix/runtime/docker_client.py` checks the shape, then refuses any profile whose canonical
 sha256 differs from the reviewed one. Edit the profile and re-pin `_SECCOMP_PROFILE_SHA256` together.
+Extended POSIX ACLs on the Chromium launcher path are not supported.

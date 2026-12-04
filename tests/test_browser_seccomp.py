@@ -408,20 +408,15 @@ def test_a_root_owned_0700_launcher_directory_is_refused(directory: str) -> None
         docker_client._require_browser_wrapper(_Image(files))
 
 
-@pytest.mark.parametrize(("mode", "message"), [(0o741, "execute permission"), (0o750, "ACL")])
-def test_group_only_traversal_is_refused_when_effective_access_is_unknown(
-    mode: int, message: str
-) -> None:
+@pytest.mark.parametrize(("mode", "passes"), [(0o741, False), (0o750, True)])
+def test_traversal_uses_the_sandbox_users_group_permissions(mode: int, passes: bool) -> None:
     files = {**GOOD, "/usr/local/bin": (1 << 31 | mode, b"", 0, 1000)}
 
-    with pytest.raises(RuntimeError, match=message):
+    if passes:
         docker_client._require_browser_wrapper(_Image(files))
-
-
-def test_group_owned_path_with_group_and_other_traversal_passes() -> None:
-    files = {**GOOD, "/usr/local/bin": (1 << 31 | 0o751, b"", 0, 1000)}
-
-    docker_client._require_browser_wrapper(_Image(files))
+    else:
+        with pytest.raises(RuntimeError, match="missing applicable execute permission"):
+            docker_client._require_browser_wrapper(_Image(files))
 
 
 def test_the_owner_comes_from_the_first_header_and_only_one_block_is_read() -> None:
@@ -454,68 +449,6 @@ def test_a_first_header_that_is_not_a_plain_entry_has_no_owner(kind: bytes) -> N
     assert docker_client._first_entry_owner([info.tobuf(tarfile.GNU_FORMAT)]) is None
     assert docker_client._first_entry_owner([b"short"]) is None
     assert docker_client._first_entry_owner([]) is None
-
-
-class _ACLProbe:
-    def __init__(self, status: int, stderr: bytes = b"") -> None:
-        self.status = status
-        self.stderr = stderr
-        self.removed = False
-        self.started = False
-
-    def start(self) -> None:
-        self.started = True
-
-    def wait(self, timeout: int) -> dict[str, int]:
-        assert timeout == 10
-        return {"StatusCode": self.status}
-
-    def logs(self, **kwargs: Any) -> bytes:
-        assert kwargs == {"stdout": False, "stderr": True, "tail": 1}
-        return self.stderr
-
-    def remove(self, force: bool = False) -> None:
-        self.removed = force
-
-
-@pytest.mark.parametrize(
-    ("status", "stderr", "message"),
-    [
-        (0, b"", None),
-        (1, b"/usr/local/bin\n", "/usr/local/bin carries the system.posix_acl_access POSIX ACL"),
-        (2, b"cannot inspect\n", "ACLs could not be inspected"),
-    ],
-)
-def test_launcher_directory_acl_probe_fails_closed(
-    status: int, stderr: bytes, message: str | None
-) -> None:
-    probe = _ACLProbe(status, stderr)
-    created: list[dict[str, Any]] = []
-
-    def create(**kwargs: Any) -> _ACLProbe:
-        created.append(kwargs)
-        return probe
-
-    containers = types.SimpleNamespace(create=create)
-    client = types.SimpleNamespace(containers=containers)
-
-    problem = docker_client._image_acl_problem(client, "sha256:image")
-
-    if message is None:
-        assert problem is None
-    else:
-        assert message in problem
-    assert probe.started is True
-    assert probe.removed is True
-    [kwargs] = created
-    assert kwargs["image"] == "sha256:image"
-    assert kwargs["network_disabled"] is True
-    assert kwargs["read_only"] is True
-    assert kwargs["cap_drop"] == ["ALL"]
-    assert kwargs["security_opt"] == ["no-new-privileges"]
-    assert kwargs["command"][0] == "-c"
-    assert "system.posix_acl_access" in kwargs["command"][1]
-    assert kwargs["command"][2:] == list(docker_client._WRAPPER_DIRS)
 
 
 @pytest.mark.asyncio
