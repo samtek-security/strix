@@ -378,10 +378,12 @@ def test_capture_refuses_without_the_capture_key_even_with_a_session_secret(
     class CaptureSecretMissing(ValueError):  # noqa: N818  # Matches the Recon engine API.
         pass
 
+    called = False
+
     def capture_token_for(_scan_id: str) -> str:
-        if not os.environ.get("RECON_CAPTURE_TOKEN_KEY", "").strip():
-            raise CaptureSecretMissing("RECON_CAPTURE_TOKEN_KEY is empty")
-        return "unexpected-token"
+        nonlocal called
+        called = True
+        return "session-secret-fallback-token"
 
     package = types.ModuleType("recon_engine.backends.capture_token")
     package.CaptureSecretMissing = CaptureSecretMissing  # type: ignore[attr-defined]
@@ -396,6 +398,7 @@ def test_capture_refuses_without_the_capture_key_even_with_a_session_secret(
     with pytest.raises(RuntimeError, match="capture token key is missing"):
         _start(files[0], scan_id="eng-capture-1")
 
+    assert not called
     assert fake_docker.helper_calls == []
     assert fake_docker.gateway_calls == []
     assert fake_docker.networks_made == []

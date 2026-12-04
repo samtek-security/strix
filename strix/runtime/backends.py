@@ -549,6 +549,8 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         from recon_engine.backends.capture_token import CaptureSecretMissing, capture_token_for
 
         try:
+            if not os.environ.get("RECON_CAPTURE_TOKEN_KEY", "").strip():
+                raise CaptureSecretMissing("RECON_CAPTURE_TOKEN_KEY is unset or empty")
             capture_token = capture_token_for(scan_id or "")
         except CaptureSecretMissing as exc:
             raise RuntimeError(
