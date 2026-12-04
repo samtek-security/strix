@@ -373,24 +373,31 @@ class _PooledConnectionSession(SQLiteSession):
     async def add_protected_messages(
         self, items: list[TResponseInputItem], message_ids: list[str]
     ) -> list[TResponseInputItem]:
+        deliveries = await self.insert_protected_deliveries(items, message_ids)
+        return [item for _, item in deliveries]
+
+    async def insert_protected_deliveries(
+        self, items: list[TResponseInputItem], message_ids: list[str]
+    ) -> list[tuple[str, TResponseInputItem]]:
+        """Return committed IDs with their redacted items for the writer's RPC reply."""
         sealer = self._session_sealer()
         if sealer is None or len(items) != len(message_ids):
             raise ValueError("protected message batch is invalid")
-        digests = []
+        deliveries: list[tuple[str, str]] = []
         for message_id in message_ids:
             if not isinstance(message_id, str) or not message_id:
                 raise ValueError("each protected message requires a stable delivery ID")
-            digests.append(hashlib.sha256(message_id.encode()).hexdigest())
+            deliveries.append((message_id, hashlib.sha256(message_id.encode()).hexdigest()))
         items = await self._redact_for_storage(items)
 
-        def add() -> list[TResponseInputItem]:
+        def add() -> list[tuple[str, TResponseInputItem]]:
             inserted = []
             with self._locked_connection() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     self._session_sealer()
                     verify_protected_session_marker(conn, sealer, self._run_id)
-                    for item, digest in zip(items, digests, strict=True):
+                    for item, (message_id, digest) in zip(items, deliveries, strict=True):
                         purpose = _purpose("chat-delivery", self._run_id, self.session_id, digest)
                         row = conn.execute(
                             "SELECT marker FROM sealed_chat_delivery "
@@ -406,7 +413,7 @@ class _PooledConnectionSession(SQLiteSession):
                             "INSERT INTO sealed_chat_delivery VALUES (?, ?, ?)",
                             (self.session_id, digest, marker),
                         )
-                        inserted.append(item)
+                        inserted.append((message_id, item))
                     conn.commit()
                 except BaseException:
                     conn.rollback()
