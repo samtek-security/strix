@@ -21,13 +21,20 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
     esac
     set -- "$@" "$arg"
   done
-  # The Chromium launcher also reads its switches from CHROMIUM_FLAGS and expands that string again,
-  # so a wildcard that passed this filter could match a file in the working directory and become a
-  # switch. Pass the accepted flags as quoted arguments and leave the variable empty.
+  # The Chromium launcher also reads its switches from CHROMIUM_FLAGS, expands the string again and
+  # lets /etc/chromium.d add the image's own flags after it, so the image keeps the last word. Split
+  # the value here the way the launcher will (default IFS, no globbing at that point), so this filter
+  # judges the words Chromium receives. A word with a glob character is dropped: the launcher's
+  # expansion could match a file in the working directory and turn it into a switch.
   if [ -n "${CHROMIUM_FLAGS:-}" ]; then
-    n=$#
+    IFS=' 	
+'
+    kept=
     set -f
     for flag in $CHROMIUM_FLAGS; do
+      case $flag in
+        *[*?[]*) continue ;;
+      esac
       case $flag in
         --*) name=${flag#--} ;;
         -*) name=${flag#-} ;;
@@ -37,16 +44,11 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
         no-sandbox | disable-setuid-sandbox | single-process | no-zygote-sandbox | \
           disable-namespace-sandbox | disable-seccomp-filter-sandbox | disable-gpu-sandbox) continue ;;
       esac
-      set -- "$@" "$flag"
+      kept="$kept $flag"
     done
     set +f
-    # The accepted flags go ahead of the command-line arguments, in the order given.
-    while [ "$n" -gt 0 ]; do
-      set -- "$@" "$1"
-      shift
-      n=$((n - 1))
-    done
-    unset CHROMIUM_FLAGS
+    CHROMIUM_FLAGS=${kept# }
+    export CHROMIUM_FLAGS
   fi
 fi
 exec /usr/bin/chromium "$@"
