@@ -57,8 +57,12 @@ def _persist() -> None:
             payload = json.dumps(_probes, ensure_ascii=False, default=str)
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=str(path.parent),
-                prefix=f".{path.name}.", suffix=".tmp", delete=False,
+                mode="w",
+                encoding="utf-8",
+                dir=str(path.parent),
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
             ) as tmp:
                 tmp.write(payload)
                 tmp_path = Path(tmp.name)
@@ -108,11 +112,13 @@ async def record_probe(
     if len(_probes) >= 2000:
         return json.dumps({"success": False, "error": "probe log is full (2000)"})
     with _io_lock:
-        _probes.append({
-            "role": (role or "").strip() or "unknown",
-            "endpoint": (endpoint or "").strip(),
-            "check": c,
-            "outcome": o,
-        })
+        _probes.append(
+            {
+                "role": (role or "").strip() or "unknown",
+                "endpoint": (endpoint or "").strip(),
+                "check": c,
+                "outcome": o,
+            }
+        )
     _persist()
     return json.dumps({"success": True, "recorded": len(_probes)})

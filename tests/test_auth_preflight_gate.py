@@ -623,7 +623,6 @@ def test_in_place_target_is_refused_after_settling() -> None:
     assert result["authenticated"] is False
 
 
-
 @pytest.mark.parametrize("status", [401, 403, 500])
 def test_in_place_element_proof_rejects_denied_target(status: int) -> None:
     browser = FakeBrowser(after_login=LOGIN, statuses={LOGIN: status})
@@ -718,8 +717,12 @@ def test_protected_target_requires_success_status(status: int) -> None:
 def test_protected_target_accepts_trailing_slash_redirect() -> None:
     target = TARGET + "/settings"
     browser = FakeBrowser(redirects={target: target + "/"})
-    flow = {"role": "admin", "login_url": LOGIN, "success_condition": "element_present:Sign out",
-            "username": "a"}
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "element_present:Sign out",
+        "username": "a",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
     assert result["checks"]["protected_probe"] is True
     assert result["authenticated"] is True
@@ -731,20 +734,28 @@ def test_protected_target_accepts_trailing_slash_redirect() -> None:
 )
 def test_protected_target_without_fragment_checks_hash_route(landing: str, expected: bool) -> None:
     browser = FakeBrowser(redirects={TARGET + "/": TARGET + landing})
-    flow = {"role": "admin", "login_url": TARGET + "/#/login",
-            "success_condition": "element_present:Sign out", "username": "a"}
+    flow = {
+        "role": "admin",
+        "login_url": TARGET + "/#/login",
+        "success_condition": "element_present:Sign out",
+        "username": "a",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=TARGET + "/"))
     assert result["checks"]["protected_probe"] is expected
     assert result["authenticated"] is expected
 
 
-@pytest.mark.parametrize("view", ["?view=login", "?action=signin", "?page=sign-in", "#/?view=login"])
+@pytest.mark.parametrize(
+    "view", ["?view=login", "?action=signin", "?page=sign-in", "#/?view=login"]
+)
 def test_protected_target_refuses_query_selected_sign_in_view(view: str) -> None:
     browser = FakeBrowser(redirects={TARGET: TARGET + "/" + view})
     assert _run(browser, "url_contains:/dashboard")["authenticated"] is False
 
 
-@pytest.mark.parametrize("provider", ["https://login.partner.test/", "https://signin.partner.test/start"])
+@pytest.mark.parametrize(
+    "provider", ["https://login.partner.test/", "https://signin.partner.test/start"]
+)
 def test_redirect_through_unknown_provider_host_is_refused(provider: str) -> None:
     class ProviderHop(FakeBrowser):
         def _browser(self, args: tuple[str, ...]) -> _Result:
@@ -771,8 +782,12 @@ def test_incidental_sign_in_text_in_target_host_is_not_a_sign_in_view() -> None:
 def test_protected_target_refuses_different_hash_route() -> None:
     target = TARGET + "/#/settings"
     browser = FakeBrowser(redirects={target: TARGET + "/#/home"})
-    flow = {"role": "admin", "login_url": LOGIN, "success_condition": "url_contains:/dashboard",
-            "username": "a"}
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "url_contains:/dashboard",
+        "username": "a",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
     assert result["checks"]["protected_probe"] is False
     assert result["authenticated"] is False
@@ -814,11 +829,16 @@ def test_protected_probe_refuses_redirect_to_denied_page() -> None:
 
 @pytest.mark.parametrize(
     ("status", "landing", "form", "expected"),
-    [(200, "#/dashboard", 0, True), (401, "#/dashboard", 0, False),
-     (403, "#/dashboard", 0, False), (200, "#/login", 0, False),
-     (200, "#/dashboard", 1, False), (200, "https://outside.test/", 0, False),
-     (200, "#/dashboard?workspace=other", 0, False),
-     (200, "#/dashboard%23section", 0, False)],
+    [
+        (200, "#/dashboard", 0, True),
+        (401, "#/dashboard", 0, False),
+        (403, "#/dashboard", 0, False),
+        (200, "#/login", 0, False),
+        (200, "#/dashboard", 1, False),
+        (200, "https://outside.test/", 0, False),
+        (200, "#/dashboard?workspace=other", 0, False),
+        (200, "#/dashboard%23section", 0, False),
+    ],
 )
 def test_fragment_only_probe_requires_fresh_document_and_final_route(
     status: int, landing: str, form: int, expected: bool
@@ -838,8 +858,13 @@ def test_fragment_only_probe_requires_fresh_document_and_final_route(
             return super()._browser(args)
 
     browser = FragmentBrowser(after_login=TARGET + "/#/home")
-    flow = {"role": "admin", "login_url": LOGIN, "username": "a",
-            "scope_hosts": ["app.example.test"], "success_condition": "element_present:Sign out"}
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "username": "a",
+        "scope_hosts": ["app.example.test"],
+        "success_condition": "element_present:Sign out",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
 
     assert result["authenticated"] is expected
@@ -861,8 +886,12 @@ def test_fragment_only_probe_refuses_when_leaving_document_fails() -> None:
             return super()._browser(args)
 
     browser = CannotLeave(after_login=TARGET + "/#/home")
-    flow = {"role": "admin", "login_url": LOGIN, "username": "a",
-            "success_condition": "element_present:Sign out"}
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "username": "a",
+        "success_condition": "element_present:Sign out",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
 
     assert result["authenticated"] is False
@@ -885,8 +914,12 @@ def test_fragment_only_probe_rejects_public_shell_with_url_proof() -> None:
             return super()._browser(args)
 
     browser = PublicShell(after_login=TARGET + "/#/home")
-    flow = {"role": "admin", "login_url": LOGIN, "username": "a",
-            "success_condition": "url_contains:/home"}
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "username": "a",
+        "success_condition": "url_contains:/home",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
 
     assert result["authenticated"] is False
@@ -908,8 +941,12 @@ def test_fragment_only_probe_rejects_open_without_document_response() -> None:
             return super()._browser(args)
 
     browser = MissingDocument(after_login=TARGET + "/#/home")
-    flow = {"role": "admin", "login_url": LOGIN, "username": "a",
-            "success_condition": "element_present:Sign out"}
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "username": "a",
+        "success_condition": "element_present:Sign out",
+    }
     result = asyncio.run(ap.preflight_role(browser, flow, target_url=target))
 
     assert result["authenticated"] is False
@@ -1030,43 +1067,73 @@ def test_denied_iframe_conservatively_refuses_landing() -> None:
 
 
 def test_matching_denial_wins_over_same_url_iframe() -> None:
-    log = json.dumps({"data": {"requests": [
-        {"url": TARGET, "requestId": "top", "status": 403},
-        {"url": TARGET, "requestId": "iframe", "status": 200},
-    ]}})
+    log = json.dumps(
+        {
+            "data": {
+                "requests": [
+                    {"url": TARGET, "requestId": "top", "status": 403},
+                    {"url": TARGET, "requestId": "iframe", "status": 200},
+                ]
+            }
+        }
+    )
     assert ap._landing_status(log, TARGET) == (403, True)
 
 
 def test_invalid_matching_status_cannot_hide_denial() -> None:
-    log = json.dumps({"data": {"requests": [
-        {"url": TARGET, "requestId": "top", "status": 403},
-        {"url": TARGET, "requestId": "iframe", "status": "bad"},
-    ]}})
+    log = json.dumps(
+        {
+            "data": {
+                "requests": [
+                    {"url": TARGET, "requestId": "top", "status": 403},
+                    {"url": TARGET, "requestId": "iframe", "status": "bad"},
+                ]
+            }
+        }
+    )
     status, matches = ap._landing_status(log, TARGET)
     assert matches and status == 0
 
 
 def test_denial_survives_url_only_change() -> None:
-    log = json.dumps({"data": {"requests": [
-        {"url": TARGET, "requestId": "top", "status": 403},
-        {"url": TARGET + "/frame", "requestId": "iframe", "status": 200},
-    ]}})
+    log = json.dumps(
+        {
+            "data": {
+                "requests": [
+                    {"url": TARGET, "requestId": "top", "status": 403},
+                    {"url": TARGET + "/frame", "requestId": "iframe", "status": 200},
+                ]
+            }
+        }
+    )
     assert ap._landing_status(log, TARGET + "/dashboard") == (403, True)
 
 
 def test_earlier_denial_refuses_ambiguous_reload() -> None:
-    log = json.dumps({"data": {"requests": [
-        {"url": TARGET, "requestId": "first", "status": 403},
-        {"url": TARGET, "requestId": "reload", "status": 200},
-    ]}})
+    log = json.dumps(
+        {
+            "data": {
+                "requests": [
+                    {"url": TARGET, "requestId": "first", "status": 403},
+                    {"url": TARGET, "requestId": "reload", "status": 200},
+                ]
+            }
+        }
+    )
     assert ap._landing_status(log, TARGET) == (403, True)
 
 
 def test_pending_latest_navigation_does_not_reuse_earlier_success() -> None:
-    log = json.dumps({"data": {"requests": [
-        {"url": TARGET, "requestId": "previous", "status": 200},
-        {"url": TARGET, "requestId": "pending"},
-    ]}})
+    log = json.dumps(
+        {
+            "data": {
+                "requests": [
+                    {"url": TARGET, "requestId": "previous", "status": 200},
+                    {"url": TARGET, "requestId": "pending"},
+                ]
+            }
+        }
+    )
     assert ap._landing_status(log, TARGET) == (None, False)
 
 
@@ -1112,8 +1179,9 @@ def test_ambiguous_document_log_rejects_stale_url_proof(kind: str) -> None:
 class SignInScreens(FakeBrowser):
     """Pages named in ``screens`` show no signed-in element; ``hops`` add redirect documents."""
 
-    def __init__(self, screens: tuple[str, ...] = (), hops: dict[str, list[str]] | None = None,
-                 **kwargs: Any) -> None:
+    def __init__(
+        self, screens: tuple[str, ...] = (), hops: dict[str, list[str]] | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(**kwargs)
         self.screens = screens
         self.hops = hops or {}
@@ -1193,8 +1261,11 @@ class SessionApi(FakeBrowser):
 
 
 def _api_sessions(browser: FakeBrowser) -> list[str]:
-    return [c[2] for c in browser.calls
-            if c[0] == "recon-browser" and c[3:5] == ("open", TARGET + "/api/me")]
+    return [
+        c[2]
+        for c in browser.calls
+        if c[0] == "recon-browser" and c[3:5] == ("open", TARGET + "/api/me")
+    ]
 
 
 @pytest.mark.parametrize("anonymous", [401, 403])
@@ -1206,8 +1277,9 @@ def test_api_ok_lands_on_fresh_differential_proof(anonymous: int) -> None:
     assert result["authenticated"] is True
     # The success check, then this probe's own signed-in and anonymous requests.
     assert _api_sessions(browser) == ["recon-admin", "recon-admin", "recon_anon_recon-admin"]
-    anonymous_calls = [c[3:] for c in browser.calls
-                       if c[0] == "recon-browser" and c[2] == "recon_anon_recon-admin"]
+    anonymous_calls = [
+        c[3:] for c in browser.calls if c[0] == "recon-browser" and c[2] == "recon_anon_recon-admin"
+    ]
     assert anonymous_calls[0] == ("close",)
     assert anonymous_calls[-1] == ("close",)
 
@@ -1234,7 +1306,10 @@ def test_api_ok_probe_still_needs_the_target_landing() -> None:
 
 
 def test_anonymous_api_session_is_not_a_role_session() -> None:
-    names = {ap._session_name(ap._slug(role)) for role in ("Admin Anon", "admin_anon", "anon", "Spec Anon")}
+    names = {
+        ap._session_name(ap._slug(role))
+        for role in ("Admin Anon", "admin_anon", "anon", "Spec Anon")
+    }
     assert not any(name.startswith("recon_anon_") for name in names)
 
 

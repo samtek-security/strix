@@ -258,7 +258,11 @@ def set_global_report_state(report_state: Optional["ReportState"]) -> None:
         from strix.tools.exploitation import tool as exploitation
 
         queue_path = exploitation._queue_path
-        if queue_path and queue_path == runtime_state_dir(report_state.get_run_dir()) / "exploitation_queue.json":
+        if (
+            queue_path
+            and queue_path
+            == runtime_state_dir(report_state.get_run_dir()) / "exploitation_queue.json"
+        ):
             exploitation.reconcile_queue_with_reports()
 
 
@@ -268,7 +272,9 @@ class ReportRevisionRollbackError(RuntimeError):
     def __init__(self, report_id: str, *, cause: BaseException) -> None:
         self.report_id = report_id
         self.cause = cause
-        super().__init__(f"Revision of report '{report_id}' failed ({cause}); disk indexes may be stale")
+        super().__init__(
+            f"Revision of report '{report_id}' failed ({cause}); disk indexes may be stale"
+        )
 
 
 def _one_writer[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -576,7 +582,9 @@ class ReportState:
             if queue_item_id:
                 report["queue_item_id"] = queue_item_id
                 report["proof_origin"] = "promotion"
-                report["promotion_exchange_ids"] = list(promotion_exchange_ids or http_exchange_ids or [])
+                report["promotion_exchange_ids"] = list(
+                    promotion_exchange_ids or http_exchange_ids or []
+                )
             elif proof_status:
                 report["proof_origin"] = "direct"
             if suspected_duplicate_of:
@@ -757,9 +765,14 @@ class ReportState:
 
         # The signal was checked before this write, as (proving exchange, revisions so far).
         # Any revision or merge since then may have changed the proof it was checked for.
-        if fields.get("proof_signal") and revised.get("proof_status") != "lead" and signal_checked_against != (
-            (revised.get("http_exchange_ids") or [None])[0],
-            len(history) - 1,
+        if (
+            fields.get("proof_signal")
+            and revised.get("proof_status") != "lead"
+            and signal_checked_against
+            != (
+                (revised.get("http_exchange_ids") or [None])[0],
+                len(history) - 1,
+            )
         ):
             raise ValueError("proof_signal was not checked against the report as it now stands")
 
@@ -769,7 +782,9 @@ class ReportState:
         if demoting:
             try:
                 self._sync_llm_usage_record()
-                staged = [revised if item is report else item for item in self.vulnerability_reports]
+                staged = [
+                    revised if item is report else item for item in self.vulnerability_reports
+                ]
                 self._write_artifacts(staged)
                 if self.vulnerability_updated_callback:
                     self.vulnerability_updated_callback(revised)
