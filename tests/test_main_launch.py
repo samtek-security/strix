@@ -58,7 +58,6 @@ def _launch(
     monkeypatch.setattr(cli_main, "validate_environment", lambda: None)
     monkeypatch.setattr(cli_main, "wait_for_import_warmup", lambda: None)
     monkeypatch.setattr(cli_main, "_bootstrap_scan", lambda _args: calls.append("bootstrap"))
-    monkeypatch.setattr(cli_main, "_pick_run_to_resume", lambda _args: calls.append("pick"))
     monkeypatch.setattr(cli_main, "run_tui", run_tui)
     monkeypatch.setattr(cli_main, "notify_update", lambda _console: None)
 
@@ -74,14 +73,6 @@ def test_start_screen_launch_defers_the_model_check_to_the_tui(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert _launch(monkeypatch, needs_setup=True) == ["tui"]
-
-
-def test_bare_resume_picks_a_run_before_the_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _launch(monkeypatch, needs_setup=False, resume_picker=True) == [
-        "pick",
-        "bootstrap",
-        "tui",
-    ]
 
 
 def test_direct_launch_with_a_bad_key_prints_the_panel_and_exits_before_the_tui(
@@ -209,17 +200,6 @@ def test_no_terminal_without_a_target_stops_with_the_headless_hint(
             "Pass -t <target> -n to run headless.",
         )
     ]
-    assert args.non_interactive is False
-
-
-def test_no_terminal_leaves_a_bare_resume_to_the_picker(monkeypatch: pytest.MonkeyPatch) -> None:
-    args = argparse.Namespace(
-        non_interactive=False, needs_setup=False, resume_picker=True, run_name=None, fail_on=None
-    )
-    monkeypatch.setattr(cli_main, "terminal_attached", lambda: False)
-
-    cli_main._fall_back_to_headless(args)
-
     assert args.non_interactive is False
 
 

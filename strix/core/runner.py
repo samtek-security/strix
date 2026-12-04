@@ -1162,10 +1162,9 @@ async def _run_scan(
             raise
         logger.warning(
             "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'recon --resume %s' once the limit clears.",
+            "Start a fresh run once the limit clears.",
             scan_id,
             exc,
-            scan_id,
         )
         _note_exit_reason("rate_limited")
         if root_id is not None:

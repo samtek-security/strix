@@ -243,10 +243,13 @@ def prepare_run(args: argparse.Namespace) -> None:
     user has supplied a target via ``/target``). Mutates *args* in place and
     raises :class:`ValueError` on any preparation failure.
     """
-    args.run_name = args.resume or generate_run_name(args.targets_info)
-
     if args.resume:
-        return
+        raise ValueError("session resume is disabled; retained runs are read-only")
+    args.run_name = generate_run_name(args.targets_info)
+    try:
+        run_dir_for(args.run_name).mkdir(mode=0o700, parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError("run directory already exists; retained runs are read-only") from exc
 
     for target_info in args.targets_info:
         if target_info["type"] == "repository":

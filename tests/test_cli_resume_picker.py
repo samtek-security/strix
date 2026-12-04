@@ -44,86 +44,30 @@ def _write_run(base: Path, name: str, *, state: bool = True) -> None:
         (run_dir / ".state" / "agents.json").write_text("{}", encoding="utf-8")
 
 
-@pytest.mark.parametrize("flag", ["--resume", "-r"])
-def test_bare_resume_defers_to_the_picker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
-) -> None:
+@pytest.mark.parametrize("argv", [["--resume"], ["-r", "previous"], ["-n", "--resume", "previous"]])
+def test_resume_refused_before_opening_report(tmp_path, monkeypatch, capsys, argv):
     monkeypatch.chdir(tmp_path)
-    _write_run(tmp_path / RUNS_DIR_NAME, "example-com_1111")
-    monkeypatch.setattr(sys, "argv", ["strix", flag])
-
-    args = cli_main.parse_arguments()
-
-    assert args.resume is None
-    assert args.resume_picker is True
-    assert args.needs_setup is False
-    assert args.targets_info == []
-
-
-def test_bare_resume_keeps_the_new_instruction_as_resume_guidance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _write_run(tmp_path / RUNS_DIR_NAME, "example-com_1111")
-    monkeypatch.setattr(sys, "argv", ["strix", "--resume", "--instruction", "focus on auth"])
-
-    args = cli_main.parse_arguments()
-
-    assert args.resume_picker is True
-    assert args.user_explicit_instruction == "focus on auth"
-
-
-def test_bare_resume_with_no_runs_is_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["strix", "--resume"])
-
-    with pytest.raises(SystemExit):
+    _write_run(tmp_path / RUNS_DIR_NAME, "previous")
+    report = tmp_path / RUNS_DIR_NAME / "previous" / "run.json"
+    before = report.read_bytes()
+    monkeypatch.setattr(sys, "argv", ["strix", *argv])
+    with pytest.raises(SystemExit) as exc:
         cli_main.parse_arguments()
+    assert exc.value.code == 2
+    assert "session resume is disabled" in capsys.readouterr().err
+    assert report.read_bytes() == before
 
-    assert f"no runs in ./{RUNS_DIR_NAME}" in capsys.readouterr().err
 
+def test_name_collision_preserves_existing_report(tmp_path, monkeypatch):
+    from argparse import Namespace
 
-def test_bare_resume_headless_lists_the_runs_instead_of_prompting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+    from strix.interface import scan_setup
+
     monkeypatch.chdir(tmp_path)
-    _write_run(tmp_path / RUNS_DIR_NAME, "example-com_1111")
-    _write_run(tmp_path / RUNS_DIR_NAME, "example-com_2222", state=False)
-    monkeypatch.setattr(sys, "argv", ["strix", "-n", "--resume"])
-
-    with pytest.raises(SystemExit):
-        cli_main.parse_arguments()
-
-    err = capsys.readouterr().err
-    assert "--resume needs a run name in headless mode" in err
-    assert "example-com_1111  completed  2026-10-04T10:00:00  https://example.com" in err
-    assert "example-com_2222  completed  2026-10-04T10:00:00  https://example.com" in err
-    assert "example-com_2222" in err
-
-
-def test_bare_resume_still_rejects_targets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _write_run(tmp_path / RUNS_DIR_NAME, "example-com_1111")
-    monkeypatch.setattr(sys, "argv", ["strix", "--resume", "-t", "https://example.com"])
-
-    with pytest.raises(SystemExit):
-        cli_main.parse_arguments()
-
-    assert "Cannot combine --resume with --target" in capsys.readouterr().err
-
-
-def test_named_resume_without_agent_state_is_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _write_run(tmp_path / RUNS_DIR_NAME, "example-com_1111", state=False)
-    monkeypatch.setattr(sys, "argv", ["strix", "--resume", "example-com_1111"])
-
-    with pytest.raises(SystemExit):
-        cli_main.parse_arguments()
-
-    assert "never reached its first agent snapshot" in capsys.readouterr().err
+    _write_run(tmp_path / RUNS_DIR_NAME, "previous")
+    report = tmp_path / RUNS_DIR_NAME / "previous" / "run.json"
+    before = report.read_bytes()
+    monkeypatch.setattr(scan_setup, "generate_run_name", lambda _: "previous")
+    with pytest.raises(ValueError, match="run directory already exists"):
+        scan_setup.prepare_run(Namespace(resume=None, targets_info=[]))
+    assert report.read_bytes() == before

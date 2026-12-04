@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from strix.core.paths import run_record_path, runs_base_dir, runtime_state_dir
+from strix.core.paths import run_record_path, runs_base_dir
 from strix.report.proof import is_validated
 
 
@@ -58,7 +58,7 @@ def _summarize(run_dir: Path, record: Any) -> RunSummary:
         ended_at=str(record.get("end_time") or ""),
         status=str(record.get("status") or "unknown"),
         findings=len(findings) if isinstance(findings, list) else 0,
-        resumable=(runtime_state_dir(run_dir) / "agents.json").is_file(),
+        resumable=False,
         title=_title(record, findings),
     )
 
