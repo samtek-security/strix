@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 import types
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -39,6 +42,15 @@ class _Result:
     def __init__(self, text: str = "", code: int = 0) -> None:
         self.stdout = text.encode()
         self.exit_code = code
+
+
+class _TagCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[str] = []
+
+    def handle_starttag(self, tag: str, _attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append(tag)
 
 
 class _Browser:
@@ -123,10 +135,10 @@ def _queue(state: ReportState, tmp_path: Path, agent_id: str = "agent-xss") -> N
     }
 
 
-async def _prepare(agent_id: str = "agent-xss") -> dict[str, Any]:
+async def _prepare(agent_id: str = "agent-xss", payload_kind: str = "html_event") -> dict[str, Any]:
     out = await exploitation.prepare_browser_xss_proof.on_invoke_tool(
         _ctx(agent_id, "prepare_browser_xss_proof"),
-        json.dumps({"item_id": "q-0001", "payload_kind": "html_event"}),
+        json.dumps({"item_id": "q-0001", "payload_kind": payload_kind}),
     )
     return json.loads(out)
 
@@ -191,6 +203,53 @@ async def test_exact_runtime_title_creates_a_single_use_attestation() -> None:
     observed = await _observe(prepared["proof_id"], browser)
     assert observed["success"] is True
     assert observed["screenshot"].endswith(".png")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_javascript_expression_is_bounded_and_runs_as_a_jsonp_callback() -> None:
+    prepared = await _prepare(payload_kind="javascript_expression")
+    proof = xss_proof._proofs[prepared["proof_id"]]
+    payload = prepared["payload"]
+
+    assert payload == f"(function(){{document.title='rx-'+'{proof['nonce']}'}})()"
+    assert proof["expected_title"] not in payload
+    jsonp = f'{payload}({{"ok":true}});'
+    node = shutil.which("node")
+    assert node is not None
+    script = (
+        "global.document={title:'original'};"
+        f"try{{{jsonp}}}catch(_error){{}};"
+        "process.stdout.write(document.title);"
+    )
+    result = subprocess.run(  # noqa: S603 - fixed host-built payload and fixture
+        [node, "-e", script], check=True, capture_output=True, text=True
+    )
+    assert result.stdout == proof["expected_title"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_javascript_expression_is_inert_in_plain_html() -> None:
+    prepared = await _prepare(payload_kind="javascript_expression")
+    payload = prepared["payload"]
+    parser = _TagCollector()
+    parser.feed(payload)
+
+    assert parser.tags == []
+    assert "<" not in payload
+    assert ">" not in payload
+    assert "onerror" not in payload.lower()
+    assert "javascript:" not in payload.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_javascript_expression_does_not_accept_free_form_code() -> None:
+    prepared = await _prepare(payload_kind="document.title='untrusted'")
+
+    assert prepared["success"] is False
+    assert "payload_kind must be one of" in prepared["error"]
 
 
 @pytest.mark.asyncio
