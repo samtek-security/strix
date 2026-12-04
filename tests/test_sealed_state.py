@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import types
 from pathlib import Path
 
 import pytest
@@ -694,9 +695,16 @@ async def test_a_validator_result_that_is_not_a_coroutine_is_not_touched(tmp_pat
     with protect_state(tmp_path, Sealer(), run_id="run-pop-resource"):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "kept"}])
-        held = Resource()
-        with pytest.raises(TypeError, match="synchronous"):
-            await session.pop_item(validate=lambda _item: held)
-        assert held.closed is False
+
+        class Proxy(Resource):
+            # Reports a generator's class, as a forwarding proxy or a mock with a spec does.
+            @property
+            def __class__(self):
+                return types.GeneratorType
+
+        for held in (Resource(), Proxy()):
+            with pytest.raises(TypeError, match="synchronous"):
+                await session.pop_item(validate=lambda _item, held=held: held)
+            assert held.closed is False
         assert len(await session.get_items()) == 1
         session.close()
