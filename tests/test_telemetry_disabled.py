@@ -74,8 +74,8 @@ def test_sender_stays_disabled_during_concurrent_settings_reload(
 
     reloader = threading.Thread(target=reload_settings)
     reloader.start()
-    assert started.wait(timeout=2)
     try:
+        assert started.wait(timeout=2)
         for _ in range(1_000):
             assert telemetry._send("should_not_leave_process", {"enabled": True}) is False
     finally:
