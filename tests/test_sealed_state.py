@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -306,6 +307,22 @@ async def test_protected_storage_contract(tmp_path):
             assert await storage.get_items() == [delivery]
             await storage.clear_session()
             assert await storage.pop_item() is None
+        finally:
+            session.close()
+
+
+@pytest.mark.parametrize("bad", [None, "", 7])
+async def test_invalid_delivery_ids_refuse_the_whole_batch(tmp_path, bad):
+    with protect_state(tmp_path, Sealer(), run_id="storage-ids"):
+        session = _PooledConnectionSession(session_id="root", db_path=tmp_path / "agents.db")
+        try:
+            batch = [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}]
+            with pytest.raises(ValueError, match="stable delivery ID"):
+                await session.add_protected_messages(batch, ["ok", bad])  # type: ignore[arg-type]
+            assert await session.get_items() == []
+            with closing(sqlite3.connect(tmp_path / "agents.db")) as observer:
+                count = observer.execute("SELECT count(*) FROM sealed_chat_delivery").fetchone()
+            assert count == (0,)
         finally:
             session.close()
 

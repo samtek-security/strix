@@ -371,11 +371,16 @@ class _PooledConnectionSession(SQLiteSession):
         await asyncio.to_thread(replace)
 
     async def add_protected_messages(
-        self, items: list[TResponseInputItem], message_ids: list[str | None]
+        self, items: list[TResponseInputItem], message_ids: list[str]
     ) -> list[TResponseInputItem]:
         sealer = self._session_sealer()
         if sealer is None or len(items) != len(message_ids):
             raise ValueError("protected message batch is invalid")
+        digests = []
+        for message_id in message_ids:
+            if not isinstance(message_id, str) or not message_id:
+                raise ValueError("each protected message requires a stable delivery ID")
+            digests.append(hashlib.sha256(message_id.encode()).hexdigest())
         items = await self._redact_for_storage(items)
 
         def add() -> list[TResponseInputItem]:
@@ -385,27 +390,22 @@ class _PooledConnectionSession(SQLiteSession):
                 try:
                     self._session_sealer()
                     verify_protected_session_marker(conn, sealer, self._run_id)
-                    for item, message_id in zip(items, message_ids, strict=True):
-                        digest = (
-                            hashlib.sha256(message_id.encode()).hexdigest() if message_id else None
-                        )
+                    for item, digest in zip(items, digests, strict=True):
                         purpose = _purpose("chat-delivery", self._run_id, self.session_id, digest)
-                        if digest:
-                            row = conn.execute(
-                                "SELECT marker FROM sealed_chat_delivery "
-                                "WHERE session_id=? AND message_hash=?",
-                                (self.session_id, digest),
-                            ).fetchone()
-                            if row is not None:
-                                _verify_delivery_marker(sealer, purpose, row[0])
-                                continue
+                        row = conn.execute(
+                            "SELECT marker FROM sealed_chat_delivery "
+                            "WHERE session_id=? AND message_hash=?",
+                            (self.session_id, digest),
+                        ).fetchone()
+                        if row is not None:
+                            _verify_delivery_marker(sealer, purpose, row[0])
+                            continue
                         self._insert_items(conn, [item])
-                        if digest:
-                            marker = seal_bytes(sealer, purpose, b"delivered")
-                            conn.execute(
-                                "INSERT INTO sealed_chat_delivery VALUES (?, ?, ?)",
-                                (self.session_id, digest, marker),
-                            )
+                        marker = seal_bytes(sealer, purpose, b"delivered")
+                        conn.execute(
+                            "INSERT INTO sealed_chat_delivery VALUES (?, ?, ?)",
+                            (self.session_id, digest, marker),
+                        )
                         inserted.append(item)
                     conn.commit()
                 except BaseException:

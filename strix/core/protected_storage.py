@@ -30,7 +30,7 @@ class ProtectedSessionStorage(Protocol):
         ...
 
     async def add_protected_messages(
-        self, items: list[TResponseInputItem], message_ids: list[str | None]
+        self, items: list[TResponseInputItem], message_ids: list[str]
     ) -> list[TResponseInputItem]:
         """Deliver mailbox items with one stable, nonempty string ID per item.
 
