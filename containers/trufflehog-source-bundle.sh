@@ -199,7 +199,11 @@ verify() {
     cmp -s "$manifest" "$dir/MANIFEST" || die "$dir/MANIFEST differs from the pinned MANIFEST"
     cmp -s "$notices/LICENSE" "$dir/LICENSE" || die "$dir/LICENSE differs from the shipped notice"
     cmp -s "$notices/SOURCE" "$dir/SOURCE" || die "$dir/SOURCE differs from the shipped notice"
-    cmp -s <(assembly) "$dir/ASSEMBLE" || die "$dir/ASSEMBLE does not match the MANIFEST"
+    if ! cmp -s <(assembly) "$dir/ASSEMBLE"; then
+        # The first 3.99.2 bundles shipped before the amd64 baseline was explicit.
+        [ "$version" = 3.99.2 ] && cmp -s <(assembly | sed 's/^  GOAMD64=v1 GOOS=/  GOOS=/') "$dir/ASSEMBLE" \
+            || die "$dir/ASSEMBLE does not match the MANIFEST"
+    fi
     archive="$dir/source/trufflehog-$version.tar.gz"
     filecheck "$source_sha" "$archive" || die "source/trufflehog-$version.tar.gz is missing or does not match its pinned checksum"
     list=""
