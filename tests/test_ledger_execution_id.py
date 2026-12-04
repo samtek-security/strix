@@ -153,7 +153,34 @@ def _unavailable(status):
         (_ConflictError, SYNTHETIC_TAG, "broker rejected verdict", None),
         (_StaleError, None, "broker rejected verdict", None),
         (_unavailable(400), None, "broker rejected verdict request as invalid", None),
-        (_unavailable(404), None, "broker found no such case or lease for verdict", None),
+        (_unavailable(401), None, "broker authentication failed; no verdict was recorded", None),
+        (
+            _unavailable(401),
+            "execution_case_not_found",
+            "broker authentication failed; no verdict was recorded",
+            None,
+        ),
+        (_unavailable(404), None, "broker found no such resource for verdict", None),
+        (_unavailable(404), SYNTHETIC_TAG, "broker found no such resource for verdict", None),
+        (_unavailable(404), "lease_not_found", "broker found no such resource for verdict", None),
+        (
+            _unavailable(404),
+            "execution_case_not_found",
+            "broker found no such case for verdict",
+            None,
+        ),
+        (
+            _unavailable(404),
+            "artifact_not_found",
+            "broker found no such artifact for verdict",
+            None,
+        ),
+        (
+            _unavailable(404),
+            "artifact_not_in_engagement",
+            "broker found no such artifact for verdict",
+            None,
+        ),
         (_unavailable(0), None, "verdict outcome unknown; reconcile before retrying", None),
         (
             _unavailable(503),
@@ -274,3 +301,107 @@ def test_finalize_echoing_its_digest_is_accepted(monkeypatch):
         "outcome": "verdict",
     }
     persist.assert_called_once()
+
+
+@pytest.mark.parametrize("marker", [False, 0, [], {}, None, "0", " "])
+def test_a_next_cursor_that_is_not_an_end_marker_or_a_signed_cursor_is_refused(marker):
+    assert not ledger._safe_broker_reply({"cases": [], "next_cursor": marker})
+
+
+def test_an_absent_or_empty_next_cursor_ends_the_list():
+    assert ledger._safe_broker_reply({"cases": []})
+    assert ledger._safe_broker_reply({"cases": [], "next_cursor": ""})
+
+
+@pytest.mark.parametrize("marker", [False, 0, [], {}])
+def test_reconciliation_does_not_read_a_malformed_cursor_as_the_last_page(marker, monkeypatch):
+    client = Mock()
+    client.list_cases.return_value = {"cases": [], "next_cursor": marker}
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    monkeypatch.setattr(ledger, "_lease_cache", {"l1": {"case_id": "c9", "generation": 1}})
+    out = json.loads(
+        asyncio.run(
+            ledger.reconcile_execution_leases.on_invoke_tool(
+                _Ctx(agent_id="agent-1"), json.dumps({"revision_id": "r1", "revision_num": 1})
+            )
+        )
+    )
+    assert out == {"success": False, "error": "broker response refused"}
+    assert client.list_cases.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "audit execution tagging",
+        "review the execution tag rotation notes",
+        "Execution tags are held until issuance opens",
+        "execution-tagging pass",
+    ],
+)
+def test_ordinary_text_that_mentions_execution_tagging_is_allowed(text):
+    assert ledger._safe_broker_reply({"cases": [{"lease": {"objective": text}}]})
+    assert ledger._safe_broker_reply({"notice": json.dumps({"objective": text})})
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param({"notice": "X-Recon-Execution-Tag: opaque-fixture"}, id="header-value"),
+        pytest.param({"notice": "execution tag: opaque-fixture"}, id="spaced-assignment"),
+        pytest.param({"notice": 'execution tag = "opaque-fixture"'}, id="spaced-equals"),
+        pytest.param({"notice": '"execution tag": "opaque-fixture"'}, id="quoted-spaced"),
+        pytest.param({"notice": "execution_tag=opaque-fixture"}, id="identifier-query"),
+        pytest.param({"Execution Tag": "opaque-fixture"}, id="spaced-key"),
+        pytest.param({"cases": [], "rtag1_" + SYNTHETIC_TAG: 1}, id="typed-key"),
+        pytest.param({"cases": [{"rtag1_abcdef": "x"}]}, id="nested-typed-key"),
+        pytest.param({"notice": '{"rtag1_abcdef": 1}'}, id="serialized-typed-key"),
+        pytest.param({"cases": [{"execution-tag": "opaque-fixture"}]}, id="nested-key"),
+        pytest.param({"notice": '{"execution tag": "opaque-fixture"}'}, id="serialized-spaced-key"),
+        pytest.param({"notice": '{"execution\\u0020tag": "opaque-fixture"}'}, id="escaped-space"),
+        pytest.param({"notice": "see rtag1_" + SYNTHETIC_TAG}, id="typed-value-in-prose"),
+    ],
+)
+def test_tag_fields_headers_and_typed_values_are_still_refused(reply):
+    assert not ledger._safe_broker_reply(reply)
+
+
+def test_listing_and_reconciliation_accept_a_signed_cursor_beside_ordinary_text(monkeypatch):
+    signed = _cursor('{"limit":500,"after":"c9"}')
+    leased = {
+        "case_id": "c1",
+        "status": "leased",
+        "lease": {
+            "id": "l1",
+            "owner": "agent-1",
+            "generation": 2,
+            "objective": "audit execution tagging",
+        },
+    }
+    client = Mock()
+    client.list_cases.side_effect = [
+        {"cases": [{"case_id": "c0", "profile": "audit execution tagging"}], "next_cursor": signed},
+        {"cases": [leased], "next_cursor": ""},
+        {"cases": [{"case_id": "c0", "role": "execution tag reviewer"}], "next_cursor": signed},
+    ]
+    monkeypatch.setattr(ledger, "_get_agent_client", Mock(return_value=client))
+    monkeypatch.setattr(ledger, "_lease_cache", {"l1": {"case_id": "c1", "generation": 2}})
+    args = json.dumps({"revision_id": "r1", "revision_num": 1})
+    reconciled = json.loads(
+        asyncio.run(
+            ledger.reconcile_execution_leases.on_invoke_tool(_Ctx(agent_id="agent-1"), args)
+        )
+    )
+    assert reconciled["success"] is True
+    assert [entry["lease_id"] for entry in reconciled["active"]] == ["l1"]
+    assert reconciled["drift"] == []
+    listed = json.loads(
+        asyncio.run(ledger.list_execution_cases.on_invoke_tool(_Ctx(agent_id="agent-1"), args))
+    )
+    assert listed["success"] is True
+    assert listed["next_cursor"] == signed
+
+
+def test_a_typed_prefix_in_a_cursor_payload_key_is_refused():
+    assert not ledger._safe_broker_reply({"next_cursor": _cursor('{"rtag1_zzz":"x"}')})
+    assert not ledger._safe_broker_reply({"next_cursor": _cursor('{"after":{"rtag1_zzz":1}}')})
