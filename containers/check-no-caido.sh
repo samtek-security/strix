@@ -31,13 +31,37 @@ meta="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mn
     done)"
 [ -z "$meta" ] || add "Python distributions: $meta"
 
-# Notices and documentation, wherever they sit: the installed docs, and a licence or notice file a
-# Python or Node package ships. Only this fork's NOTICE.CHANGES may name Caido.
-docs="$( { [ ! -d usr/share/doc ] || grep -rIil caido usr/share/doc 2>/dev/null || true
+# Notices and documentation, wherever they sit: every file under the installed docs, including the
+# gzip-compressed ones Debian ships, and a licence or notice file a Python or Node package ships.
+# Only this fork's NOTICE.CHANGES may name Caido. A file that cannot be read or decompressed fails
+# the audit; a binary file is skipped, as are clean text files.
+docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc -type f -print
     find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
         -o -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
-        -exec grep -Iil caido {} + 2>/dev/null | sed 's#^\./##' || true
-    } | sort -u | grep -vx 'usr/share/doc/samtek-strix/NOTICE.CHANGES' || true)"
+        -print
+    } | while IFS= read -r f; do
+        p="${f#./}"
+        case "$p" in
+            *.gz)
+                gzip -t "$p" 2>/dev/null || exit 9
+                if gzip -cd "$p" 2>/dev/null | grep -Iiq caido; then printf '%s\n' "$p"
+                else [ $? -eq 1 ] || exit 9; fi
+                ;;
+            *)
+                # A binary file is skipped: grep -I's verdict differs between grep builds, so test
+                # the bytes ourselves - an invalid UTF-8 file is binary, whatever it contains.
+                if iconv -f UTF-8 -t UTF-8 "$p" >/dev/null 2>&1; then
+                    if grep -Iiq caido "$p" 2>/dev/null; then printf '%s\n' "$p"
+                    elif [ $? -eq 1 ]; then :
+                    else exit 9; fi
+                    printf '%s\n' ""
+                fi
+                ;;
+        esac
+    done)" || status=$?
+status="${status:-0}"
+[ "$status" -eq 0 ] || { echo "check-no-caido: could not read a notice file (status $status)" >&2; exit 2; }
+docs="$(printf '%s\n' "$docs" | grep -v '^$' | sort -u | grep -Fvx 'usr/share/doc/samtek-strix/NOTICE.CHANGES' || true)"
 [ -z "$docs" ] || add "notices or documentation mentioning Caido:
 $docs"
 

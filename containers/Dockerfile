@@ -20,6 +20,12 @@ FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd
 
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
 
+# SANDBOX_CAIDO=0 builds the contained image: the Caido CLI, its client library, its notice and the
+# script that drives it are never installed, so no layer holds them. Declared early because the
+# CA generation and trust install below run only for the Docker path, whose entrypoint imports the
+# Caido CLI's CA; the contained pod mounts the gateway's CA instead.
+ARG SANDBOX_CAIDO=1
+
 # Packages install no documentation, man pages or non-English translations, so no layer carries
 # them. Each package's copyright file is still installed, as the image is redistributed.
 RUN printf '%s\n' \
@@ -69,8 +75,12 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 
+# A throwaway proxy CA for the Docker path only: the entrypoint imports ca.p12 into Caido, and the
+# contained pod mounts the gateway's CA at /app/certs/ca.crt instead, so the no-caido build ships
+# neither the static key nor its trust entry.
 USER pentester
-RUN openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \
+RUN if [ "$SANDBOX_CAIDO" = 1 ]; then \
+    openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \
     openssl req -x509 -new -key /app/certs/ca.key \
     -out /app/certs/ca.crt \
     -days 3650 \
@@ -85,11 +95,13 @@ RUN openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \
     -name "Testing Root CA" && \
     chmod 644 /app/certs/ca.crt && \
     chmod 600 /app/certs/ca.key && \
-    chmod 600 /app/certs/ca.p12
+    chmod 600 /app/certs/ca.p12; \
+    fi
 
 USER root
-RUN cp /app/certs/ca.crt /usr/local/share/ca-certificates/ca.crt && \
-    update-ca-certificates
+RUN if [ "$SANDBOX_CAIDO" = 1 ]; then cp /app/certs/ca.crt /usr/local/share/ca-certificates/ca.crt && \
+    update-ca-certificates; \
+    fi
 
 # uv 0.12.10 — checksummed GitHub release (no install.sh pipe).
 RUN set -eux; \
@@ -348,7 +360,6 @@ WORKDIR /app
 # SANDBOX_CAIDO=0 builds the contained image: the Caido CLI, its client library, its notice and the
 # script that drives it are never installed, so no layer holds them. Each step below runs only when
 # the argument is 1, because a later delete would leave the bytes in the earlier layer.
-ARG SANDBOX_CAIDO=1
 ARG CAIDO_VERSION=0.56.0
 # Checksums from https://caido.download/releases/v0.56.0/*.tar.gz.sha256 (match nixpkgs SRI).
 RUN set -eux; \

@@ -3,6 +3,7 @@ anything of it is left."""
 
 from __future__ import annotations
 
+import gzip
 import re
 import shutil
 import subprocess
@@ -124,6 +125,41 @@ def test_a_notice_outside_the_docs_directory_that_names_caido_fails(tree, path):
     assert path in result.stderr
 
 
+def test_a_gzip_compressed_notice_that_names_caido_fails(tree):
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    with (docs / "changelog.gz").open("wb") as fh:
+        fh.write(gzip.compress(b"Fixed the Caido handoff.\n"))
+    result = _run(tree)
+    assert result.returncode == 1
+    assert "usr/share/doc/trivy/changelog.gz" in result.stderr
+
+
+def test_a_corrupt_gzip_notice_fails_the_audit(tree):
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "changelog.gz").write_bytes(b"\x1f\x8bnot really gzip")
+    result = _run(tree)
+    assert result.returncode == 2
+    assert "could not read" in result.stderr
+
+
+def test_a_binary_notice_file_is_skipped_not_a_failure(tree):
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "logo.png").write_bytes(b"\x89PNG\r\n\x1f\x8b\x08caido\xff")
+    assert _run(tree).returncode == 0
+
+
+def test_the_notice_exception_is_a_literal_path(tree):
+    odd = tree / "usr/share/doc/samtek-strix/NOTICE-CHANGES"
+    odd.parent.mkdir(parents=True, exist_ok=True)
+    odd.write_text("Includes Caido.\n")
+    result = _run(tree)
+    assert result.returncode == 1
+    assert "NOTICE-CHANGES" in result.stderr
+
+
 def test_a_package_name_past_the_first_twenty_header_lines_still_fails(tree):
     meta = tree / "app/lib/site-packages/renamed-1.0.dist-info/METADATA"
     meta.parent.mkdir(parents=True)
@@ -161,6 +197,17 @@ def test_every_caido_install_step_runs_only_for_the_caido_variant():
     pip_guard = '{ [ "$SANDBOX_CAIDO" != 1 ] || /app/.venv/bin/pip install'
     assert pip_guard in DOCKERFILE and "caido-sdk-client; }" in DOCKERFILE
     assert 'if [ "$SANDBOX_CAIDO" = 1 ]; then \\\n        tools="caido-cli $tools"' in DOCKERFILE
+
+
+def test_the_static_proxy_ca_exists_only_for_the_caido_variant():
+    """The entrypoint imports ca.p12 into Caido on the Docker path; the contained pod mounts the
+    gateway's CA over /app/certs/ca.crt instead, so the no-caido build ships neither the key nor
+    the trust entry."""
+    assert DOCKERFILE.index("ARG SANDBOX_CAIDO=1") < DOCKERFILE.index("openssl ecparam")
+    ca_run = DOCKERFILE.index("openssl ecparam")
+    trust_run = DOCKERFILE.index("update-ca-certificates", ca_run)
+    assert '[ "$SANDBOX_CAIDO" = 1 ]; then \\' in DOCKERFILE[ca_run - 200:ca_run + 300]
+    assert '$SANDBOX_CAIDO" = 1 ]; then' in DOCKERFILE[trust_run - 300:trust_run + 100]
 
 
 def test_no_layer_can_hold_a_caido_input_because_none_is_copied():
