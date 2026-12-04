@@ -345,9 +345,14 @@ ENV VIRTUAL_ENV="/app/.venv"
 
 WORKDIR /app
 
+# SANDBOX_CAIDO=0 builds the contained image: the Caido CLI, its client library, its notice and the
+# script that drives it are never installed, so no layer holds them. Each step below runs only when
+# the argument is 1, because a later delete would leave the bytes in the earlier layer.
+ARG SANDBOX_CAIDO=1
 ARG CAIDO_VERSION=0.56.0
 # Checksums from https://caido.download/releases/v0.56.0/*.tar.gz.sha256 (match nixpkgs SRI).
 RUN set -eux; \
+    [ "$SANDBOX_CAIDO" = 1 ] || exit 0; \
     ARCH="$(uname -m)"; \
     case "$ARCH" in \
         x86_64) CAIDO_ARCH="x86_64"; CAIDO_SHA="1bc13f1ad558cd333924890d9d09b73f1cdf6726b7855265cd4c4ddece0211d3" ;; \
@@ -367,7 +372,7 @@ RUN mkdir -p /workspace && chown -R pentester:pentester /workspace /app
 
 USER pentester
 RUN python3 -m venv /app/.venv && \
-    /app/.venv/bin/pip install --no-cache-dir caido-sdk-client && \
+    { [ "$SANDBOX_CAIDO" != 1 ] || /app/.venv/bin/pip install --no-cache-dir caido-sdk-client; } && \
     /app/.venv/bin/pip install --no-cache-dir -r /home/pentester/tools/jwt_tool/requirements.txt && \
     printf '%s\n' \
         '#!/bin/bash' \
@@ -375,7 +380,6 @@ RUN python3 -m venv /app/.venv && \
         > /home/pentester/.local/bin/jwt_tool && \
     chmod +x /home/pentester/.local/bin/jwt_tool
 
-COPY --chown=pentester:pentester strix/tools/proxy/caido_api.py /opt/recon-python/caido_api.py
 COPY --chown=pentester:pentester LICENSE NOTICE NOTICE.CHANGES /usr/share/doc/samtek-strix/
 ENV PYTHONPATH=/opt/recon-python
 
@@ -383,20 +387,38 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
     echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/pentester/.npm-global/bin:$PATH"' >> /home/pentester/.profile
 
 USER root
-COPY containers/notices/ /tmp/standalone-notices/
-COPY containers/check-notices.sh /tmp/check-notices.sh
-RUN set -eu; sh /tmp/check-notices.sh /tmp/standalone-notices; \
+# Bind mounts, not COPY: the inputs below include the Caido notice and client script, which a contained
+# build must not leave in any layer. Without SANDBOX_CAIDO the notice is dropped from the checked
+# list and from the install, and the client script is not installed.
+RUN --mount=type=bind,source=containers/notices,target=/mnt/notices \
+    --mount=type=bind,source=containers/check-notices.sh,target=/mnt/check-notices.sh \
+    --mount=type=bind,source=strix/tools/proxy/caido_api.py,target=/mnt/caido_api.py \
+    set -eu; \
+    cp -R /mnt/notices /tmp/standalone-notices; \
+    tools="gitleaks opengrep trivy trufflehog uv"; \
+    install -d -o pentester -g pentester /opt/recon-python; \
+    if [ "$SANDBOX_CAIDO" = 1 ]; then \
+        tools="caido-cli $tools"; \
+        install -o pentester -g pentester -m 0644 /mnt/caido_api.py /opt/recon-python/caido_api.py; \
+    else \
+        rm -rf /tmp/standalone-notices/caido-cli; \
+        grep -v ' caido-cli/' /mnt/notices/SHA256SUMS > /tmp/standalone-notices/SHA256SUMS; \
+    fi; \
+    sh /mnt/check-notices.sh /tmp/standalone-notices; \
     cd /tmp/standalone-notices; \
-    cp -R caido-cli gitleaks opengrep trivy trufflehog uv /usr/share/doc/; \
-    rm -rf /tmp/standalone-notices /tmp/check-notices.sh
+    cp -R $tools /usr/share/doc/; \
+    rm -rf /tmp/standalone-notices
 RUN curl -fsSL "https://codeload.github.com/trufflesecurity/trufflehog/tar.gz/refs/tags/v${TRUFFLEHOG_VERSION}" -o /usr/share/doc/trufflehog/source.tar.gz && \
     echo "acce1a028575040a7ff95456111fd5ea4c7c4282ac55705de10b7fa52c7a37b3  /usr/share/doc/trufflehog/source.tar.gz" | sha256sum -c
-COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# The Docker entrypoint starts the Caido CLI and waits for it. The contained image has none, so its
+# entrypoint refuses to start; the Kubernetes pod sets its own command and never runs either.
+RUN --mount=type=bind,source=containers,target=/mnt/containers \
+    if [ "$SANDBOX_CAIDO" = 1 ]; then entry=docker-entrypoint.sh; else entry=docker-entrypoint-nocaido.sh; fi; \
+    install -m 0755 "/mnt/containers/$entry" /usr/local/bin/docker-entrypoint.sh
 COPY --chmod=0644 containers/proxy-profile.sh /etc/profile.d/proxy.sh
 # The browser calls nothing on its own: flags the wrapper sources, and policy launch arguments cannot override.
 COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background
 COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
 # makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a
@@ -415,6 +437,11 @@ RUN /usr/sbin/getcap -r / | /usr/bin/awk '{print $1}' | /usr/bin/xargs -r -n1 /u
 # The Docker client refuses an image without this label: an older entrypoint needs sudo, which
 # no-new-privileges blocks, so the sandbox would never become ready.
 LABEL recon.sandbox.unprivileged="1"
+
+# The contained image fails its build if anything of Caido is left in it: a file or directory with its
+# name, a Python or Debian package, or a notice. Runs last, over the finished filesystem.
+RUN --mount=type=bind,source=containers/check-no-caido.sh,target=/mnt/check-no-caido.sh \
+    if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/check-no-caido.sh /; fi
 
 USER pentester
 WORKDIR /workspace

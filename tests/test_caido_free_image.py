@@ -1,0 +1,121 @@
+"""The contained sandbox image is built without Caido: nothing is installed, and the build fails if
+anything of it is left."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+CONTAINERS = Path(__file__).resolve().parents[1] / "containers"
+CHECK = CONTAINERS / "check-no-caido.sh"
+DOCKERFILE = (CONTAINERS / "Dockerfile").read_text(encoding="utf-8")
+
+
+def _run(root: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", str(CHECK), str(root)], capture_output=True, text=True, check=False)
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    (tmp_path / "usr/share/doc/gitleaks").mkdir(parents=True)
+    (tmp_path / "usr/share/doc/gitleaks/LICENSE").write_text("MIT\n")
+    (tmp_path / "usr/local/bin").mkdir(parents=True)
+    (tmp_path / "usr/local/bin/nmap").write_text("#!/bin/sh\n")
+    (tmp_path / "var/lib/dpkg").mkdir(parents=True)
+    (tmp_path / "var/lib/dpkg/status").write_text("Package: curl\nVersion: 8\n\nPackage: nmap\nVersion: 7\n")
+    return tmp_path
+
+
+def test_a_clean_tree_passes(tree):
+    result = _run(tree)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "usr/local/bin/caido-cli",
+        "usr/share/doc/caido-cli/NOTICE",
+        "app/.venv/lib/python3.13/site-packages/caido_sdk_client/__init__.py",
+        "opt/recon-python/caido_api.py",
+        "app/.venv/lib/python3.13/site-packages/caido_server_auth-0.1.3.dist-info/RECORD",
+        "opt/Caido/readme",
+    ],
+)
+def test_a_caido_named_file_or_directory_fails_the_check(tree, path):
+    target = tree / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n")
+    result = _run(tree)
+    assert result.returncode == 1, result.stdout
+    assert "still carries Caido" in result.stderr
+
+
+def test_a_debian_package_fails_the_check(tree):
+    status = tree / "var/lib/dpkg/status"
+    status.write_text(status.read_text() + "\nPackage: caido-desktop\nVersion: 1\n")
+    result = _run(tree)
+    assert result.returncode == 1
+    assert "Debian packages: caido-desktop" in result.stderr
+
+
+def test_a_python_distribution_with_another_file_name_fails_the_check(tree):
+    meta = tree / "app/lib/site-packages/renamed-1.0.dist-info/METADATA"
+    meta.parent.mkdir(parents=True)
+    meta.write_text("Metadata-Version: 2.1\nName: Caido-Sdk-Client\nVersion: 0.3.2\n")
+    result = _run(tree)
+    assert result.returncode == 1
+    assert "Python distributions" in result.stderr
+
+
+def test_a_notice_that_names_caido_fails_but_this_forks_own_history_may_name_it(tree):
+    own = tree / "usr/share/doc/samtek-strix/NOTICE.CHANGES"
+    own.parent.mkdir(parents=True)
+    own.write_text("Replaced the Caido proxy tools.\n")
+    assert _run(tree).returncode == 0
+    other = tree / "usr/share/doc/trivy/LICENSE"
+    other.parent.mkdir(parents=True)
+    other.write_text("Bundles Caido.\n")
+    result = _run(tree)
+    assert result.returncode == 1
+    assert "trivy/LICENSE" in result.stderr
+
+
+def test_a_missing_root_is_an_error_not_a_pass(tmp_path):
+    result = _run(tmp_path / "missing")
+    assert result.returncode != 0
+
+
+def test_every_caido_install_step_runs_only_for_the_caido_variant():
+    assert re.search(r"^ARG SANDBOX_CAIDO=1$", DOCKERFILE, re.M)
+    # The download, the client library and the client script are each guarded by the argument.
+    download = DOCKERFILE.index("caido-cli.tar.gz")
+    guard = DOCKERFILE.rindex('[ "$SANDBOX_CAIDO" = 1 ] || exit 0', 0, download)
+    assert DOCKERFILE.rindex("RUN set -eux", 0, download) < guard
+    assert '{ [ "$SANDBOX_CAIDO" != 1 ] || /app/.venv/bin/pip install --no-cache-dir caido-sdk-client; }' in DOCKERFILE
+    assert 'if [ "$SANDBOX_CAIDO" = 1 ]; then \\\n        tools="caido-cli $tools"' in DOCKERFILE
+
+
+def test_no_layer_can_hold_a_caido_input_because_none_is_copied():
+    copies = [line for line in DOCKERFILE.splitlines() if line.startswith("COPY ")]
+    assert not [c for c in copies if "caido" in c.lower()], copies
+    assert not [c for c in copies if "containers/notices" in c or "docker-entrypoint" in c], copies
+    # Those inputs arrive through bind mounts, which leave no layer.
+    for source in ("containers/notices", "strix/tools/proxy/caido_api.py", "source=containers,target=/mnt/containers"):
+        assert f"--mount=type=bind,source={source}" in DOCKERFILE or source in DOCKERFILE
+
+
+def test_the_build_ends_with_the_check_for_the_caido_free_variant():
+    last_run = DOCKERFILE.rindex("RUN --mount=type=bind,source=containers/check-no-caido.sh")
+    assert 'if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/check-no-caido.sh /; fi' in DOCKERFILE[last_run:]
+    assert DOCKERFILE.index("USER pentester", last_run) > last_run
+    assert DOCKERFILE.rindex("RUN ", 0, last_run) < last_run
+
+
+def test_the_contained_entrypoint_refuses_and_names_why():
+    result = subprocess.run(["sh", str(CONTAINERS / "docker-entrypoint-nocaido.sh")], capture_output=True, text=True)
+    assert result.returncode == 2
+    assert "has no Caido" in result.stderr

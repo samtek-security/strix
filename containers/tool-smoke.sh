@@ -3,18 +3,22 @@
 # capabilities, no new privileges, as the pentester user. Download checksums are checked at build
 # time; this proves each tool still starts after the image is slimmed, that ZAP and the Go toolchain
 # are gone, and that the real entrypoint reaches ready in stock and contained mode.
-# Usage: containers/tool-smoke.sh <image>
+# Usage: containers/tool-smoke.sh [--no-caido] <image>
+# --no-caido is for the contained image, built with SANDBOX_CAIDO=0: Caido must be absent, and the Docker
+# entrypoint, which needs it, must refuse to start. The Docker entrypoint checks are skipped there.
 set -euo pipefail
+caido=1
+if [ "${1:-}" = --no-caido ]; then caido=0; shift; fi
 # One local image for every check: never a pull, and no retag mid-run can swap the build.
 image="$(docker image inspect --format '{{.Id}}' "${1:?usage: $0 <image>}")"
 limits=(--network none --cap-drop ALL --security-opt no-new-privileges --user 1000:1000)
 run=(docker run "${limits[@]}")
 status=0
-"${run[@]}" --rm --entrypoint bash "$image" -lc '
+"${run[@]}" --rm --env "SMOKE_CAIDO=$caido" --entrypoint bash "$image" -lc '
 set -u
 fail=0
 check() { name="$1"; shift; if out="$("$@" 2>&1)"; then echo "ok    $name"; else echo "FAIL  $name: $(echo "$out" | tail -n1)"; fail=1; fi; }
-for doc in caido-cli/NOTICE gitleaks/LICENSE opengrep/LICENSE opengrep/SOURCE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
+for doc in ${SMOKE_CAIDO:+$([ "$SMOKE_CAIDO" = 1 ] && echo caido-cli/NOTICE)} gitleaks/LICENSE opengrep/LICENSE opengrep/SOURCE trivy/LICENSE trufflehog/LICENSE trufflehog/SOURCE trufflehog/source.tar.gz uv/LICENSE-MIT uv/LICENSE-APACHE; do
     check "$doc" test -s "/usr/share/doc/$doc"
 done
 # A notice must describe the binary that ships: one whole version the tool reports, prerelease and
@@ -31,7 +35,7 @@ notice() {
         echo "FAIL  $tool notice: VERSION ${want:-missing}, binary reports $(printf "%s\n" "$out" | head -n1)"; fail=1
     fi
 }
-notice caido-cli caido-cli --version
+[ "$SMOKE_CAIDO" = 1 ] && notice caido-cli caido-cli --version
 notice gitleaks gitleaks version
 notice opengrep opengrep --version
 notice trivy trivy --version
@@ -67,7 +71,7 @@ check wapiti wapiti --version
 check opengrep opengrep --version
 check bandit bandit --version
 check jshint jshint --version
-check caido-cli caido-cli --version
+[ "$SMOKE_CAIDO" = 1 ] && check caido-cli caido-cli --version
 check jwt_tool test -x "$(command -v jwt_tool)"
 check js_snooper test -x /home/pentester/tools/JS-Snooper/js_snooper.sh
 check jsniper test -x /home/pentester/tools/jsniper.sh/jsniper.sh
@@ -76,7 +80,14 @@ check chromium chromium --version
 check python3 python3 --version
 check node node --version
 check gcc gcc --version
-check caido_api python3 -c "import caido_api"
+if [ "$SMOKE_CAIDO" = 1 ]; then
+    check caido_api python3 -c "import caido_api"
+else
+    for name in caido-cli caido_api caido_sdk_client; do
+        if command -v "$name" >/dev/null 2>&1 || python3 -c "import $name" >/dev/null 2>&1; then echo "FAIL  $name is present in a Caido-free image"; fail=1; else echo "ok    $name absent"; fi
+    done
+    if find /usr/share/doc /usr/local /opt /app -iname "*caido*" 2>/dev/null | grep -q .; then echo "FAIL  a Caido file or notice is present"; fail=1; else echo "ok    no Caido file or notice"; fi
+fi
 check "nuclei templates" test -d /home/pentester/nuclei-templates
 if command -v zaproxy >/dev/null 2>&1 || dpkg -s zaproxy >/dev/null 2>&1; then echo "FAIL  zaproxy is still installed"; fail=1; else echo "ok    zaproxy absent"; fi
 if command -v go >/dev/null 2>&1; then echo "FAIL  the Go toolchain is still installed"; fail=1; else echo "ok    go absent"; fi
@@ -173,6 +184,12 @@ refuse() {
   if ! docker logs "$id" >"$work/refusal.log" 2>&1 || ! grep -Fxq -- "$want" "$work/refusal.log"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
   echo "ok    entrypoint refused ($mode)"
 }
+if [ "$caido" = 0 ]; then
+  # No Caido, so the Docker entrypoint must stop with its own error rather than wait for a sidecar.
+  out="$(docker run "${limits[@]}" --rm "$image" 2>&1)" && rc=0 || rc=$?
+  if [ "$rc" = 2 ] && grep -qF "has no Caido" <<<"$out"; then echo "ok    entrypoint refuses without Caido"; else echo "FAIL  entrypoint did not refuse cleanly (exit $rc): $(tail -n1 <<<"$out")"; status=1; fi
+  exit $status
+fi
 boot stock none || status=1
 if boot contained trusted "${contained[@]}"; then
   # Contained mode must route through the gateway, not the in-sandbox Caido.
