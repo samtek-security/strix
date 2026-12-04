@@ -456,6 +456,68 @@ def test_a_first_header_that_is_not_a_plain_entry_has_no_owner(kind: bytes) -> N
     assert docker_client._first_entry_owner([]) is None
 
 
+class _ACLProbe:
+    def __init__(self, status: int, stderr: bytes = b"") -> None:
+        self.status = status
+        self.stderr = stderr
+        self.removed = False
+        self.started = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def wait(self, timeout: int) -> dict[str, int]:
+        assert timeout == 10
+        return {"StatusCode": self.status}
+
+    def logs(self, **kwargs: Any) -> bytes:
+        assert kwargs == {"stdout": False, "stderr": True, "tail": 1}
+        return self.stderr
+
+    def remove(self, force: bool = False) -> None:
+        self.removed = force
+
+
+@pytest.mark.parametrize(
+    ("status", "stderr", "message"),
+    [
+        (0, b"", None),
+        (1, b"/usr/local/bin\n", "/usr/local/bin carries the system.posix_acl_access POSIX ACL"),
+        (2, b"cannot inspect\n", "ACLs could not be inspected"),
+    ],
+)
+def test_launcher_directory_acl_probe_fails_closed(
+    status: int, stderr: bytes, message: str | None
+) -> None:
+    probe = _ACLProbe(status, stderr)
+    created: list[dict[str, Any]] = []
+
+    def create(**kwargs: Any) -> _ACLProbe:
+        created.append(kwargs)
+        return probe
+
+    containers = types.SimpleNamespace(create=create)
+    client = types.SimpleNamespace(containers=containers)
+
+    problem = docker_client._image_acl_problem(client, "sha256:image")
+
+    if message is None:
+        assert problem is None
+    else:
+        assert message in problem
+    assert probe.started is True
+    assert probe.removed is True
+    [kwargs] = created
+    assert kwargs["image"] == "sha256:image"
+    assert kwargs["network_disabled"] is True
+    assert kwargs["read_only"] is True
+    assert kwargs["cap_drop"] == ["ALL"]
+    assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["command"][0] == "-c"
+    assert "system.posix_acl_access" in kwargs["command"][1]
+    assert kwargs["command"][2:] == list(docker_client._WRAPPER_DIRS)
+
+
 @pytest.mark.asyncio
 async def test_a_labelled_image_without_the_wrapper_is_refused_and_its_container_removed() -> None:
     client, containers = _docker_client(contained=False)
