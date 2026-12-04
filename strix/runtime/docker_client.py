@@ -231,11 +231,12 @@ _WRAPPER_DIRS = ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr", "/")
 _DIR_BIT = 1 << 31
 
 
-def _image_dir_unsafe(container: Any, path: str) -> bool:
-    """True unless ``path`` is a directory owned by root that nobody else can write.
+def _image_dir_problem(container: Any, path: str) -> str | None:
+    """Explain why ``path`` is unsafe for the browser launch, or return None.
 
     The mode comes from the stat and the owner from the archive's first header. The agent runs as
-    1000:1000, so a directory it owns could be rewritten after this check.
+    1000:1000, so a directory it owns could be rewritten after this check and it needs the
+    other-execute bit to traverse a root-owned path.
     """
     try:
         stream, stat = container.get_archive(path, chunk_size=_TAR_BLOCK)
@@ -247,8 +248,12 @@ def _image_dir_unsafe(container: Any, path: str) -> bool:
             if close:
                 close()
     except Exception:  # noqa: BLE001 - a directory that cannot be read counts as unsafe
-        return True
-    return not mode & _DIR_BIT or bool(mode & 0o022) or uid != 0
+        return "is not a root-owned directory only root writes (cannot be inspected)"
+    if not mode & _DIR_BIT or mode & 0o022 or uid != 0:
+        return "is not a root-owned directory only root writes"
+    if not mode & 0o001:
+        return "is not traversable by sandbox user 1000:1000 (missing other-execute permission)"
+    return None
 
 
 def _require_browser_wrapper(container: Any) -> None:
@@ -268,10 +273,8 @@ def _require_browser_wrapper(container: Any) -> None:
     if hashlib.sha256(wrapper[2]).hexdigest() != _BROWSER_WRAPPER_SHA256:
         raise RuntimeError(f"{_BROWSER_WRAPPER} in the sandbox image is not the reviewed wrapper")
     for directory in _WRAPPER_DIRS:
-        if _image_dir_unsafe(container, directory):
-            raise RuntimeError(
-                f"{directory} in the sandbox image is not a root-owned directory only root writes"
-            )
+        if problem := _image_dir_problem(container, directory):
+            raise RuntimeError(f"{directory} in the sandbox image {problem}")
     chromium = _image_file(container, "/usr/bin/chromium", 0)
     if chromium is None or not chromium[0] & 0o001 or chromium[0] & 0o022 or chromium[1] != 0:
         raise RuntimeError(
