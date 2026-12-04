@@ -265,6 +265,11 @@ def _image_dir_problem(container: Any, path: str) -> str | None:
         return (
             "is not traversable by sandbox user 1000:1000 (missing applicable execute permission)"
         )
+    if gid == 1000 and not mode & 0o001:
+        return (
+            "is not provably traversable by sandbox user 1000:1000 "
+            "(group-only access may be denied by an extended ACL)"
+        )
     return None
 
 

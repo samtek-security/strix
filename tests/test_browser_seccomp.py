@@ -408,15 +408,20 @@ def test_a_root_owned_0700_launcher_directory_is_refused(directory: str) -> None
         docker_client._require_browser_wrapper(_Image(files))
 
 
-@pytest.mark.parametrize(("mode", "passes"), [(0o741, False), (0o750, True)])
-def test_traversal_uses_the_sandbox_users_group_permissions(mode: int, passes: bool) -> None:
+@pytest.mark.parametrize(("mode", "message"), [(0o741, "execute permission"), (0o750, "ACL")])
+def test_group_only_traversal_is_refused_when_effective_access_is_unknown(
+    mode: int, message: str
+) -> None:
     files = {**GOOD, "/usr/local/bin": (1 << 31 | mode, b"", 0, 1000)}
 
-    if passes:
+    with pytest.raises(RuntimeError, match=message):
         docker_client._require_browser_wrapper(_Image(files))
-    else:
-        with pytest.raises(RuntimeError, match="missing applicable execute permission"):
-            docker_client._require_browser_wrapper(_Image(files))
+
+
+def test_group_owned_path_with_group_and_other_traversal_passes() -> None:
+    files = {**GOOD, "/usr/local/bin": (1 << 31 | 0o751, b"", 0, 1000)}
+
+    docker_client._require_browser_wrapper(_Image(files))
 
 
 def test_the_owner_comes_from_the_first_header_and_only_one_block_is_read() -> None:
