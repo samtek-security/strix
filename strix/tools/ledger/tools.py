@@ -237,8 +237,9 @@ def _exc_match() -> tuple[type[Exception], ...]:
 
 # Issuance is held. A tag is recognised by its field name or its typed prefix; a bare
 # 64-hex value is indistinguishable from a verdict digest, which the broker echoes back.
-# A structured field name (an object key or a header name) is refused on any spelling.
-_TAG_FIELD_NAME = re.compile(r"execution[\s_-]?tag", re.I)
+# A structured field name (an object key or a header name) is refused on any spelling of the
+# tag name and on the typed prefix.
+_TAG_FIELD_NAME = re.compile(r"rtag1_|execution[\s_-]?tag", re.I)
 # In text, the typed prefix and the identifier spellings (execution_tag, Execution-Tag) are refused.
 # The spaced words "execution tag" are ordinary prose unless an assignment follows them.
 _TAG_IN_TEXT = re.compile(

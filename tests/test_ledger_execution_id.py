@@ -353,6 +353,9 @@ def test_ordinary_text_that_mentions_execution_tagging_is_allowed(text):
         pytest.param({"notice": '"execution tag": "opaque-fixture"'}, id="quoted-spaced"),
         pytest.param({"notice": "execution_tag=opaque-fixture"}, id="identifier-query"),
         pytest.param({"Execution Tag": "opaque-fixture"}, id="spaced-key"),
+        pytest.param({"cases": [], "rtag1_" + SYNTHETIC_TAG: 1}, id="typed-key"),
+        pytest.param({"cases": [{"rtag1_abcdef": "x"}]}, id="nested-typed-key"),
+        pytest.param({"notice": '{"rtag1_abcdef": 1}'}, id="serialized-typed-key"),
         pytest.param({"cases": [{"execution-tag": "opaque-fixture"}]}, id="nested-key"),
         pytest.param({"notice": '{"execution tag": "opaque-fixture"}'}, id="serialized-spaced-key"),
         pytest.param({"notice": '{"execution\\u0020tag": "opaque-fixture"}'}, id="escaped-space"),
@@ -397,3 +400,8 @@ def test_listing_and_reconciliation_accept_a_signed_cursor_beside_ordinary_text(
     )
     assert listed["success"] is True
     assert listed["next_cursor"] == signed
+
+
+def test_a_typed_prefix_in_a_cursor_payload_key_is_refused():
+    assert not ledger._safe_broker_reply({"next_cursor": _cursor('{"rtag1_zzz":"x"}')})
+    assert not ledger._safe_broker_reply({"next_cursor": _cursor('{"after":{"rtag1_zzz":1}}')})
