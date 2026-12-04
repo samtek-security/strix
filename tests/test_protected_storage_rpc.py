@@ -7,6 +7,9 @@ import sqlite3
 from contextlib import closing
 
 import pytest
+from agents.models.chatcmpl_converter import Converter
+from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageToolCall
+from openai.types.chat.chat_completion_message_tool_call import Function
 
 from strix.core.protected_storage_rpc import ProtectedStorageAdapter, StorageUnavailableError
 from strix.core.sealed_state import protect_state
@@ -316,3 +319,22 @@ async def test_deeply_nested_provider_data_is_refused():
     reply = [{"type": "reasoning", "id": "x", "summary": [], "provider_data": deep}]
     with pytest.raises(StorageUnavailableError):
         await ProtectedStorageAdapter(_Reply(reply)).get_items()
+
+
+async def test_items_built_by_the_sdk_converter_survive_a_read(writer):
+    # The next SDK bump that changes what the converter attaches fails here, not in a session.
+    message = ChatCompletionMessage(
+        role="assistant",
+        content="hello",
+        tool_calls=[
+            ChatCompletionMessageToolCall(
+                id="call_1", type="function", function=Function(name="tool", arguments="{}")
+            )
+        ],
+    )
+    built = Converter.message_to_output_items(message, provider_data=_META)
+    items = [item.model_dump(exclude_unset=True) for item in built]
+    assert {item["type"] for item in items} == {"message", "function_call"}
+    storage = ProtectedStorageAdapter(Channel(writer))
+    await storage.add_items(items)
+    assert await storage.get_items() == items

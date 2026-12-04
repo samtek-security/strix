@@ -377,7 +377,7 @@ class _PooledConnectionSession(SQLiteSession):
         return [item for _, item in deliveries]
 
     async def insert_protected_deliveries(
-        self, items: list[TResponseInputItem], message_ids: list[str | None]
+        self, items: list[TResponseInputItem], message_ids: list[str]
     ) -> list[tuple[str, TResponseInputItem]]:
         """Return committed IDs with their redacted items for the writer's RPC reply."""
         sealer = self._session_sealer()
