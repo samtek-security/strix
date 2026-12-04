@@ -107,6 +107,46 @@ def test_temporary_and_home_directories_are_searched_too(tree, path):
     assert _run(tree).returncode == 1
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/.venv/lib/python3.13/site-packages/pkg-1.0.dist-info/LICENSE",
+        "usr/lib/node_modules/pkg/NOTICE.md",
+        "opt/vendor/COPYING",
+    ],
+)
+def test_a_notice_outside_the_docs_directory_that_names_caido_fails(tree, path):
+    target = tree / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("Portions from Caido.\n")
+    result = _run(tree)
+    assert result.returncode == 1
+    assert path in result.stderr
+
+
+def test_a_package_name_past_the_first_twenty_header_lines_still_fails(tree):
+    meta = tree / "app/lib/site-packages/renamed-1.0.dist-info/METADATA"
+    meta.parent.mkdir(parents=True)
+    filler = "".join(f"Classifier: Topic :: Example {i}\n" for i in range(30))
+    meta.write_text(
+        "Metadata-Version: 2.1\n" + filler + "Name: caido-sdk-client\n\nA description.\n"
+    )
+    assert _run(tree).returncode == 1
+
+
+def test_a_description_that_mentions_caido_after_the_header_does_not_fail_by_itself(tree):
+    meta = tree / "app/lib/site-packages/other-1.0.dist-info/METADATA"
+    meta.parent.mkdir(parents=True)
+    meta.write_text("Metadata-Version: 2.1\nName: other\n\nCompared with Caido tooling.\n")
+    assert _run(tree).returncode == 0
+
+
+def test_a_variant_value_other_than_zero_or_one_stops_the_build():
+    assert "SANDBOX_CAIDO must be 0 or 1" in DOCKERFILE
+    check = DOCKERFILE.index('case "$SANDBOX_CAIDO" in 0|1)')
+    assert check < DOCKERFILE.index('[ "$SANDBOX_CAIDO" = 1 ] || exit 0')
+
+
 def test_a_missing_root_is_an_error_not_a_pass(tmp_path):
     result = _run(tmp_path / "missing")
     assert result.returncode != 0

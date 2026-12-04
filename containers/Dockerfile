@@ -352,6 +352,7 @@ ARG SANDBOX_CAIDO=1
 ARG CAIDO_VERSION=0.56.0
 # Checksums from https://caido.download/releases/v0.56.0/*.tar.gz.sha256 (match nixpkgs SRI).
 RUN set -eux; \
+    case "$SANDBOX_CAIDO" in 0|1) ;; *) echo "SANDBOX_CAIDO must be 0 or 1, not '$SANDBOX_CAIDO'" >&2; exit 1 ;; esac; \
     [ "$SANDBOX_CAIDO" = 1 ] || exit 0; \
     ARCH="$(uname -m)"; \
     case "$ARCH" in \

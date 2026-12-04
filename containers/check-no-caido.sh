@@ -26,16 +26,20 @@ if [ -r var/lib/dpkg/status ]; then
 fi
 meta="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
     -o \( -name METADATA -o -name PKG-INFO \) -print 2>/dev/null | while read -r f; do
-        if sed -n '1,20p' "$f" | grep -iq '^Name:.*caido'; then echo "$f"; fi
+        # The header runs to the first blank line; the description after it is not a name.
+        if awk '/^\r?$/ { exit } tolower($0) ~ /^name:.*caido/ { found = 1 } END { exit !found }' "$f"; then echo "$f"; fi
     done)"
 [ -z "$meta" ] || add "Python distributions: $meta"
 
-# Notices and documentation, except this fork's own.
-if [ -d usr/share/doc ]; then
-    docs="$(grep -rIil caido usr/share/doc 2>/dev/null | grep -vx 'usr/share/doc/samtek-strix/NOTICE.CHANGES' || true)"
-    [ -z "$docs" ] || add "documentation mentioning Caido:
+# Notices and documentation, wherever they sit: the installed docs, and a licence or notice file a
+# Python or Node package ships. Only this fork's NOTICE.CHANGES may name Caido.
+docs="$( { [ ! -d usr/share/doc ] || grep -rIil caido usr/share/doc 2>/dev/null || true
+    find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
+        -o -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
+        -exec grep -Iil caido {} + 2>/dev/null | sed 's#^\./##' || true
+    } | sort -u | grep -vx 'usr/share/doc/samtek-strix/NOTICE.CHANGES' || true)"
+[ -z "$docs" ] || add "notices or documentation mentioning Caido:
 $docs"
-fi
 
 if [ -n "$found" ]; then
     echo "check-no-caido: the image still carries Caido:" >&2
