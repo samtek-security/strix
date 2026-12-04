@@ -12,6 +12,7 @@
 #   trufflehog-source-bundle.sh build <dir>     download the source and every pinned module into a new <dir>
 #   trufflehog-source-bundle.sh verify <dir>    recheck a built bundle against the pins, offline
 #   trufflehog-source-bundle.sh rebuild <dir> <out>   build the binary from a verified bundle, offline, and check its version
+#   trufflehog-source-bundle.sh compare-headers <rebuilt> <assembled>   compare the two ELF file headers
 #   trufflehog-source-bundle.sh repin <go version>    print a MANIFEST for the version and digest in the Dockerfile
 #
 # Every mode runs check first, so a version bump that misses any pin fails before anything ships.
@@ -109,7 +110,7 @@ linked() {
         # verified, so each attempt starts further along. Three failures in a row stop the build.
         try=1
         until out="$(cd "$src" && GOMODCACHE="$cache" GOPROXY="$proxy" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local GOWORK=off \
-            GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+            GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 \
             go list -deps -f '{{with .Module}}{{if not .Main}}{{if .Replace}}{{.Replace.Path}} {{.Replace.Version}}{{else}}{{.Path}} {{.Version}}{{end}}{{end}}{{end}}' .)"; do
             [ "$try" -lt 3 ] || die "go list failed for linux/$arch"
             try=$((try + 1))
@@ -154,7 +155,7 @@ assembly() {
     echo
     echo "  mkdir trufflehog && tar -xzf source/trufflehog-$version.tar.gz -C trufflehog --strip-components=1"
     echo "  cd trufflehog"
-    echo "  GOOS=linux GOARCH=amd64 GOWORK=off GONOPROXY=none GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
+    echo "  GOAMD64=v1 GOOS=linux GOARCH=amd64 GOWORK=off GONOPROXY=none GOPROXY=file://\$PWD/../modules GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=0 \\"
     echo "    go build -ldflags \"$(ldflags)\" ."
     echo
     echo "GOWORK=off keeps a go.work file in a parent directory from changing the module set."
@@ -198,7 +199,11 @@ verify() {
     cmp -s "$manifest" "$dir/MANIFEST" || die "$dir/MANIFEST differs from the pinned MANIFEST"
     cmp -s "$notices/LICENSE" "$dir/LICENSE" || die "$dir/LICENSE differs from the shipped notice"
     cmp -s "$notices/SOURCE" "$dir/SOURCE" || die "$dir/SOURCE differs from the shipped notice"
-    cmp -s <(assembly) "$dir/ASSEMBLE" || die "$dir/ASSEMBLE does not match the MANIFEST"
+    if ! cmp -s <(assembly) "$dir/ASSEMBLE"; then
+        # The first 3.99.2 bundles shipped before the amd64 baseline was explicit.
+        [ "$version" = 3.99.2 ] && cmp -s <(assembly | sed 's/^  GOAMD64=v1 GOOS=/  GOOS=/') "$dir/ASSEMBLE" \
+            || die "$dir/ASSEMBLE does not match the MANIFEST"
+    fi
     archive="$dir/source/trufflehog-$version.tar.gz"
     filecheck "$source_sha" "$archive" || die "source/trufflehog-$version.tar.gz is missing or does not match its pinned checksum"
     list=""
@@ -289,7 +294,7 @@ rebuild() (
     mkdir "$work/src"
     unpack_source "$bundle/source/trufflehog-$version.tar.gz" "$work/src"
     (cd "$work/src" && GOMODCACHE="$work/mod" GOPROXY="file://$bundle/modules" GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local GOWORK=off \
-        GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+        GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 \
         go build -ldflags "$(ldflags)" -o "$work/trufflehog" .) || die "the offline build failed"
     reported="$("$work/trufflehog" --version 2>&1)" || die "the rebuilt binary does not run"
     [ "$reported" = "trufflehog $version" ] || die "the rebuilt binary reports '$reported', not 'trufflehog $version'"
@@ -297,6 +302,18 @@ rebuild() (
     [ ! -e "$work/trufflehog" ] || die "$out appeared during the build; nothing was written"
     echo "rebuilt $tag: $out reports '$reported'"
 )
+
+# ELF headers describe the target and layout; GOAMD64 itself is a Go build setting.
+compare_headers() {
+    local rebuilt assembled
+    # readelf treats @paths as a response file even after --. Pass literal pathnames.
+    set -- "${1/#@/.\/@}" "${2/#@/.\/@}"
+    rebuilt="$(LC_ALL=C readelf -hW -- "$1")" || die "cannot read the ELF header of $1"
+    assembled="$(LC_ALL=C readelf -hW -- "$2")" || die "cannot read the ELF header of $2"
+    [[ "$rebuilt" == "ELF Header:"* ]] || die "expected a single ELF file: $1"
+    [[ "$assembled" == "ELF Header:"* ]] || die "expected a single ELF file: $2"
+    [ "$rebuilt" = "$assembled" ] || die "ELF headers differ: $1 and $2"
+}
 
 repin() (
     toolchain="$1"
@@ -343,6 +360,7 @@ case "${1:-}" in
     build) build "${2:?usage: $0 build <dir>}" ;;
     verify) verify "${2:?usage: $0 verify <dir>}" ;;
     rebuild) rebuild "${2:?usage: $0 rebuild <bundle dir> <output binary>}" "${3:?usage: $0 rebuild <bundle dir> <output binary>}" ;;
+    compare-headers) compare_headers "${2:?usage: $0 compare-headers <rebuilt> <assembled>}" "${3:?usage: $0 compare-headers <rebuilt> <assembled>}" ;;
     repin) repin "${2:?usage: $0 repin <go version, such as go1.27.1>}" ;;
-    *) die "usage: $0 check|tag|pins|build <dir>|verify <dir>|rebuild <dir> <out>|repin <go version>" ;;
+    *) die "usage: $0 check|tag|pins|build <dir>|verify <dir>|rebuild <dir> <out>|compare-headers <rebuilt> <assembled>|repin <go version>" ;;
 esac
