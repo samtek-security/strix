@@ -59,7 +59,8 @@ class _Gateway:
 
 
 async def _promote(
-    client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control_id: str | None = None
+    client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control_id: str | None = None,
+    anonymous_id: str | None = None, error_id: str | None = None,
 ) -> tuple[dict, ReportState]:
     monkeypatch.chdir(tmp_path)  # ReportState writes recon_runs/ under the current directory
     ex.hydrate_queue_from_disk(tmp_path)
@@ -79,6 +80,8 @@ async def _promote(
         "status": "exploited",
         "caido_request_id": _ID,
         "control_request_id": control_id,
+        "anonymous_request_id": anonymous_id,
+        "error_request_id": error_id,
         "impact": "I",
         "technical_analysis": "TA",
         "poc_script_code": "curl x",
@@ -101,6 +104,48 @@ async def _promote(
     finally:
         set_global_report_state(None)
     return json.loads(out), rs
+
+
+@pytest.mark.asyncio
+async def test_promotion_records_explicit_reach_capture_roles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anonymous = "gw-0123456789ab-" + "c" * 32
+    error = "gw-0123456789ab-" + "d" * 32
+
+    class ThreeCaptures(_Gateway):
+        async def capture_exists(self, request_id: str) -> bool:
+            return request_id in {_ID, anonymous, error}
+
+    out, state = await _promote(
+        ThreeCaptures(verified=True), tmp_path, monkeypatch,
+        anonymous_id=anonymous, error_id=error,
+    )
+    assert out["verdict"] == "exploited", out
+    report = state.vulnerability_reports[0]
+    assert report["http_exchange_ids"] == [_ID, anonymous, error]
+    assert report["reach_capture_roles"] == {
+        "operation": _ID,
+        "anonymous_baseline": anonymous,
+        "error_baseline": error,
+    }
+
+
+@pytest.mark.asyncio
+async def test_promotion_refuses_partial_or_duplicate_reach_roles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anonymous = "gw-0123456789ab-" + "c" * 32
+    out, state = await _promote(
+        _Gateway(verified=True), tmp_path, monkeypatch, anonymous_id=anonymous,
+    )
+    assert not out["success"] and not state.vulnerability_reports
+
+    out, state = await _promote(
+        _Gateway(verified=True), tmp_path, monkeypatch,
+        anonymous_id=anonymous, error_id=anonymous,
+    )
+    assert not out["success"] and not state.vulnerability_reports
 
 
 @pytest.mark.asyncio

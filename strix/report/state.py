@@ -101,6 +101,7 @@ UPDATABLE_REPORT_FIELDS = frozenset(
         "proof_signal",
         "auth_role",
         "authz_bypass",
+        "reach_capture_roles",
         "proof_status",
         "proof_status_reason",
         "proof_source",
@@ -130,6 +131,7 @@ MERGEABLE_PROOF_FIELDS = frozenset(
         "proof_signal",
         "auth_role",
         "authz_bypass",
+        "reach_capture_roles",
     }
 )
 
@@ -147,7 +149,7 @@ _CAPTURE_FIELDS = ("capture_integrity_sha256", "captured_at")
 
 # What a retest compares a replay against. The three describe one proof: they are written
 # together, with the signal, and none of them outlives it.
-_PROOF_BOUND_FIELDS = ("proof_signal", "auth_role", "authz_bypass")
+_PROOF_BOUND_FIELDS = ("proof_signal", "auth_role", "authz_bypass", "reach_capture_roles")
 
 _LOWERCASE_REPORT_FIELDS = frozenset({"severity", "confidence", "fix_effort"})
 
@@ -171,7 +173,7 @@ _DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "proof_status": ("proof_source", "capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
     # The hash and capture time belong to the cited capture, so a revision that replaces the
     # ids and carries no new hash leaves none behind.
-    "http_exchange_ids": ("capture_integrity_sha256", "captured_at", *_CAPTURE_CLAIM),
+    "http_exchange_ids": ("capture_integrity_sha256", "captured_at", "reach_capture_roles", *_CAPTURE_CLAIM),
 }
 
 
@@ -492,6 +494,7 @@ class ReportState:
         evidence_source: str | None = None,
         queue_item_id: str | None = None,
         promotion_exchange_ids: list[str] | None = None,
+        reach_capture_roles: dict[str, str] | None = None,
         suspected_duplicate_of: str | None = None,
         agent_id: str | None = None,
         agent_name: str | None = None,
@@ -585,6 +588,8 @@ class ReportState:
                 report["promotion_exchange_ids"] = list(
                     promotion_exchange_ids or http_exchange_ids or []
                 )
+                if reach_capture_roles:
+                    report["reach_capture_roles"] = dict(reach_capture_roles)
             elif proof_status:
                 report["proof_origin"] = "direct"
             if suspected_duplicate_of:

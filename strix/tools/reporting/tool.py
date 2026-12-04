@@ -1324,6 +1324,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     evidence_source: str | None = None,
     queue_item_id: str | None = None,
     promotion_exchange_ids: list[str] | None = None,
+    reach_capture_roles: dict[str, str] | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
@@ -1372,6 +1373,16 @@ async def _do_create(  # noqa: PLR0911, PLR0915
         http_exchange_ids
     )
     errors.extend(http_exchange_errors)
+    if reach_capture_roles is not None:
+        expected_roles = {"operation", "anonymous_baseline", "error_baseline"}
+        if (
+            not isinstance(reach_capture_roles, dict)
+            or set(reach_capture_roles) != expected_roles
+            or not all(isinstance(value, str) and value in (normalized_http_exchange_ids or [])
+                       for value in reach_capture_roles.values())
+            or len(set(reach_capture_roles.values())) != 3
+        ):
+            errors.append("reach_capture_roles must map the three reach roles to distinct cited exchange ids")
     proof_signal, signal_errors = normalize_proof_signal(proof_signal)
     auth_role, role_errors = normalize_auth_role(auth_role)
     errors.extend(signal_errors + role_errors)
@@ -1469,6 +1480,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
                     "proof_status_reason": proof_status_reason,
                     "proof_source": proof_source,
                     "http_exchange_ids": normalized_http_exchange_ids,
+                    "reach_capture_roles": reach_capture_roles,
                     "evidence": evidence,
                     "poc_description": poc_description,
                     "poc_script_code": poc_script_code,
@@ -1519,6 +1531,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             evidence_source=evidence_source,
             queue_item_id=queue_item_id,
             promotion_exchange_ids=promotion_exchange_ids,
+            reach_capture_roles=reach_capture_roles,
             suspected_duplicate_of=suspected_duplicate_of,
             agent_id=agent_id if isinstance(agent_id, str) else None,
             agent_name=agent_name if isinstance(agent_name, str) else None,
