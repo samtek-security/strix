@@ -22,6 +22,10 @@ import pytest
         ("marker-then-stopped", 1),
         ("partial-then-stopped", 1),
         ("token-then-stopped", 0),
+        ("token-then-stopping", 0),
+        ("token-then-stopping-slowly", 1),
+        ("token-then-running", 1),
+        ("partial-then-stopping", 1),
         ("zero-exit", 1),
         ("invalid-exit", 1),
         ("missing-log", 1),
@@ -54,12 +58,22 @@ docker() {
   case "$1" in
     inspect)
       case "$scenario" in
-        running) echo "running 0"; return ;;
+        running|live-probe-error) echo "running 0"; return ;;
         last-poll-exit) if [ "$ticks" -lt 60 ]; then echo "running 0"; return; fi ;;
         unknown-state) echo "dead 1"; return ;;
         inspect-error) touch "$work/exited"; echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
         marker-then-stopped|partial-then-stopped|token-then-stopped) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
+        token-then-stopping*|partial-then-stopping|token-then-running)
+          if [ -e "$work/exec-failed" ]; then
+            n=$(($(cat "$work/lag" 2>/dev/null || echo 0) + 1)); echo "$n" >"$work/lag"
+            case "$scenario" in
+              token-then-running) echo "running 0"; return ;;
+              token-then-stopping-slowly) if [ "$n" -le 6 ]; then echo "running 0"; return; fi ;;
+              *) if [ "$n" -le 2 ]; then echo "running 0"; return; fi ;;
+            esac
+            echo "exited 1"; return
+          fi ;;
         stopped-during-probe*) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
         zero-exit-during-probe) if [ -e "$work/exited" ]; then echo "exited 0"; return; fi ;;
         invalid-exit) echo "exited unknown"; return ;;
@@ -80,6 +94,8 @@ docker() {
         stopped-during-probe-late-marker) touch "$work/exited" "$work/late"; return 1 ;;
         stopped-during-probe*|zero-exit-during-probe) touch "$work/exited"; return 1 ;;
         token-then-stopped) echo "$8"; touch "$work/exited"; return 1 ;;
+        token-then-stopping*|token-then-running) echo "$8"; touch "$work/exec-failed" "$work/exited"; return 1 ;;
+        partial-then-stopping) printf abs; touch "$work/exec-failed" "$work/exited"; return 1 ;;
         partial-then-stopped) printf pres; touch "$work/exited"; return 1 ;;
         marker-then-stopped) echo present; touch "$work/exited"; return 1 ;;
         transient-marker) touch "$work/recon-agent-ready" ;;

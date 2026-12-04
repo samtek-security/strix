@@ -125,7 +125,7 @@ boot() {
 refuse() {
   mode="$1"; files="$2"; want="$3"
   if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
-  local state marker_dir poll absent observation
+  local state marker_dir poll retry absent observation
   marker_dir="$(mktemp -d "$work/marker.XXXXXX")" || return 1
   absent="absent:$id:${marker_dir##*/}"
   for ((poll=0; poll<=60; poll++)); do
@@ -143,6 +143,17 @@ refuse() {
       # A probe that printed anything before it failed saw the marker or an unknown state: refuse it.
       if [[ -n "$observation" && "$observation" != "$absent" ]]; then echo "FAIL  entrypoint ($mode): the failed probe printed output"; return 1; fi
       state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
+      # docker can interrupt the exec after the complete absence token while inspect still reports the
+      # container running. That is a stop in progress, so look again a bounded number of times; a
+      # container that stays running, or a probe that printed anything else, still fails.
+      if [[ "$observation" == "$absent" ]]; then
+        retry=0
+        while [[ "$state" == "running 0" ]] && ((retry < 5)); do
+          retry=$((retry + 1))
+          sleep 1
+          state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
+        done
+      fi
       if [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then break; fi
       echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1
     }
