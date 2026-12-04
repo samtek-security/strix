@@ -321,23 +321,88 @@ def test_helper_start_error_fails_closed_too(
 def test_capture_setup_error_leaves_no_staged_volume(
     fake_docker: _FakeDocker, files: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken_token(_secret: str, _scan_id: str) -> str:
+    def broken_token(_scan_id: str) -> str:
         raise RuntimeError("token generation failed")
 
     package = types.ModuleType("recon_engine.backends.capture_token")
-    package.capture_capability_token = broken_token  # type: ignore[attr-defined]
+    package.CaptureSecretMissing = ValueError  # type: ignore[attr-defined]
+    package.capture_token_for = broken_token  # type: ignore[attr-defined]
     for name in ("recon_engine", "recon_engine.backends"):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.setitem(sys.modules, "recon_engine.backends.capture_token", package)
     monkeypatch.setenv("RECON_GATEWAY_CAPTURE", "1")
-    monkeypatch.setenv("RECON_SESSION_SECRET", "s" * 32)
+    monkeypatch.setenv("RECON_CAPTURE_TOKEN_KEY", "c" * 32)
+    monkeypatch.delenv("RECON_SESSION_SECRET", raising=False)
 
     with pytest.raises(RuntimeError, match="token generation failed"):
         _start(files[0])
 
     assert fake_docker.helper_calls == []
     assert fake_docker.gateway_calls == []
-    assert not any(v.name.startswith("recon-gwstage-") for v in fake_docker.volumes_made)
+    assert fake_docker.networks_made == []
+    assert fake_docker.volumes_made == []
+
+
+def test_capture_uses_the_engine_capture_key_without_the_session_secret(
+    fake_docker: _FakeDocker, files: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def capture_token_for(scan_id: str) -> str:
+        assert os.environ["RECON_CAPTURE_TOKEN_KEY"] == "c" * 32
+        assert "RECON_SESSION_SECRET" not in os.environ
+        seen.append(scan_id)
+        return f"token-for-{scan_id}"
+
+    package = types.ModuleType("recon_engine.backends.capture_token")
+    package.CaptureSecretMissing = ValueError  # type: ignore[attr-defined]
+    package.capture_token_for = capture_token_for  # type: ignore[attr-defined]
+    for name in ("recon_engine", "recon_engine.backends"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "recon_engine.backends.capture_token", package)
+    monkeypatch.setenv("RECON_GATEWAY_CAPTURE", "1")
+    monkeypatch.setenv("RECON_CAPTURE_TOKEN_KEY", "c" * 32)
+    monkeypatch.delenv("RECON_SESSION_SECRET", raising=False)
+
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start(files[0], scan_id="eng-capture-1")
+
+    assert seen == ["eng-capture-1"]
+    (gateway,) = fake_docker.gateway_calls
+    assert gateway["environment"]["RECON_CAPTURE_TOKEN"] == f"token-for-{seen[0]}"
+
+
+def test_capture_refuses_without_the_capture_key_even_with_a_session_secret(
+    fake_docker: _FakeDocker, files: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class CaptureSecretMissing(ValueError):  # noqa: N818  # Matches the Recon engine API.
+        pass
+
+    called = False
+
+    def capture_token_for(_scan_id: str) -> str:
+        nonlocal called
+        called = True
+        return "session-secret-fallback-token"
+
+    package = types.ModuleType("recon_engine.backends.capture_token")
+    package.CaptureSecretMissing = CaptureSecretMissing  # type: ignore[attr-defined]
+    package.capture_token_for = capture_token_for  # type: ignore[attr-defined]
+    for name in ("recon_engine", "recon_engine.backends"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "recon_engine.backends.capture_token", package)
+    monkeypatch.setenv("RECON_GATEWAY_CAPTURE", "1")
+    monkeypatch.delenv("RECON_CAPTURE_TOKEN_KEY", raising=False)
+    monkeypatch.setenv("RECON_SESSION_SECRET", "s" * 32)
+
+    with pytest.raises(RuntimeError, match="capture token key is missing"):
+        _start(files[0], scan_id="eng-capture-1")
+
+    assert not called
+    assert fake_docker.helper_calls == []
+    assert fake_docker.gateway_calls == []
+    assert fake_docker.networks_made == []
+    assert fake_docker.volumes_made == []
 
 
 def test_worker_side_checks_are_not_loosened(
