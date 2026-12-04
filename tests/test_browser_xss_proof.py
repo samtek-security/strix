@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import types
 from typing import TYPE_CHECKING, Any
@@ -11,6 +12,7 @@ import pytest
 from agents.tool_context import ToolContext
 
 from strix.report.state import ReportState, set_global_report_state
+from strix.report.writer import render_evidence_lines
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation import xss_proof
 from strix.tools.reporting.tool import create_vulnerability_report
@@ -56,6 +58,25 @@ class _Browser:
         if argv[-2:] == ("get", "title"):
             return _Result(self.title)
         return _Result()
+
+
+class _BlockingBrowser(_Browser):
+    def __init__(self, titles: list[str]) -> None:
+        super().__init__()
+        self.titles = titles
+        self.open_calls = 0
+        self.first_opened = asyncio.Event()
+        self.release_first = asyncio.Event()
+
+    async def exec(self, *argv: str, **kwargs: Any) -> _Result:
+        command = " ".join(argv)
+        if " open " in f" {command} ":
+            self.open_calls += 1
+            if self.open_calls == 1:
+                self.first_opened.set()
+                await self.release_first.wait()
+            self.title = self.titles[self.open_calls - 1]
+        return await super().exec(*argv, **kwargs)
 
 
 class _Capture:
@@ -214,6 +235,31 @@ async def test_wrong_final_origin_and_missing_screenshot_never_prove() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("state")
+async def test_concurrent_observations_serialize_the_shared_browser_session() -> None:
+    first = await _prepare()
+    second = await _prepare()
+    browser = _BlockingBrowser(
+        [
+            xss_proof._proofs[first["proof_id"]]["expected_title"],
+            xss_proof._proofs[second["proof_id"]]["expected_title"],
+        ]
+    )
+
+    first_task = asyncio.create_task(_observe(first["proof_id"], browser))
+    await browser.first_opened.wait()
+    second_task = asyncio.create_task(_observe(second["proof_id"], browser))
+    await asyncio.sleep(0)
+    assert browser.open_calls == 1
+
+    browser.release_first.set()
+    first_result, second_result = await asyncio.gather(first_task, second_task)
+    assert first_result["success"] is True
+    assert second_result["success"] is True
+    assert browser.open_calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
 async def test_attestation_survives_resume_and_is_bound_and_single_use(tmp_path: Path) -> None:
     prepared = await _prepare()
     marker = xss_proof._proofs[prepared["proof_id"]]["expected_title"]
@@ -240,6 +286,26 @@ async def test_capture_without_browser_proof_is_a_lead(state: ReportState) -> No
 
 
 @pytest.mark.asyncio
+async def test_descriptive_cwe79_requires_browser_proof_for_other_queue_classes(
+    state: ReportState,
+) -> None:
+    state.agent_class_keys["agent-other"] = "sqli"
+    exploitation._queue["q-0001"]["class_key"] = "sqli"
+    out = await exploitation.promote_finding.on_invoke_tool(
+        _ctx("agent-other", "promote_finding", caido_client=_Capture()),
+        json.dumps(
+            _promote_args(
+                cwe="CWE-79 (Improper Neutralization of Input During Web Page Generation)"
+            )
+        ),
+    )
+
+    result = json.loads(out)
+    assert result["verdict"] == "lead"
+    assert result["reason"].startswith("browser_proof_failed:")
+
+
+@pytest.mark.asyncio
 async def test_browser_proof_and_capture_validate_once(state: ReportState) -> None:
     prepared = await _prepare()
     proof = xss_proof._proofs[prepared["proof_id"]]
@@ -256,6 +322,17 @@ async def test_browser_proof_and_capture_validate_once(state: ReportState) -> No
     assert report["proof_status"] == "exploited"
     assert "Browser execution proof:" in report["evidence"]
     assert xss_proof._proofs[prepared["proof_id"]]["consumed"] is True
+
+    rendered = "\n".join(render_evidence_lines(report["evidence"]))
+    response = rendered.partition("**Response**")[2].partition("**Browser execution proof**")[0]
+    browser_block = rendered.partition("**Browser execution proof**")[2].partition(
+        "**Screenshots**"
+    )[0]
+    assert "Final route:" not in response
+    assert "Exact observed title:" not in response
+    assert "Final route:" in browser_block
+    assert "Exact observed title:" in browser_block
+    assert "**Screenshots**" in rendered
 
 
 @pytest.mark.asyncio
@@ -274,7 +351,9 @@ async def test_browser_proof_without_a_capture_is_still_a_lead(state: ReportStat
 
 
 @pytest.mark.asyncio
-async def test_direct_cwe79_report_cannot_bypass_queue_proof(state: ReportState) -> None:
+async def test_direct_descriptive_cwe79_report_cannot_bypass_queue_proof(
+    state: ReportState,
+) -> None:
     args = {
         "title": "DOM XSS",
         "description": "Query reaches innerHTML.",
@@ -293,11 +372,11 @@ async def test_direct_cwe79_report_cannot_bypass_queue_proof(state: ReportState)
         "cvss_breakdown": _CVSS,
         "endpoint": "/render",
         "method": "GET",
-        "cwe": "CWE-79",
+        "cwe": "CWE-79 (Improper Neutralization of Input During Web Page Generation)",
         "http_exchange_ids": [_CAPTURE],
     }
     out = await create_vulnerability_report.on_invoke_tool(
-        _ctx("agent-xss", "create_vulnerability_report", caido_client=_Capture()),
+        _ctx("agent-other", "create_vulnerability_report", caido_client=_Capture()),
         json.dumps(args),
     )
     assert json.loads(out)["proof_status"] == "lead"
