@@ -1,3 +1,4 @@
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 # recon-chromium.json
 
 Seccomp profile for the Docker agent container. Chromium's own sandbox needs user namespaces,
