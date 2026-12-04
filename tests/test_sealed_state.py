@@ -628,3 +628,27 @@ async def test_stop_during_failed_protected_delivery_settles_and_preserves_mail(
         assert saved["pending_counts"]["child"] == 1
         assert [m["content"] for m in saved["mailboxes"]["child"]] == ["queued"]
         session.close()
+
+
+async def test_pop_that_fails_the_callers_check_keeps_the_record(tmp_path):
+    canary = "operator question canary 55012"
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-pop"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": canary}])
+
+        def refuse(item):
+            assert item["content"] == canary
+            raise ValueError("the caller's check refused the record")
+
+        with pytest.raises(ValueError, match="refused the record"):
+            await session.pop_item(validate=refuse)
+        assert [item["content"] for item in await session.get_items()] == [canary]
+
+        seen = []
+        popped = await session.pop_item(validate=seen.append)
+        assert popped["content"] == canary and seen == [popped]
+        assert await session.get_items() == []
+        assert await session.pop_item(validate=seen.append) is None
+        assert len(seen) == 1
+        session.close()

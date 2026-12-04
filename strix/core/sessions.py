@@ -263,10 +263,20 @@ class _PooledConnectionSession(SQLiteSession):
 
         return await asyncio.to_thread(read)
 
-    async def pop_item(self) -> TResponseInputItem | None:
+    async def pop_item(
+        self, validate: Callable[[TResponseInputItem], object] | None = None
+    ) -> TResponseInputItem | None:
+        """Remove and return the newest item.
+
+        ``validate`` sees the opened item before it is deleted. If it raises, the
+        item stays stored and the error reaches the caller, so a caller's own read
+        check cannot lose the record it refuses.
+        """
         sealer = self._session_sealer()
         if sealer is None:
-            await self.get_items(limit=1)
+            items = await self.get_items(limit=1)
+            if validate is not None and items:
+                validate(items[-1])
             return await super().pop_item()
 
         def pop() -> TResponseInputItem | None:
@@ -286,6 +296,8 @@ class _PooledConnectionSession(SQLiteSession):
                     result = _open_session_item(
                         sealer, self._run_id, self.session_id, row[0], row[1]
                     )
+                    if validate is not None:
+                        validate(result)
                     conn.execute("DELETE FROM agent_messages WHERE id=?", (row[0],))
                     conn.commit()
                 except BaseException:
