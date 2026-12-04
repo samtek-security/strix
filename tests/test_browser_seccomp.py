@@ -249,6 +249,8 @@ def test_namespace_flags_outside_the_allowed_set_fail_inside_a_container(tmp_pat
         pytest.skip("set RECON_SECCOMP_DOCKER_PROBE=1 to run the probe on a local Docker daemon")
     if not _docker_runs():
         pytest.skip("no Docker daemon")
+    # The CLI resolves its endpoint from the active context (DOCKER_CONTEXT included), so ask it,
+    # require a unix socket, and pin every probe command to that same endpoint.
     host = subprocess.run(
         ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
         capture_output=True,
@@ -256,11 +258,11 @@ def test_namespace_flags_outside_the_allowed_set_fail_inside_a_container(tmp_pat
         check=False,
         timeout=10,
     ).stdout.strip()
-    if os.environ.get("DOCKER_HOST", host or "unix://").split("://")[0] != "unix":
+    if not host.startswith("unix://"):
         pytest.skip("the probe runs on a local Docker daemon only")
     image = os.environ.get("RECON_SANDBOX_IMAGE", "python:3.12-slim")
     if subprocess.run(
-        ["docker", "image", "inspect", image], capture_output=True, check=False
+        ["docker", "-H", host, "image", "inspect", image], capture_output=True, check=False
     ).returncode:
         pytest.skip(f"{image} is not present locally")
     # The CLI reads a file and sends its content; the SDK path sends the content as the
@@ -270,6 +272,8 @@ def test_namespace_flags_outside_the_allowed_set_fail_inside_a_container(tmp_pat
     done = subprocess.run(
         [
             "docker",
+            "-H",
+            host,
             "run",
             "--rm",
             "--cap-drop",
@@ -296,7 +300,7 @@ def test_namespace_flags_outside_the_allowed_set_fail_inside_a_container(tmp_pat
 
 
 class _Image:
-    def __init__(self, files: dict[str, tuple[int, bytes]]) -> None:
+    def __init__(self, files: dict[str, tuple[Any, ...]]) -> None:
         self.files = files
         self.removed = False
 
@@ -308,6 +312,7 @@ class _Image:
         with tarfile.open(fileobj=out, mode="w") as tar:
             info = tarfile.TarInfo(Path(path).name)
             info.size, info.mode = len(entry[1]), entry[0] & 0o7777
+            info.uid = entry[2] if len(entry) > 2 else 0
             tar.addfile(info, io.BytesIO(entry[1]))
         return [out.getvalue()], {"mode": entry[0], "size": len(entry[1])}
 
@@ -343,11 +348,11 @@ def test_an_image_with_the_wrapper_and_chromium_passes() -> None:
         ),
         ({**GOOD, WRAPPER_PATH: (0o755, WRAPPER * 400)}, "no /usr/local/bin/recon-chromium"),
         ({k: v for k, v in GOOD.items() if k != "/usr/bin/chromium"}, "no /usr/bin/chromium"),
-        ({**GOOD, "/usr/local/bin": (1 << 31 | 0o777, b"")}, "writable beyond its owner"),
-        ({**GOOD, "/usr/local": (1 << 31 | 0o775, b"")}, "writable beyond its owner"),
-        ({**GOOD, "/usr": (1 << 31 | 0o757, b"")}, "writable beyond its owner"),
-        ({**GOOD, "/usr/bin": (0o755, b"")}, "writable beyond its owner"),
-        ({k: v for k, v in GOOD.items() if k != "/usr/local"}, "writable beyond its owner"),
+        ({**GOOD, "/usr/local/bin": (1 << 31 | 0o777, b"")}, "root-owned directory"),
+        ({**GOOD, "/usr/local": (1 << 31 | 0o775, b"")}, "root-owned directory"),
+        ({**GOOD, "/usr": (1 << 31 | 0o757, b"")}, "root-owned directory"),
+        ({**GOOD, "/usr/bin": (0o755, b"")}, "root-owned directory"),
+        ({k: v for k, v in GOOD.items() if k != "/usr/local"}, "root-owned directory"),
         ({**GOOD, "/usr/bin/chromium": (0o644, b"x")}, "no /usr/bin/chromium"),
         ({**GOOD, "/usr/bin/chromium": (0o750, b"x")}, "no /usr/bin/chromium"),
         ({**GOOD, WRAPPER_PATH: (0o777, WRAPPER)}, "no /usr/local/bin/recon-chromium"),
@@ -358,6 +363,51 @@ def test_an_image_with_the_wrapper_and_chromium_passes() -> None:
 def test_an_image_without_a_working_wrapper_is_refused(files: dict[str, Any], message: str) -> None:
     with pytest.raises(RuntimeError, match=message):
         docker_client._require_browser_wrapper(_Image(files))
+
+
+@pytest.mark.parametrize(
+    ("files", "message"),
+    [
+        # mode bits alone pass these: 0755 and no write beyond the owner, but the owner is the agent
+        ({**GOOD, WRAPPER_PATH: (0o755, WRAPPER, 1000)}, "no /usr/local/bin/recon-chromium"),
+        ({**GOOD, "/usr/bin/chromium": (0o755, b"x", 1000)}, "no /usr/bin/chromium"),
+        *[({**GOOD, d: (1 << 31 | 0o755, b"", 1000)}, "root-owned directory") for d in DIRS],
+        ({**GOOD, WRAPPER_PATH: (0o755, WRAPPER, 1)}, "no /usr/local/bin/recon-chromium"),
+    ],
+)
+def test_a_file_or_directory_the_agent_could_rewrite_is_refused(files: dict[str, Any], message: str) -> None:
+    with pytest.raises(RuntimeError, match=message):
+        docker_client._require_browser_wrapper(_Image(files))
+
+
+def test_the_owner_comes_from_the_first_header_and_only_one_block_is_read() -> None:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("bin")
+        info.type, info.uid = tarfile.DIRTYPE, 0
+        tar.addfile(info)
+        inner = tarfile.TarInfo("bin/x")
+        inner.uid = 1000
+        tar.addfile(inner, io.BytesIO(b""))
+    pulled: list[int] = []
+
+    def chunks() -> Any:
+        data = out.getvalue()
+        for start in range(0, len(data), 512):
+            pulled.append(start)
+            yield data[start : start + 512]
+
+    assert docker_client._first_entry_owner(chunks()) == 0
+    assert pulled == [0]
+
+
+@pytest.mark.parametrize("kind", [tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.SYMTYPE, tarfile.LNKTYPE])
+def test_a_first_header_that_is_not_a_plain_entry_has_no_owner(kind: bytes) -> None:
+    info = tarfile.TarInfo("x")
+    info.type, info.uid = kind, 0
+    assert docker_client._first_entry_owner([info.tobuf(tarfile.GNU_FORMAT)]) is None
+    assert docker_client._first_entry_owner([b"short"]) is None
+    assert docker_client._first_entry_owner([]) is None
 
 
 @pytest.mark.asyncio

@@ -167,11 +167,37 @@ _BROWSER_WRAPPER_SHA256 = "162691b8f9b1f644393d0dbd2ec0d2b3778145df3e93539e739ca
 _S_IFMT_BITS = (1 << 31) | (1 << 27) | (1 << 26) | (1 << 25) | (1 << 24) | (1 << 23) | (1 << 21)
 
 
-def _image_file(container: Any, path: str, limit: int) -> tuple[int, bytes] | None:
-    """Return the Docker mode and content of a regular file in a created container, or None.
+_TAR_BLOCK = 512
+_TAR_ENTRY_TYPES = (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
+
+
+def _first_entry_owner(stream: Any) -> int | None:
+    """Return the owner UID in the first tar header of a ``get_archive`` stream, or None.
+
+    Docker's path stat carries no owner, but the archive it streams does. Only the first block is
+    read, so an archive of a whole directory is never pulled. Anything but a plain file or directory
+    entry (a long-name or extended header, a link) returns None, so the caller refuses it.
+    """
+    head = b""
+    for chunk in stream:
+        head += chunk
+        if len(head) >= _TAR_BLOCK:
+            break
+    if len(head) < _TAR_BLOCK:
+        return None
+    try:
+        info = tarfile.TarInfo.frombuf(head[:_TAR_BLOCK], tarfile.ENCODING, "surrogateescape")
+    except tarfile.TarError:
+        return None
+    return info.uid if info.type in _TAR_ENTRY_TYPES else None
+
+
+def _image_file(container: Any, path: str, limit: int) -> tuple[int, int, bytes] | None:
+    """Return the Docker mode, owner UID and content of a regular file in a created container, or None.
 
     The size comes from the archive's stat before any byte is read, and the read stops at
-    ``limit``, so an oversized file cannot fill the host's memory. A ``limit`` of 0 reads nothing.
+    ``limit``, so an oversized file cannot fill the host's memory. A ``limit`` of 0 reads only the
+    archive's first header, for the owner.
     """
     try:
         stream, stat = container.get_archive(path)
@@ -180,7 +206,8 @@ def _image_file(container: Any, path: str, limit: int) -> tuple[int, bytes] | No
             if mode & _S_IFMT_BITS or (limit and size > limit):
                 return None
             if limit == 0:
-                return mode, b""
+                uid = _first_entry_owner(stream)
+                return (mode, uid, b"") if uid is not None else None
             data = b""
             for chunk in stream:
                 data += chunk
@@ -193,7 +220,7 @@ def _image_file(container: Any, path: str, limit: int) -> tuple[int, bytes] | No
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             member = tar.next()
             handle = tar.extractfile(member) if member is not None and member.isfile() else None
-            return (mode, handle.read(limit + 1)) if handle else None
+            return (mode, member.uid, handle.read(limit + 1)) if handle else None
     except Exception:  # noqa: BLE001 - a path that cannot be read counts as absent
         return None
 
@@ -202,17 +229,24 @@ _WRAPPER_DIRS = ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr")
 _DIR_BIT = 1 << 31
 
 
-def _image_dir_writable(container: Any, path: str) -> bool:
-    """True unless ``path`` is a directory only its owner can write. Only the stat is read."""
+def _image_dir_unsafe(container: Any, path: str) -> bool:
+    """True unless ``path`` is a directory owned by root that nobody else can write.
+
+    The mode comes from the stat and the owner from the archive's first header. The agent runs as
+    1000:1000, so a directory it owns could be rewritten after this check.
+    """
     try:
         stream, stat = container.get_archive(path)
-        close = getattr(stream, "close", None)
-        if close:
-            close()
-        mode = int(stat["mode"])
+        try:
+            mode = int(stat["mode"])
+            uid = _first_entry_owner(stream)
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                close()
     except Exception:  # noqa: BLE001 - a directory that cannot be read counts as unsafe
         return True
-    return not mode & _DIR_BIT or bool(mode & 0o022)
+    return not mode & _DIR_BIT or bool(mode & 0o022) or uid != 0
 
 
 def _require_browser_wrapper(container: Any) -> None:
@@ -220,20 +254,21 @@ def _require_browser_wrapper(container: Any) -> None:
 
     A label says the image was built to carry it. This reads the files: the wrapper's content must
     be the reviewed one, which drops the sandbox-disabling switches under
-    ``RECON_CHROMIUM_SANDBOX=required``, and both files must be executable by any user, since the
-    agent runs as 1000:1000.
+    ``RECON_CHROMIUM_SANDBOX=required``, and both files must be executable by any user, owned by root
+    and writable by no one else, since the agent runs as 1000:1000 and must not be able to rewrite
+    them. The directories on their paths meet the same rule.
     """
     wrapper = _image_file(container, _BROWSER_WRAPPER, _WRAPPER_MAX_BYTES)
-    if wrapper is None or not wrapper[0] & 0o001 or wrapper[0] & 0o022:
-        raise RuntimeError(f"sandbox image has no {_BROWSER_WRAPPER} the agent can execute")
-    if hashlib.sha256(wrapper[1]).hexdigest() != _BROWSER_WRAPPER_SHA256:
+    if wrapper is None or not wrapper[0] & 0o001 or wrapper[0] & 0o022 or wrapper[1] != 0:
+        raise RuntimeError(f"sandbox image has no {_BROWSER_WRAPPER} the agent can execute and not rewrite")
+    if hashlib.sha256(wrapper[2]).hexdigest() != _BROWSER_WRAPPER_SHA256:
         raise RuntimeError(f"{_BROWSER_WRAPPER} in the sandbox image is not the reviewed wrapper")
     for directory in _WRAPPER_DIRS:
-        if _image_dir_writable(container, directory):
-            raise RuntimeError(f"{directory} in the sandbox image is writable beyond its owner")
+        if _image_dir_unsafe(container, directory):
+            raise RuntimeError(f"{directory} in the sandbox image is not a root-owned directory only root can write")
     chromium = _image_file(container, "/usr/bin/chromium", 0)
-    if chromium is None or not chromium[0] & 0o001 or chromium[0] & 0o022:
-        raise RuntimeError("sandbox image has no /usr/bin/chromium the agent can execute")
+    if chromium is None or not chromium[0] & 0o001 or chromium[0] & 0o022 or chromium[1] != 0:
+        raise RuntimeError("sandbox image has no /usr/bin/chromium the agent can execute and not rewrite")
 
 
 _SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
