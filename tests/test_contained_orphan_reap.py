@@ -1229,7 +1229,7 @@ async def test_a_retry_during_a_long_staging_step_leaves_the_live_boundary_alone
         helpers.append(helper)
         return helper
 
-    first.containers.run.side_effect = _run_helper
+    first.containers.create.side_effect = _run_helper
     staging = asyncio.create_task(
         asyncio.to_thread(
             gateway_staging.stage,

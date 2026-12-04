@@ -8,8 +8,11 @@ copies staged for its own UID in a per-launch volume that the agent never mounts
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import sys
+import tarfile
+import tempfile
 import time
 import types
 from pathlib import Path
@@ -77,11 +80,20 @@ class _FakeDocker:
         self.version = lambda: {"Version": "29.9.2"}
         self.networks = SimpleNamespace(create=self._net, list=lambda **_kw: [])
         self.volumes = SimpleNamespace(create=self._vol, list=self._list, get=self._no_volume)
-        self.containers = SimpleNamespace(run=self._run, list=self._list_containers)
+        self.images = SimpleNamespace(pull=self._pull)
+        self.containers = SimpleNamespace(
+            run=self._run, create=self._create, list=self._list_containers
+        )
         self.stale_helpers: list[SimpleNamespace] = []
         self.container_filters: list[dict[str, Any]] = []
         self.helpers_removed = 0
         self.authority_seen: list[bytes] = []
+        self.authority_modes: list[int] = []
+        self.image_cached = True
+        self.pulled: list[str] = []
+        self.helper_events: list[str] = []
+        self.upload_status = 200
+        self.api = self._make_api("http+docker://localhost", None)
         self.helper_run = self._helper_run
 
     def _no_volume(self, _name: str) -> Any:
@@ -111,22 +123,51 @@ class _FakeDocker:
         self.container_filters.append(filters)
         return self.stale_helpers
 
-    def _helper_run(self, _image: str, **kw: Any) -> Any:
+    def _pull(self, image: str) -> None:
+        self.pulled.append(image)
+        self.image_cached = True
+
+    def _create(self, _image: str, **kw: Any) -> Any:
+        """A helper that is created, given an archive, then started, as the worker does it."""
+        if not self.image_cached:
+            raise docker.errors.ImageNotFound("no such image")
         self.helper_calls.append({"image": _image, **kw})
-        for source, mount in kw.get("volumes", {}).items():
-            # What the helper would copy: read now, as the helper does, before the worker removes it.
-            if mount["bind"].startswith("/src/authority"):
-                self.authority_seen.append(Path(source).read_bytes())
         if self.helper_error is not None:
             raise self.helper_error
+        return self.helper_run()
+
+    def _make_api(self, base_url: str, verify: object) -> Any:
+        def put(_url: str, **kw: Any) -> Any:
+            assert kw["allow_redirects"] is False
+            assert kw["params"] == {"path": "/stage"}
+            self.helper_events.append("upload")
+            with tarfile.open(fileobj=io.BytesIO(kw["data"])) as tar:
+                member = tar.next()
+                assert member is not None
+                assert member.name == gateway_staging.AUTHORITY_NAME
+                self.authority_modes.append(member.mode)
+                extracted = tar.extractfile(member)
+                assert extracted is not None
+                self.authority_seen.append(extracted.read())
+            return SimpleNamespace(status_code=self.upload_status)
+
         return SimpleNamespace(
+            base_url=base_url,
+            verify=verify,
+            timeout=60,
+            _put=put,
+            _url=lambda fmt, *a: fmt.format(*a),
+        )
+
+    def _helper_run(self) -> Any:
+        return SimpleNamespace(
+            id="helper1",
+            start=lambda: self.helper_events.append("start"),
             wait=lambda **_kw: {"StatusCode": self.helper_status},
             remove=lambda **_kw: setattr(self, "helpers_removed", self.helpers_removed + 1),
         )
 
     def _run(self, _image: str, **kw: Any) -> Any:
-        if "entrypoint" in kw:
-            return self.helper_run(_image, **kw)
         self.gateway_calls.append(kw)
         return SimpleNamespace(
             remove=lambda **_: None, exec_run=lambda _cmd: (0, b""), name=kw.get("name")
@@ -185,7 +226,6 @@ def test_staged_launch_gives_the_gateway_its_own_read_only_copies(
     assert helper["read_only"] is True
     assert "auto_remove" not in helper
     assert fake_docker.helpers_removed == 1
-    assert helper["detach"] is True
     assert helper["command"][-1] == str(OTHER_UID)
     script = helper["command"][0]
     assert "umask 0277" in script
@@ -541,13 +581,12 @@ def test_authority_token_is_staged_for_the_gateway_alone(
         _start_with_authority(spec, authority, AUTHORITY_URL)
 
     (helper,) = fake_docker.helper_calls
-    (snapshot,) = [k for k, v in helper["volumes"].items() if v["bind"] == f"/src/{gateway_staging.AUTHORITY_NAME}"]
-    assert helper["volumes"][snapshot]["mode"] == "ro"
-    # The helper gets a private copy of the validated bytes, not the worker's own path.
-    assert snapshot != authority
+    # The helper mounts no host file for the token: the bytes were uploaded into its volume.
+    assert not [v for v in helper["volumes"].values() if v["bind"].startswith("/src/authority")]
     assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
-    assert not Path(snapshot).parent.exists()
-    assert f"cp /src/{gateway_staging.AUTHORITY_NAME} /stage/{gateway_staging.AUTHORITY_NAME}" in helper["command"][0]
+    assert fake_docker.authority_modes == [0o400]
+    assert fake_docker.helper_events == ["upload", "start"]
+    assert gateway_staging.AUTHORITY_NAME not in helper["command"][0]
     assert "umask 0277" in helper["command"][0]
     (gateway,) = fake_docker.gateway_calls
     env = gateway["environment"]
@@ -653,34 +692,131 @@ def test_a_gateway_that_cannot_read_its_authority_token_stops_the_launch(
     assert any(m.endswith(gateway_staging.AUTHORITY_NAME) for m in seen)
 
 
-def test_a_relative_authority_path_never_becomes_a_mount_source(
-    fake_docker: _FakeDocker, files: tuple[str, str], authority: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    spec, _token = files
-    monkeypatch.chdir(Path(authority).parent)
-    with pytest.raises(RuntimeError, match="not ready"):
-        _start_with_authority(spec, Path(authority).name, AUTHORITY_URL)
-    (helper,) = fake_docker.helper_calls
-    # Docker would read a bare name as a named volume; the helper gets an absolute private copy.
-    sources = [k for k, v in helper["volumes"].items() if v["bind"].startswith("/src/authority")]
-    assert sources
-    assert all(os.path.isabs(k) for k in sources)
-
-
 def test_a_token_that_changes_after_validation_is_not_what_gets_staged(
     fake_docker: _FakeDocker, files: tuple[str, str], authority: str
 ) -> None:
     spec, _token = files
-    original = fake_docker.helper_run
+    original = fake_docker._create
 
-    def swap_then_run(*args: Any, **kwargs: Any) -> Any:
+    def swap_then_create(*args: Any, **kwargs: Any) -> Any:
         Path(authority).write_text("a different token")
         return original(*args, **kwargs)
 
-    fake_docker.helper_run = swap_then_run
+    fake_docker.containers.create = swap_then_create
     with pytest.raises(RuntimeError, match="not ready"):
         _start_with_authority(spec, authority, AUTHORITY_URL)
     assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
+
+
+def test_staging_the_authority_token_writes_no_host_file(
+    fake_docker: _FakeDocker,
+    files: tuple[str, str],
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec, _token = files
+    written: list[str] = []
+    staging = {"on": False}
+    real_open, real_os_open, real_mkdtemp = io.open, os.open, tempfile.mkdtemp
+
+    def spy_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
+        if staging["on"] and any(c in str(mode) for c in "wax+"):
+            written.append(str(file))
+        return real_open(file, mode, *a, **k)
+
+    def spy_os_open(path: Any, flags: int, *a: Any, **k: Any) -> int:
+        if staging["on"] and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            written.append(str(path))
+        return real_os_open(path, flags, *a, **k)
+
+    def spy_mkdtemp(*a: Any, **k: Any) -> str:
+        made = real_mkdtemp(*a, **k)
+        if staging["on"]:
+            written.append(made)
+        return made
+
+    # Path.write_bytes and the builtin both go through io.open.
+    monkeypatch.setattr(io, "open", spy_open)
+    monkeypatch.setattr("builtins.open", spy_open)
+    monkeypatch.setattr(os, "open", spy_os_open)
+    monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
+    staging["on"] = True
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    staging["on"] = False
+    monkeypatch.undo()
+    assert written == []
+    assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
+
+
+def test_a_host_without_the_gateway_image_pulls_it_before_staging(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    fake_docker.image_cached = False
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert len(fake_docker.pulled) == 1
+    assert len(fake_docker.helper_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("base_url", "verify", "sent"),
+    [
+        ("http+docker://localhost", None, True),
+        ("http+docker://localnpipe", None, False),
+        ("https://daemon.example:2376", "/certs/ca.pem", True),
+        ("https://daemon.example:2376", True, True),
+        ("http://daemon.example:2375", None, False),
+        ("https://daemon.example:2376", False, False),
+        ("https://daemon.example:2376", None, False),
+        ("http+docker://ssh", None, False),
+        ("", None, False),
+    ],
+)
+def test_the_authority_token_is_sent_only_over_a_local_socket_or_verified_tls(
+    fake_docker: _FakeDocker,
+    files: tuple[str, str],
+    authority: str,
+    base_url: str,
+    verify: object,
+    sent: bool,
+) -> None:
+    spec, _token = files
+    fake_docker.api = fake_docker._make_api(base_url, verify)  # noqa: SLF001
+    expected = "not ready" if sent else "refusing to send the authority token"
+    with pytest.raises((RuntimeError, gateway_staging.StagingError), match=expected):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert (fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]) is sent
+    if not sent:
+        assert fake_docker.helper_calls == []
+        assert not [v for v in fake_docker.volumes_made if v.name.startswith("recon-gwstage-")]
+        assert fake_docker.gateway_calls == []
+
+
+def test_a_redirect_answer_to_the_token_upload_fails_the_launch(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    fake_docker.upload_status = 307
+    with pytest.raises(gateway_staging.StagingError):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert fake_docker.helper_events == ["upload"]
+    assert fake_docker.helpers_removed == 1
+    assert fake_docker.gateway_calls == []
+
+
+def test_a_failed_token_upload_removes_the_helper_and_volume(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    fake_docker.upload_status = 500
+    with pytest.raises(gateway_staging.StagingError):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert fake_docker.helper_events == ["upload"]
+    assert fake_docker.helpers_removed == 1
+    assert all(v.removed for v in fake_docker.volumes_made if v.name.startswith("recon-gwstage-"))
+    assert fake_docker.gateway_calls == []
 
 
 def test_an_authority_token_that_is_a_symlink_is_refused(

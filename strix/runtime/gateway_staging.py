@@ -12,8 +12,10 @@ gateway mounts that volume; the agent container never does.
 from __future__ import annotations
 
 import contextlib
+import io
 import logging
 import os
+import tarfile
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -35,12 +37,15 @@ HELPER_ROLE = "gateway-staging-helper"
 
 # Runs as root inside the helper. The umask makes every file 0400 from creation, so there is no
 # window in which a copy is readable by anyone but its owner. The authority token, when there is
-# one, is copied last and under the same umask.
-def _stage_script(with_authority: bool) -> str:
+# one, is already in /stage: the worker uploads it through the Docker API before the helper starts,
+# so it never exists as a host file.
+def _stage_script() -> str:
     copies = f"cp /src/{SPEC_NAME} /stage/{SPEC_NAME}; cp /src/{TOKEN_NAME} /stage/{TOKEN_NAME}; "
-    if with_authority:
-        copies += f"cp /src/{AUTHORITY_NAME} /stage/{AUTHORITY_NAME}; "
-    return "set -eu; umask 0277; " + copies + 'chown "$1:$1" /stage /stage/*; chmod 0500 /stage; chmod 0400 /stage/*'
+    return (
+        "set -eu; umask 0277; "
+        + copies
+        + 'chown "$1:$1" /stage /stage/*; chmod 0500 /stage; chmod 0400 /stage/*'
+    )
 
 
 _HELPER_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER")
@@ -152,6 +157,68 @@ def _labels(item: Any) -> dict[str, str]:
     return dict(labels)
 
 
+_LOCAL_TRANSPORT = "http+docker://localhost"
+
+
+def _require_private_transport(dc: Any) -> None:
+    """Refuse to send the token over a connection that is not a local socket or verified TLS.
+
+    docker-py reports a unix socket as http+docker://localhost. A Windows named pipe is refused
+    because the same alias covers pipes on other hosts, and so is ssh: the token would cross a hop
+    this worker does not check. A TLS endpoint counts only when the client verifies the daemon's
+    certificate.
+    """
+    api = getattr(dc, "api", None)
+    base = str(getattr(api, "base_url", "") or "")
+    local = base == _LOCAL_TRANSPORT
+    verified_tls = base.startswith("https://") and bool(getattr(api, "verify", False))
+    if not (local or verified_tls):
+        raise StagingError(
+            "refusing to send the authority token: the Docker connection is not a local socket "
+            "or verified TLS (fail-closed)"
+        )
+
+
+def _create_helper(dc: Any, image: str, **kwargs: Any) -> Any:
+    """Create the staging helper, fetching the image first when this host lacks it.
+
+    containers.run pulled a missing image; containers.create does not.
+    """
+    import docker  # noqa: PLC0415  (kept out of module scope so a Docker-free install still imports)
+
+    try:
+        return dc.containers.create(image, **kwargs)
+    except docker.errors.ImageNotFound:
+        dc.images.pull(image)
+        return dc.containers.create(image, **kwargs)
+
+
+def _upload_authority(dc: Any, helper: Any, token: bytes) -> None:
+    """Put the token into the helper's /stage volume, owned by root and closed to everyone else.
+
+    This is put_archive with redirects off: the request is sent once, and any 3xx answer fails the
+    launch instead of resending the token to wherever the answer points.
+    """
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo(AUTHORITY_NAME)
+        info.size = len(token)
+        info.mode = 0o400
+        info.uid = info.gid = 0
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(token))
+    api = dc.api
+    # _put adds the endpoint's configured headers and the request timeout, as put_archive does.
+    response = api._put(  # noqa: SLF001
+        api._url("/containers/{0}/archive", helper.id),  # noqa: SLF001
+        params={"path": "/stage"},
+        data=out.getvalue(),
+        allow_redirects=False,
+    )
+    if response.status_code != 200:  # noqa: PLR2004
+        raise RuntimeError(f"could not upload the authority token (status {response.status_code})")
+
+
 def stage(
     dc: Any,
     *,
@@ -161,13 +228,16 @@ def stage(
     token_path: str | Path,
     uid: int | None = None,
     heartbeat_path: str = "",
-    authority_token_path: str | Path | None = None,
+    authority_token: bytes | None = None,
 ) -> Any:
     """Create a fresh per-launch volume holding the files for the gateway's UID.
 
     The signed spec and the reporter token always go in. The control-plane authority token goes in
-    when the launch has one, so the gateway can publish its capture receipts under it.
+    when the launch has one, so the gateway can publish its capture receipts under it. Those bytes
+    are written into the volume through the Docker API, mode 0400, so no host file ever holds them.
     """
+    if authority_token:
+        _require_private_transport(dc)
     uid = uid if uid is not None else gateway_uid()
     run_id = uuid.uuid4().hex[:12]
     name = f"recon-gwstage-{boundary_labels.get('recon.scan_id') or 'default'}-{run_id}"
@@ -175,17 +245,17 @@ def stage(
     helper = None
     try:
         volume = dc.volumes.create(name=name, labels=volume_labels(boundary_labels, run_id))
-        helper = dc.containers.run(
+        helper = _create_helper(
+            dc,
             image,
             entrypoint=["/bin/sh", "-c"],
-            command=[_stage_script(bool(authority_token_path)), "stage", str(uid)],
+            command=[_stage_script(), "stage", str(uid)],
             user="0",
             network_mode="none",
             cap_drop=["ALL"],
             cap_add=list(_HELPER_CAPS),
             security_opt=["no-new-privileges"],
             read_only=True,
-            detach=True,
             labels={
                 **volume_labels(boundary_labels, run_id),
                 "recon.role": HELPER_ROLE,
@@ -194,14 +264,12 @@ def stage(
             volumes={
                 str(spec_path): {"bind": f"/src/{SPEC_NAME}", "mode": "ro"},
                 str(token_path): {"bind": f"/src/{TOKEN_NAME}", "mode": "ro"},
-                **(
-                    {str(authority_token_path): {"bind": f"/src/{AUTHORITY_NAME}", "mode": "ro"}}
-                    if authority_token_path
-                    else {}
-                ),
                 name: {"bind": "/stage", "mode": "rw"},
             },
         )
+        if authority_token:
+            _upload_authority(dc, helper, authority_token)
+        helper.start()
         status = helper.wait().get("StatusCode")
         if status != 0:
             raise RuntimeError(f"staging helper exited with status {status}")  # noqa: TRY301
