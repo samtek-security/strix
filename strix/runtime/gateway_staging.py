@@ -20,8 +20,6 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
-import docker
-
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -164,6 +162,8 @@ def _create_helper(dc: Any, image: str, **kwargs: Any) -> Any:
 
     containers.run pulled a missing image; containers.create does not.
     """
+    import docker  # noqa: PLC0415  (kept out of module scope so a Docker-free install still imports)
+
     try:
         return dc.containers.create(image, **kwargs)
     except docker.errors.ImageNotFound:

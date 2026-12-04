@@ -702,30 +702,42 @@ def test_staging_the_authority_token_writes_no_host_file(
 ) -> None:
     spec, _token = files
     written: list[str] = []
-    real_open, real_os_open, real_mkdtemp = open, os.open, tempfile.mkdtemp
+    staging = {"on": False}
+    real_open, real_os_open, real_mkdtemp, real_stage = io.open, os.open, tempfile.mkdtemp, gateway_staging.stage
 
     def spy_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
-        if any(c in str(mode) for c in "wax+"):
+        if staging["on"] and any(c in str(mode) for c in "wax+"):
             written.append(str(file))
         return real_open(file, mode, *a, **k)
 
     def spy_os_open(path: Any, flags: int, *a: Any, **k: Any) -> int:
-        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+        if staging["on"] and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
             written.append(str(path))
         return real_os_open(path, flags, *a, **k)
 
     def spy_mkdtemp(*a: Any, **k: Any) -> str:
         made = real_mkdtemp(*a, **k)
-        written.append(made)
+        if staging["on"]:
+            written.append(made)
         return made
 
+    def spy_stage(*a: Any, **k: Any) -> Any:
+        staging["on"] = True
+        try:
+            return real_stage(*a, **k)
+        finally:
+            staging["on"] = False
+
+    # Path.write_bytes and the builtin both go through io.open.
+    monkeypatch.setattr(io, "open", spy_open)
     monkeypatch.setattr("builtins.open", spy_open)
     monkeypatch.setattr(os, "open", spy_os_open)
     monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
+    monkeypatch.setattr(gateway_staging, "stage", spy_stage)
     with pytest.raises(RuntimeError, match="not ready"):
         _start_with_authority(spec, authority, AUTHORITY_URL)
     monkeypatch.undo()
-    assert [w for w in written if "authority" in w or "recon-" in w] == []
+    assert written == []
     assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
 
 
