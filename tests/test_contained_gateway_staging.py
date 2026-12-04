@@ -339,7 +339,8 @@ def test_capture_setup_error_leaves_no_staged_volume(
 
     assert fake_docker.helper_calls == []
     assert fake_docker.gateway_calls == []
-    assert not any(v.name.startswith("recon-gwstage-") for v in fake_docker.volumes_made)
+    assert fake_docker.networks_made == []
+    assert fake_docker.volumes_made == []
 
 
 def test_capture_uses_the_engine_capture_key_without_the_session_secret(
@@ -397,6 +398,8 @@ def test_capture_refuses_without_the_capture_key_even_with_a_session_secret(
 
     assert fake_docker.helper_calls == []
     assert fake_docker.gateway_calls == []
+    assert fake_docker.networks_made == []
+    assert fake_docker.volumes_made == []
 
 
 def test_worker_side_checks_are_not_loosened(

@@ -537,6 +537,24 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
 
     # Checked before any Docker resource exists (fail-closed).
     reporter_url, reporter_token_host = _reporter_settings()
+    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    capture_token = ""
+    if capture_enabled:
+        # The token helper lives with the Recon wrapper's Kubernetes backend,
+        # which shares it; this path only runs inside the Recon engine.
+        from recon_engine.backends.capture_token import CaptureSecretMissing, capture_token_for
+
+        try:
+            capture_token = capture_token_for(scan_id or "")
+        except CaptureSecretMissing as exc:
+            raise RuntimeError(
+                "RECON_GATEWAY_CAPTURE is enabled but the capture token key is missing; "
+                f"refusing to start the capture-enabled gateway: {exc}"
+            ) from exc
 
     dc = docker.from_env()
     host_isolation.require_isolated_gateway_support(dc)
@@ -678,23 +696,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         "RECON_TARGET_HEALTH_REPORTER_URL": reporter_url,
         "RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE": token_mount,
     }
-    capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
     if capture_enabled:
-        # The token helper lives with the Recon wrapper's Kubernetes backend,
-        # which shares it; this path only runs inside the Recon engine.
-        from recon_engine.backends.capture_token import CaptureSecretMissing, capture_token_for
-
-        try:
-            capture_token = capture_token_for(scan_id or "")
-        except CaptureSecretMissing as exc:
-            raise RuntimeError(
-                "RECON_GATEWAY_CAPTURE is enabled but the capture token key is missing; "
-                f"refusing to start the capture-enabled gateway: {exc}"
-            ) from exc
         gateway_env["RECON_GATEWAY_CAPTURE"] = "1"
         gateway_env["RECON_CAPTURE_TOKEN"] = capture_token
         gateway_env["RECON_SCAN_ID"] = scan_id or ""
