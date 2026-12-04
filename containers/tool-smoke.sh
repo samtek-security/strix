@@ -125,23 +125,41 @@ boot() {
 refuse() {
   mode="$1"; files="$2"; want="$3"
   if ! start "$files" "${contained[@]}"; then echo "FAIL  entrypoint ($mode): could not set up the container"; return 1; fi
-  if ready; then echo "FAIL  entrypoint became ready ($mode)"; return 1; fi
-  # A refusal is a confirmed stop with a nonzero exit; anything else, a failed inspect included, fails.
-  state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || state=""
-  case "$state" in
-    "exited 0"|"") echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
-    "exited "*) ;;
-    *) echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1 ;;
-  esac
-  # Copy the directory successfully before checking absence: a copy error proves nothing.
+  local state marker_dir poll absent observation
   marker_dir="$(mktemp -d "$work/marker.XXXXXX")" || return 1
-  if ! docker cp "$id:/tmp/." "$marker_dir" >/dev/null 2>&1; then
+  absent="absent:$id:${marker_dir##*/}"
+  for ((poll=0; poll<=60; poll++)); do
+    state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
+    if [[ "$state" != "running 0" && ! "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then
+      echo "FAIL  entrypoint ($mode) did not stop with an error"; return 1
+    fi
+    if [[ "$state" != "running 0" ]]; then break; fi
+    observation="$(docker exec "$id" sh -c '
+      [ -x "${1%/*}" ] || exit 1
+      if [ -e "$1" ] || [ -L "$1" ]; then echo present; else printf "%s\n" "$2"; fi
+    ' sh /tmp/recon-agent-ready "$absent")" || {
+      # The entrypoint can stop between the inspect above and this exec. Only a confirmed nonzero exit
+      # continues to the final checks; anything else is an uncertain observation.
+      # A probe that printed anything before it failed saw the marker or an unknown state: refuse it.
+      if [[ -n "$observation" && "$observation" != "$absent" ]]; then echo "FAIL  entrypoint ($mode): the failed probe printed output"; return 1; fi
+      state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
+      if [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then break; fi
+      echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1
+    }
+    if [[ "$observation" != "$absent" ]]; then
+      echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1
+    fi
+    if ((poll == 60)); then echo "FAIL  entrypoint ($mode) still running"; return 1; fi
+    sleep 1
+  done
+  # Only the stopped container's successfully copied directory proves final absence.
+  if ! docker cp "$id:/tmp/." "$marker_dir" >/dev/null 2>&1 || [ ! -x "$marker_dir" ]; then
     echo "FAIL  entrypoint ($mode): could not check ready marker"; return 1
   fi
   if [ -e "$marker_dir/recon-agent-ready" ] || [ -L "$marker_dir/recon-agent-ready" ]; then
     echo "FAIL  entrypoint ($mode) signalled ready before it stopped"; return 1
   fi
-  if ! docker logs "$id" 2>&1 | grep -qF "$want"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
+  if ! docker logs "$id" >"$work/refusal.log" 2>&1 || ! grep -Fxq -- "$want" "$work/refusal.log"; then echo "FAIL  entrypoint ($mode) stopped without: $want"; return 1; fi
   echo "ok    entrypoint refused ($mode)"
 }
 boot stock none || status=1
@@ -155,6 +173,6 @@ if boot contained trusted "${contained[@]}"; then
 else
   status=1
 fi
-refuse "contained, no CA" none "gateway CA is missing" || status=1
-refuse "contained, untrusted CA" ca "does not trust the egress gateway CA" || status=1
+refuse "contained, no CA" none "ERROR: contained egress gateway CA is missing; refusing to start." || status=1
+refuse "contained, untrusted CA" ca "ERROR: the system CA bundle does not trust the egress gateway CA; refusing to start." || status=1
 exit $status
