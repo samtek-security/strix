@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlsplit
 
 from strix.runtime import gateway_staging, host_isolation, report_network
@@ -40,9 +40,9 @@ async def _docker_backend(
     bind_mounts: list[dict[str, Any]] | None = None,
     scan_id: str = "",
     heartbeat_path: str = "",
-    gateway_spec_path: str = "",
-    gateway_spec_json: str = "",
-    gateway_target_ports: tuple[int, ...] = (),
+    gateway_spec_path: str = "",  # noqa: ARG001  # Backends share this keyword.
+    gateway_spec_json: str = "",  # noqa: ARG001  # Backends share this keyword.
+    gateway_target_ports: tuple[int, ...] = (),  # noqa: ARG001  # Backends share this keyword.
     engagement_id: str = "",
 ) -> tuple[Any, Any]:
     """Bring up a session backed by the local Docker daemon.
@@ -464,7 +464,7 @@ def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
     return "recon-bench-" + hashlib.sha256(engagement_id.encode()).hexdigest()[:32]
 
 
-async def _contained_docker_backend(
+async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary checks precede allocation.
     *,
     image: str,
     manifest: Manifest,
@@ -473,8 +473,8 @@ async def _contained_docker_backend(
     scan_id: str = "",
     heartbeat_path: str = "",
     gateway_spec_path: str = "",
-    gateway_spec_json: str = "",
-    gateway_target_ports: tuple[int, ...] = (),
+    gateway_spec_json: str = "",  # noqa: ARG001  # Backends share this keyword.
+    gateway_target_ports: tuple[int, ...] = (),  # noqa: ARG001  # Backends share this keyword.
     engagement_id: str = "",
     authority_token_path: str = "",
     authority_url: str = "",
@@ -483,7 +483,8 @@ async def _contained_docker_backend(
 
     Ordering (fail-closed): create an INTERNAL-only network -> start the egress-gateway container on
     it (same recon.* labels so the reaper owns it) -> WAIT for readiness -> only then create the
-    agent joined to that network with caps dropped and no host route (docker_client.recon_contained).
+    agent joined to that network with caps dropped and no host route
+    (docker_client.recon_contained).
     The agent's proxy env is the gateway's deterministic name (set in session_manager). If the
     gateway never becomes ready this raises before the agent is created - the agent is never brought
     up with a broken/absent boundary.
@@ -500,7 +501,7 @@ async def _contained_docker_backend(
     if not _gsp:
         raise ValueError("contained docker backend requires gateway_spec_path")
     try:
-        _stat_result = os.stat(_gsp)
+        _stat_result = os.stat(_gsp)  # noqa: PTH116  # trailing-slash semantics: pathlib strips it, changing non-directory rejection
     except OSError as exc:
         raise ValueError(f"gateway_spec_path {_gsp!r} is not accessible: {exc}") from exc
     if not _stat.S_ISREG(_stat_result.st_mode):
@@ -594,7 +595,7 @@ async def _contained_docker_backend(
         host_isolation.require_isolated_network(net_attrs, net_name)
     except RuntimeError:
         if network_created:
-            with _suppress():
+            with _Suppress():
                 internal_net.remove()
         raise
     expected_net_labels = {**boundary_labels, "recon.role": "agent-gateway-network"}
@@ -606,7 +607,7 @@ async def _contained_docker_backend(
         or bool(net_attrs.get("Containers"))
     ):
         if network_created:
-            with _suppress():
+            with _Suppress():
                 internal_net.remove()
         raise RuntimeError(
             f"contained network {net_name!r} failed ownership/driver/isolation/attachment checks; "
@@ -619,7 +620,7 @@ async def _contained_docker_backend(
         ca_volume = dc.volumes.create(name=ca_name, labels=expected_ca_labels)
         ca_created = True
     except docker.errors.APIError as exc:
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
         raise RuntimeError(f"gateway CA volume {ca_name!r} could not be created: {exc}") from exc
     ca_volume.reload()
@@ -627,9 +628,9 @@ async def _contained_docker_backend(
         (ca_volume.attrs.get("Labels") or {}).get(k) != v for k, v in expected_ca_labels.items()
     ):
         if ca_created:
-            with _suppress():
+            with _Suppress():
                 ca_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
         raise RuntimeError(
             f"gateway CA volume {ca_name!r} failed ownership checks; refusing to start gateway"
@@ -639,14 +640,14 @@ async def _contained_docker_backend(
 
     def _cleanup_boundary(gateway: Any | None = None) -> None:
         if gateway is not None:
-            with _suppress():
+            with _Suppress():
                 gateway.remove(force=True)
         if stage_volume is not None:
-            with _suppress():
+            with _Suppress():
                 stage_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             ca_volume.remove(force=True)
-        with _suppress():
+        with _Suppress():
             internal_net.remove()
 
     # 2. Gateway container: same recon.* labels as the agent so the independent reaper tears both
@@ -708,7 +709,7 @@ async def _contained_docker_backend(
         # place. Copy them into a per-launch volume owned by the gateway's UID (mode 0400). This
         # runs after every other check that can raise, so nothing staged outlives a failure.
         try:
-            with _suppress():
+            with _Suppress():
                 gateway_staging.sweep_stale(dc, boundary_labels)
             stage_volume = gateway_staging.stage(
                 dc,
@@ -857,7 +858,7 @@ async def _contained_docker_backend(
         await session.start()
         ready = await asyncio.to_thread(_wait_agent_ready, client, session)
         if not ready:
-            raise RuntimeError(
+            raise RuntimeError(  # noqa: TRY301  # The enclosing guard cleans up the boundary.
                 f"contained agent for {scan_id!r} did not publish its readiness marker"
             )
     except BaseException:
@@ -895,7 +896,7 @@ def _wait_gateway_ready(
     if require_capture_ready:
         ready_cmd += " && test -f /ca/recon-capture-ready"
     while time.monotonic() < deadline:
-        with _suppress():
+        with _Suppress():
             container.reload()
             if container.status == "running":
                 code, _ = container.exec_run(f"sh -c '{ready_cmd}'")
@@ -930,10 +931,10 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
     return False
 
 
-class _suppress:
+class _Suppress:
     """contextlib.suppress(Exception) without importing contextlib at module top."""
 
-    def __enter__(self) -> "_suppress":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> bool:

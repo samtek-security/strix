@@ -17,8 +17,8 @@ def test_image_installs_both_files_where_chromium_reads_them() -> None:
         in dockerfile
     )
     assert (
-        "COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json"
-        in dockerfile
+        "COPY --chmod=0644 containers/chromium-policy.json "
+        "/etc/chromium/policies/managed/recon.json" in dockerfile
     )
 
 

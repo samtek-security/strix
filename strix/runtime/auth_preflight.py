@@ -51,18 +51,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac as _hmac
 import io
 import json
 import logging
+import math
 import os
 import re
 import shlex
 import shutil
+import struct
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Protocol
 from urllib.parse import quote, urlsplit, urlunsplit
+
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +134,7 @@ def _slug(role: str) -> str:
 def _session_name(slug: str) -> str:
     """MUST match the engine's login instructions. "recon-spec-*" belongs to its parallel
     specialists, and a slug never holds "_", so such a role cannot take one of theirs."""
-    return f"recon_{slug}" if slug.split("-")[0] == "spec" else f"recon-{slug}"
+    return f"recon_{slug}" if slug.split("-", maxsplit=1)[0] == "spec" else f"recon-{slug}"
 
 
 def _cred_env(role: str) -> str:
@@ -168,15 +174,15 @@ def purge_auth_state_dir(path: str | None = None) -> None:
     try:
         if not target:
             return
-        if os.path.islink(target):
+        if os.path.islink(target):  # noqa: PTH114  # Keep raw trailing-slash symlink semantics.
             # Unlink the link only — never rmtree through it. A planted
             # `.recon-auth` -> `/workspace` would otherwise delete the sandbox.
-            os.unlink(target)
+            os.unlink(target)  # noqa: PTH108  # Keep raw trailing-slash path semantics.
             return
-        if os.path.isdir(target):
+        if os.path.isdir(target):  # noqa: PTH112  # Keep raw trailing-slash path semantics.
             shutil.rmtree(target, ignore_errors=True)
         elif os.path.lexists(target):
-            os.unlink(target)
+            os.unlink(target)  # noqa: PTH108  # Keep raw trailing-slash path semantics.
     except Exception:  # noqa: BLE001 - host-side TTL/test helper; never raise
         logger.exception("purge_auth_state_dir failed for %s", target)
 
@@ -255,7 +261,7 @@ def _may_open(url: str, url_allowed: UrlAllowed | None) -> bool:
         return False
 
 
-# Left as written when two URLs are compared. The browser adds escapes (a space, a non-ASCII letter),
+# The browser adds escapes (a space, a non-ASCII letter) to both sides of a URL comparison,
 # so both sides get them; nothing is ever decoded, since ``/api%2Fme`` and ``/api/me`` differ.
 _PATH_AS_IS = "/%:@!$&'()*+,;=[]|^\\"
 _QUERY_AS_IS = "/?%:@!$&()*+,;=[]|^\\"
@@ -408,7 +414,7 @@ def _direct_status(log: str, probe: str) -> int | None:
         return None
 
 
-def _landing_status(log: str, final: str) -> tuple[int | None, bool]:
+def _landing_status(log: str, final: str) -> tuple[int | None, bool]:  # noqa: PLR0911, PLR0912  # Each ambiguous frame fails closed.
     """Reject any document denial when the log cannot identify the main frame."""
     try:
         documents = json.loads(log)["data"]["requests"]
@@ -755,7 +761,7 @@ async def visible_sign_in_form(session: Any, session_name: str) -> bool | None:
     return result.strip() == "true"
 
 
-async def _verify(
+async def _verify(  # noqa: PLR0912, PLR0915  # Independent authentication gates fail closed.
     session: Any,
     flow: dict[str, Any],
     session_name: str,
@@ -922,7 +928,7 @@ async def _verify(
 
     # Fail-closed: require saved state AND (the declared success condition, or the probe when none
     # was declared) AND the protected probe. Any missing signal => not authenticated.
-    sem_ok = checks["success_condition"] if "success_condition" in checks else probe_ok
+    sem_ok = checks.get("success_condition", probe_ok)
     authenticated = bool(cookies_ok and sem_ok and probe_ok)
     state_text = ""
     if authenticated:
@@ -941,12 +947,12 @@ def _safe_mfa_timeout(raw: str | None, default: float = 90.0) -> float:
         v = float(raw) if raw and raw.strip() else default
     except (TypeError, ValueError):
         return default
-    if v != v or v in (float("inf"), float("-inf")):  # NaN / inf
+    if not math.isfinite(v):
         return default
     return max(1.0, min(v, 600.0))
 
 
-async def _complete_email_mfa(
+async def _complete_email_mfa(  # noqa: PLR0911  # Each unsafe MFA outcome is rejected explicitly.
     session: Any,
     flow: dict[str, Any],
     session_name: str,
@@ -964,8 +970,9 @@ async def _complete_email_mfa(
       - OTP code   -> fill the code field (operator ``otp_selector`` if given, else a
         single-textbox heuristic) and submit with Enter.
     Freshness is guaranteed by the pre-login UID baseline (only messages delivered after login
-    are considered), so a stale/pre-planted code is never reused. Returns (ok, note); never raises."""
-    from strix.runtime import mailbox as mb
+    are considered), so a stale/pre-planted code is never reused. Returns (ok, note);
+    never raises."""
+    from strix.runtime import mailbox as mb  # noqa: PLC0415  # Load only for MFA.
 
     cfg = mb.config_from_env()
     if not cfg.configured:
@@ -976,14 +983,18 @@ async def _complete_email_mfa(
     if baseline is None or not getattr(baseline, "ok", False):
         return (
             False,
-            "email MFA: could not baseline the mailbox before login (IMAP unreachable?) - failing closed",
+            (
+                "email MFA: could not baseline the mailbox before login "
+                "(IMAP unreachable?) - failing closed"
+            ),
         )
     query = mb.build_query(
         flow,
         since_epoch,
         baseline=baseline,
         allowed_origins=mb.origins_for_target(target_url),  # magic-link must point at the target
-        require_link_origin=True,  # enforced: an unparseable target => reject every link (no fail-open)
+        # An unparseable target rejects every link.
+        require_link_origin=True,
         timeout_s=_safe_mfa_timeout(os.environ.get("RECON_IMAP_TIMEOUT")),
     )
     # imaplib is blocking; run it off the event loop so heartbeats/other roles aren't stalled.
@@ -1045,14 +1056,11 @@ def _totp_code(
 ) -> str | None:
     """P7 host-side deterministic TOTP code (RFC 6238) from a base32 seed, stdlib only (no pyotp).
 
-    Removes the LLM from the TOTP step: the seed is brokered HOST-SIDE (RECON_TOTP_<ROLE> env, set by
+    Removes the LLM from the TOTP step: the seed is brokered HOST-SIDE
+    (RECON_TOTP_<ROLE> env, set by
     the control plane from the data-collection form, never echoed to the agent), the code is derived
     deterministically, and the preflight fills + submits it exactly like the email-OTP path. Returns
     None on a malformed/absent seed (fail closed -> the agent prompts for it as before)."""
-    import hashlib
-    import hmac as _hmac
-    import struct
-
     raw = (seed or "").strip().replace(" ", "")
     if not raw:
         return None
@@ -1178,7 +1186,7 @@ async def _resume_from_local_state(
     try:
         stale = True
         try:
-            age_h = (time.time() - os.path.getmtime(ctx.state_path)) / 3600.0
+            age_h = (time.time() - os.path.getmtime(ctx.state_path)) / 3600.0  # noqa: PTH204  # Preserve raw path semantics.
             ttl_h = float(os.environ.get("RECON_AUTH_STATE_TTL_HOURS", "12"))
             stale = age_h > ttl_h
         except (OSError, ValueError):
@@ -1281,7 +1289,7 @@ async def _login_and_verify(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
     email_baseline = None
     pre_submit = None
     if is_email_mfa:
-        from strix.runtime import mailbox as mb
+        from strix.runtime import mailbox as mb  # noqa: PLC0415  # Load only for MFA.
 
         async def _snapshot_baseline() -> None:
             nonlocal email_baseline
@@ -1341,7 +1349,7 @@ async def _login_and_verify(ctx: _RoleCtx, result: dict[str, Any]) -> dict[str, 
     return result
 
 
-async def preflight_role(
+async def preflight_role(  # noqa: PLR0911  # Each invalid role state fails closed at its own gate.
     session: Any,
     flow: dict[str, Any],
     *,
@@ -1507,7 +1515,8 @@ def _plan_flows(auth_flows: list[Any]) -> tuple[dict[str, dict[str, Any]], dict[
     the first. A header/api-key flow listed ahead of the browser flow for the same role must not
     cause the usable browser flow to be skipped.
     ``members``: the distinct role names per credential env var. Roles whose names slug alike, or
-    differ only by what upper-casing folds together, share that brokered credential, so logging the first in would
+    differ only by what upper-casing folds together, share that brokered credential, so
+    logging the first in would
     already leave it racing the others' credential; every colliding role is refused up front."""
     chosen: dict[str, dict[str, Any]] = {}
     members: dict[str, list[str]] = {}
@@ -1660,11 +1669,11 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
             "These roles are ALREADY authenticated and verified by the host. REUSE the named "
             "session - do NOT log in again:"
         )
-        for r in ok:
-            lines.append(
-                f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
-                f"`--session {r['session_name']}` for ALL testing as this identity."
-            )
+        lines.extend(
+            f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
+            f"`--session {r['session_name']}` for ALL testing as this identity."
+            for r in ok
+        )
     if oidc:
         lines.append(
             "These roles redirect to an external identity provider. The host could not complete "
@@ -1698,10 +1707,12 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
         lines.extend(f"  - Role '{r['role']}'." for r in blocked)
     if bad:
         lines.append(
-            "These roles could NOT be pre-authenticated by the host - log in yourself following the "
+            "These roles could NOT be pre-authenticated by the host - log in yourself "
+            "following the "
             "role's login steps; if that also fails, treat the role as UNAUTHENTICATED and do not "
             "make authenticated claims for it:"
         )
-        for r in bad:
-            lines.append(f"  - Role '{r['role']}': {r.get('reason') or 'preflight failed'}.")
+        lines.extend(
+            f"  - Role '{r['role']}': {r.get('reason') or 'preflight failed'}." for r in bad
+        )
     return "\n".join(lines)

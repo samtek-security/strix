@@ -34,9 +34,14 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from email.message import Message
-from typing import Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from email.message import Message
+
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +166,7 @@ class _Query:
 
 
 def _default_client_factory(cfg: MailboxConfig) -> _IMAPClient:
-    import imaplib  # local import: only needed on the real path, not in tests
+    import imaplib  # noqa: PLC0415  # Real connections alone need the IMAP client.
 
     if cfg.ssl:
         return imaplib.IMAP4_SSL(cfg.host, cfg.port, timeout=_IMAP_SOCKET_TIMEOUT)
@@ -395,7 +400,8 @@ def poll_for_factor(
     # (A query built with baseline_validity=0 disables the epoch check — standalone/tests only.)
     if query.baseline_uid <= 0:
         logger.warning(
-            "email-MFA: no mailbox UID baseline captured before login; refusing to poll (fail closed)"
+            "email-MFA: no mailbox UID baseline captured before login; "
+            "refusing to poll (fail closed)"
         )
         return EmailFactor()
     timeout = max(0.0, min(query.timeout_s, _MAX_POLL_TIMEOUT))  # finite, bounded
