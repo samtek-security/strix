@@ -141,7 +141,7 @@ refuse() {
       # The entrypoint can stop between the inspect above and this exec. Only a confirmed nonzero exit
       # continues to the final checks; anything else is an uncertain observation.
       # A probe that printed anything before it failed saw the marker or an unknown state: refuse it.
-      if [[ -n "$observation" ]]; then echo "FAIL  entrypoint ($mode): the failed probe printed output"; return 1; fi
+      if [[ -n "$observation" && "$observation" != "$absent" ]]; then echo "FAIL  entrypoint ($mode): the failed probe printed output"; return 1; fi
       state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
       if [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then break; fi
       echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1

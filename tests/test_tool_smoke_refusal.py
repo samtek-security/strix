@@ -18,6 +18,7 @@ import pytest
         ("zero-exit-during-probe", 1),
         ("marker-then-stopped", 1),
         ("partial-then-stopped", 1),
+        ("token-then-stopped", 0),
         ("zero-exit", 1),
         ("invalid-exit", 1),
         ("missing-log", 1),
@@ -55,7 +56,7 @@ docker() {
         unknown-state) echo "dead 1"; return ;;
         inspect-error) touch "$work/exited"; echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
-        marker-then-stopped|partial-then-stopped) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
+        marker-then-stopped|partial-then-stopped|token-then-stopped) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
         stopped-during-probe) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
         zero-exit-during-probe) if [ -e "$work/exited" ]; then echo "exited 0"; return; fi ;;
         invalid-exit) echo "exited unknown"; return ;;
@@ -74,6 +75,7 @@ docker() {
         unrelated-success) echo absent; return 0 ;;
         live-probe-error) echo "$8"; return 1 ;;
         stopped-during-probe|zero-exit-during-probe) touch "$work/exited"; return 1 ;;
+        token-then-stopped) echo "$8"; touch "$work/exited"; return 1 ;;
         partial-then-stopped) printf pres; touch "$work/exited"; return 1 ;;
         marker-then-stopped) echo present; touch "$work/exited"; return 1 ;;
         transient-marker) touch "$work/recon-agent-ready" ;;
