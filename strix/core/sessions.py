@@ -121,6 +121,13 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
         Path(temporary).unlink()
 
 
+def _require_no_result(checked: object) -> None:
+    """Refuse a validator result: a coroutine or generator has not run its checks, and a value is no
+    answer. The result is never closed or otherwise touched; it belongs to the caller."""
+    if checked is not None:
+        raise TypeError("the pop validator must be synchronous and return None")
+
+
 class _PooledConnectionSession(SQLiteSession):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         db_path = kwargs.get("db_path", args[1] if len(args) > 1 else ":memory:")
@@ -263,9 +270,21 @@ class _PooledConnectionSession(SQLiteSession):
 
         return await asyncio.to_thread(read)
 
-    async def pop_item(self) -> TResponseInputItem | None:
+    async def pop_item(
+        self, validate: Callable[[TResponseInputItem], None] | None = None
+    ) -> TResponseInputItem | None:
+        """Remove and return the newest item.
+
+        ``validate`` is a synchronous callback that sees the opened item before it is
+        deleted, inside the same transaction. If it raises, the item stays stored and
+        the error reaches the caller, so a caller's own read check cannot lose the
+        record it refuses. Only a sealed session takes one: an unsealed pop is two
+        separate database operations, so a check could not cover the row it deletes.
+        """
         sealer = self._session_sealer()
         if sealer is None:
+            if validate is not None:
+                raise ValueError("a validated pop needs a sealed session")
             await self.get_items(limit=1)
             return await super().pop_item()
 
@@ -286,6 +305,10 @@ class _PooledConnectionSession(SQLiteSession):
                     result = _open_session_item(
                         sealer, self._run_id, self.session_id, row[0], row[1]
                     )
+                    if validate is not None:
+                        _require_no_result(
+                            cast("Callable[[TResponseInputItem], object]", validate)(result)
+                        )
                     conn.execute("DELETE FROM agent_messages WHERE id=?", (row[0],))
                     conn.commit()
                 except BaseException:
@@ -555,7 +578,7 @@ def _is_unredacted_call(item: Any) -> bool:
     )
 
 
-def open_agent_session(agent_id: str, path: Path) -> SQLiteSession:
+def open_agent_session(agent_id: str, path: Path) -> _PooledConnectionSession:
     path.parent.mkdir(parents=True, exist_ok=True)
     return _PooledConnectionSession(session_id=agent_id, db_path=path)
 

@@ -628,3 +628,94 @@ async def test_stop_during_failed_protected_delivery_settles_and_preserves_mail(
         assert saved["pending_counts"]["child"] == 1
         assert [m["content"] for m in saved["mailboxes"]["child"]] == ["queued"]
         session.close()
+
+
+async def test_pop_that_fails_the_callers_check_keeps_the_record(tmp_path):
+    canary = "operator question canary 55012"
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-pop"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": canary}])
+
+        def refuse(item):
+            assert item["content"] == canary
+            raise ValueError("the caller's check refused the record")
+
+        with pytest.raises(ValueError, match="refused the record"):
+            await session.pop_item(validate=refuse)
+        assert [item["content"] for item in await session.get_items()] == [canary]
+
+        seen = []
+        popped = await session.pop_item(validate=seen.append)
+        assert popped["content"] == canary and seen == [popped]
+        assert await session.get_items() == []
+        assert await session.pop_item(validate=seen.append) is None
+        assert len(seen) == 1
+        session.close()
+
+
+async def test_a_validated_pop_refuses_a_validator_that_returns_anything(tmp_path):
+    canary = "operator question canary 77310"
+    db = tmp_path / "agents.db"
+    returned = []
+    with protect_state(tmp_path, Sealer(), run_id="run-pop-async"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": canary}])
+
+        async def check(_item):
+            raise AssertionError("never awaited")
+
+        def generator(_item):
+            yield _item
+
+        async def async_generator(_item):
+            yield _item
+
+        def keep(validator):
+            def run(item):
+                returned.append(validator(item))
+                return returned[-1]
+
+            return run
+
+        for refused in (check, generator, async_generator, lambda _item: True):
+            with pytest.raises(TypeError, match="synchronous"):
+                await session.pop_item(validate=keep(refused))
+            assert [item["content"] for item in await session.get_items()] == [canary]
+        session.close()
+    for result in returned:
+        if hasattr(result, "close") and not hasattr(result, "aclose"):
+            result.close()
+    plain = open_agent_session("plain", tmp_path / "plain.db")
+    await plain.add_items([{"role": "user", "content": canary}])
+    with pytest.raises(ValueError, match="sealed session"):
+        await plain.pop_item(validate=lambda _item: None)
+    assert [item["content"] for item in await plain.get_items()] == [canary]
+    plain.close()
+
+
+async def test_a_refused_validator_result_is_left_as_the_caller_had_it(tmp_path):
+    class Resource:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    def started():
+        yield 1
+        yield 2
+
+    running = started()
+    next(running)
+    resource = Resource()
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-pop-resource"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "kept"}])
+        for held in (resource, running):
+            with pytest.raises(TypeError, match="synchronous"):
+                await session.pop_item(validate=lambda _item, held=held: held)
+        assert resource.closed is False
+        assert next(running) == 2  # a started generator was not closed under its owner
+        assert len(await session.get_items()) == 1
+        session.close()
