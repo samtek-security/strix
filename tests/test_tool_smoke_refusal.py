@@ -14,6 +14,8 @@ import pytest
         ("inspect-error", 1),
         ("unrelated-success", 1),
         ("live-probe-error", 1),
+        ("stopped-during-probe", 0),
+        ("zero-exit-during-probe", 1),
         ("zero-exit", 1),
         ("invalid-exit", 1),
         ("missing-log", 1),
@@ -51,6 +53,8 @@ docker() {
         unknown-state) echo "dead 1"; return ;;
         inspect-error) touch "$work/exited"; echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
+        stopped-during-probe) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
+        zero-exit-during-probe) if [ -e "$work/exited" ]; then echo "exited 0"; return; fi ;;
         invalid-exit) echo "exited unknown"; return ;;
       esac
       if [ "$ticks" = 0 ]; then
@@ -66,6 +70,7 @@ docker() {
       case "$scenario" in
         unrelated-success) echo absent; return 0 ;;
         live-probe-error) echo "$8"; return 1 ;;
+        stopped-during-probe|zero-exit-during-probe) touch "$work/exited"; return 1 ;;
         transient-marker) touch "$work/recon-agent-ready" ;;
       esac
       sh -c "$5" "$6" "$work/recon-agent-ready" "$8" ;;

@@ -137,7 +137,13 @@ refuse() {
     observation="$(docker exec "$id" sh -c '
       [ -x "${1%/*}" ] || exit 1
       if [ -e "$1" ] || [ -L "$1" ]; then echo present; else printf "%s\n" "$2"; fi
-    ' sh /tmp/recon-agent-ready "$absent")" || return 1
+    ' sh /tmp/recon-agent-ready "$absent")" || {
+      # The entrypoint can stop between the inspect above and this exec. Only a confirmed nonzero exit
+      # continues to the final checks; anything else is an uncertain observation.
+      state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id")" || return 1
+      if [[ "$state" =~ ^exited\ [1-9][0-9]*$ ]]; then break; fi
+      echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1
+    }
     if [[ "$observation" != "$absent" ]]; then
       echo "FAIL  entrypoint ($mode): ready marker present or observation uncertain"; return 1
     fi
