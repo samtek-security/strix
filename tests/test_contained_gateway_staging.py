@@ -155,7 +155,7 @@ class _FakeDocker:
             base_url=base_url,
             verify=verify,
             timeout=60,
-            put=put,
+            _put=put,
             _url=lambda fmt, *a: fmt.format(*a),
         )
 

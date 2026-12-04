@@ -208,12 +208,12 @@ def _upload_authority(dc: Any, helper: Any, token: bytes) -> None:
         info.mtime = int(time.time())
         tar.addfile(info, io.BytesIO(token))
     api = dc.api
-    response = api.put(
+    # _put adds the endpoint's configured headers and the request timeout, as put_archive does.
+    response = api._put(  # noqa: SLF001
         api._url("/containers/{0}/archive", helper.id),  # noqa: SLF001
         params={"path": "/stage"},
         data=out.getvalue(),
         allow_redirects=False,
-        timeout=api.timeout,
     )
     if response.status_code != 200:  # noqa: PLR2004
         raise RuntimeError(f"could not upload the authority token (status {response.status_code})")
