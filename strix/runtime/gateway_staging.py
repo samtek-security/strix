@@ -157,6 +157,27 @@ def _labels(item: Any) -> dict[str, str]:
     return dict(labels)
 
 
+_LOCAL_TRANSPORTS = ("http+docker://localhost", "http+docker://localnpipe")
+
+
+def _require_private_transport(dc: Any) -> None:
+    """Refuse to send the token over a connection that is not a local socket or verified TLS.
+
+    docker-py reports a unix socket as http+docker://localhost and a Windows pipe as
+    http+docker://localnpipe. ssh is refused too: the token would cross a hop this worker does not
+    check. A TLS endpoint counts only when the client verifies the daemon's certificate.
+    """
+    api = getattr(dc, "api", None)
+    base = str(getattr(api, "base_url", "") or "")
+    local = base in _LOCAL_TRANSPORTS
+    verified_tls = base.startswith("https://") and bool(getattr(api, "verify", False))
+    if not (local or verified_tls):
+        raise StagingError(
+            "refusing to send the authority token: the Docker connection is not a local socket "
+            "or verified TLS (fail-closed)"
+        )
+
+
 def _create_helper(dc: Any, image: str, **kwargs: Any) -> Any:
     """Create the staging helper, fetching the image first when this host lacks it.
 
@@ -202,6 +223,8 @@ def stage(
     when the launch has one, so the gateway can publish its capture receipts under it. Those bytes
     are written into the volume through the Docker API, mode 0400, so no host file ever holds them.
     """
+    if authority_token:
+        _require_private_transport(dc)
     uid = uid if uid is not None else gateway_uid()
     run_id = uuid.uuid4().hex[:12]
     name = f"recon-gwstage-{boundary_labels.get('recon.scan_id') or 'default'}-{run_id}"

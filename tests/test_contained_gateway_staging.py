@@ -93,6 +93,7 @@ class _FakeDocker:
         self.image_cached = True
         self.pulled: list[str] = []
         self.helper_events: list[str] = []
+        self.api = SimpleNamespace(base_url="http+docker://localhost", verify=None)
         self.helper_run = self._helper_run
 
     def _no_volume(self, _name: str) -> Any:
@@ -747,6 +748,40 @@ def test_a_host_without_the_gateway_image_pulls_it_before_staging(
         _start_with_authority(spec, authority, AUTHORITY_URL)
     assert len(fake_docker.pulled) == 1
     assert len(fake_docker.helper_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("base_url", "verify", "sent"),
+    [
+        ("http+docker://localhost", None, True),
+        ("http+docker://localnpipe", None, True),
+        ("https://daemon.example:2376", "/certs/ca.pem", True),
+        ("https://daemon.example:2376", True, True),
+        ("http://daemon.example:2375", None, False),
+        ("https://daemon.example:2376", False, False),
+        ("https://daemon.example:2376", None, False),
+        ("http+docker://ssh", None, False),
+        ("", None, False),
+    ],
+)
+def test_the_authority_token_is_sent_only_over_a_local_socket_or_verified_tls(
+    fake_docker: _FakeDocker,
+    files: tuple[str, str],
+    authority: str,
+    base_url: str,
+    verify: object,
+    sent: bool,
+) -> None:
+    spec, _token = files
+    fake_docker.api = SimpleNamespace(base_url=base_url, verify=verify)
+    expected = "not ready" if sent else "refusing to send the authority token"
+    with pytest.raises((RuntimeError, gateway_staging.StagingError), match=expected):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert (fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]) is sent
+    if not sent:
+        assert fake_docker.helper_calls == []
+        assert not [v for v in fake_docker.volumes_made if v.name.startswith("recon-gwstage-")]
+        assert fake_docker.gateway_calls == []
 
 
 def test_a_failed_token_upload_removes_the_helper_and_volume(
