@@ -303,8 +303,12 @@ class _Image:
     def __init__(self, files: dict[str, tuple[Any, ...]]) -> None:
         self.files = files
         self.removed = False
+        self.chunks: list[int | None] = []
 
-    def get_archive(self, path: str) -> tuple[list[bytes], dict[str, Any]]:
+    def get_archive(
+        self, path: str, chunk_size: int | None = 2097152
+    ) -> tuple[list[bytes], dict[str, Any]]:
+        self.chunks.append(chunk_size)
         entry = self.files.get(path)
         if entry is None:
             raise FileNotFoundError(path)
@@ -314,7 +318,12 @@ class _Image:
             info.size, info.mode = len(entry[1]), entry[0] & 0o7777
             info.uid = entry[2] if len(entry) > 2 else 0
             tar.addfile(info, io.BytesIO(entry[1]))
-        return [out.getvalue()], {"mode": entry[0], "size": len(entry[1])}
+        data = out.getvalue()
+        step = chunk_size or len(data)
+        return [data[i : i + step] for i in range(0, len(data), step)], {
+            "mode": entry[0],
+            "size": len(entry[1]),
+        }
 
 
 WRAPPER = (Path(__file__).parent / "data" / "recon-chromium").read_bytes()
@@ -375,7 +384,9 @@ def test_an_image_without_a_working_wrapper_is_refused(files: dict[str, Any], me
         ({**GOOD, WRAPPER_PATH: (0o755, WRAPPER, 1)}, "no /usr/local/bin/recon-chromium"),
     ],
 )
-def test_a_file_or_directory_the_agent_could_rewrite_is_refused(files: dict[str, Any], message: str) -> None:
+def test_a_file_or_directory_the_agent_could_rewrite_is_refused(
+    files: dict[str, Any], message: str
+) -> None:
     with pytest.raises(RuntimeError, match=message):
         docker_client._require_browser_wrapper(_Image(files))
 
@@ -401,7 +412,9 @@ def test_the_owner_comes_from_the_first_header_and_only_one_block_is_read() -> N
     assert pulled == [0]
 
 
-@pytest.mark.parametrize("kind", [tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.SYMTYPE, tarfile.LNKTYPE])
+@pytest.mark.parametrize(
+    "kind", [tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.SYMTYPE, tarfile.LNKTYPE]
+)
 def test_a_first_header_that_is_not_a_plain_entry_has_no_owner(kind: bytes) -> None:
     info = tarfile.TarInfo("x")
     info.type, info.uid = kind, 0
@@ -454,3 +467,10 @@ def test_an_environment_chromium_flags_value_is_dropped(name: str) -> None:
     _apply_browser_sandbox(kwargs, _daemon())
     assert name not in kwargs["environment"]
     assert kwargs["environment"]["KEEP"] == "1"
+
+
+def test_directory_and_chromium_checks_ask_for_one_header_sized_chunk() -> None:
+    image = _Image(GOOD)
+    docker_client._require_browser_wrapper(image)
+    # the wrapper is read whole; every directory and /usr/bin/chromium asks for 512-byte chunks
+    assert image.chunks.count(512) == len(DIRS) + 1

@@ -193,14 +193,14 @@ def _first_entry_owner(stream: Any) -> int | None:
 
 
 def _image_file(container: Any, path: str, limit: int) -> tuple[int, int, bytes] | None:
-    """Return the Docker mode, owner UID and content of a regular file in a created container, or None.
+    """Return the mode, owner UID and content of a regular file in a created container, or None.
 
     The size comes from the archive's stat before any byte is read, and the read stops at
     ``limit``, so an oversized file cannot fill the host's memory. A ``limit`` of 0 reads only the
     archive's first header, for the owner.
     """
     try:
-        stream, stat = container.get_archive(path)
+        stream, stat = container.get_archive(path, chunk_size=_TAR_BLOCK if limit == 0 else None)
         try:
             mode, size = int(stat["mode"]), int(stat["size"])
             if mode & _S_IFMT_BITS or (limit and size > limit):
@@ -219,7 +219,9 @@ def _image_file(container: Any, path: str, limit: int) -> tuple[int, int, bytes]
                 close()
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             member = tar.next()
-            handle = tar.extractfile(member) if member is not None and member.isfile() else None
+            if member is None or not member.isfile():
+                return None
+            handle = tar.extractfile(member)
             return (mode, member.uid, handle.read(limit + 1)) if handle else None
     except Exception:  # noqa: BLE001 - a path that cannot be read counts as absent
         return None
@@ -236,7 +238,7 @@ def _image_dir_unsafe(container: Any, path: str) -> bool:
     1000:1000, so a directory it owns could be rewritten after this check.
     """
     try:
-        stream, stat = container.get_archive(path)
+        stream, stat = container.get_archive(path, chunk_size=_TAR_BLOCK)
         try:
             mode = int(stat["mode"])
             uid = _first_entry_owner(stream)
@@ -254,21 +256,27 @@ def _require_browser_wrapper(container: Any) -> None:
 
     A label says the image was built to carry it. This reads the files: the wrapper's content must
     be the reviewed one, which drops the sandbox-disabling switches under
-    ``RECON_CHROMIUM_SANDBOX=required``, and both files must be executable by any user, owned by root
-    and writable by no one else, since the agent runs as 1000:1000 and must not be able to rewrite
-    them. The directories on their paths meet the same rule.
+    ``RECON_CHROMIUM_SANDBOX=required``, and both files must be executable by any user, owned by
+    root and writable by no one else, since the agent runs as 1000:1000 and must not be able to
+    rewrite them. The directories on their paths meet the same rule.
     """
     wrapper = _image_file(container, _BROWSER_WRAPPER, _WRAPPER_MAX_BYTES)
     if wrapper is None or not wrapper[0] & 0o001 or wrapper[0] & 0o022 or wrapper[1] != 0:
-        raise RuntimeError(f"sandbox image has no {_BROWSER_WRAPPER} the agent can execute and not rewrite")
+        raise RuntimeError(
+            f"sandbox image has no {_BROWSER_WRAPPER} the agent can execute and not rewrite"
+        )
     if hashlib.sha256(wrapper[2]).hexdigest() != _BROWSER_WRAPPER_SHA256:
         raise RuntimeError(f"{_BROWSER_WRAPPER} in the sandbox image is not the reviewed wrapper")
     for directory in _WRAPPER_DIRS:
         if _image_dir_unsafe(container, directory):
-            raise RuntimeError(f"{directory} in the sandbox image is not a root-owned directory only root can write")
+            raise RuntimeError(
+                f"{directory} in the sandbox image is not a root-owned directory only root writes"
+            )
     chromium = _image_file(container, "/usr/bin/chromium", 0)
     if chromium is None or not chromium[0] & 0o001 or chromium[0] & 0o022 or chromium[1] != 0:
-        raise RuntimeError("sandbox image has no /usr/bin/chromium the agent can execute and not rewrite")
+        raise RuntimeError(
+            "sandbox image has no /usr/bin/chromium the agent can execute and not rewrite"
+        )
 
 
 _SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"

@@ -340,7 +340,11 @@ class _FakeAgentContainer:
             **dict.fromkeys(_DIRS, (1 << 31 | 493, b"")),
         }
 
-    def get_archive(self, path: str) -> tuple[list[bytes], dict[str, Any]]:
+    def get_archive(
+        self,
+        path: str,
+        chunk_size: int | None = 2097152,  # noqa: ARG002
+    ) -> tuple[list[bytes], dict[str, Any]]:
         mode, content = self.files.get(path, (0o644, _SYSTEM_PEM))
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as tar:
