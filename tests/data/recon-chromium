@@ -35,7 +35,7 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
       case $flag in
         *[*?[]*)
           # Dropping it would start Chromium with settings other than the ones asked for.
-          echo "recon-chromium: refusing CHROMIUM_FLAGS word with a glob character: $flag" >&2
+          echo "recon-chromium: refusing CHROMIUM_FLAGS switch with a glob character in its value: ${flag%%=*}" >&2
           exit 2
           ;;
       esac
