@@ -92,6 +92,7 @@ class _FakeDocker:
         self.upload_ok = True
         self.image_cached = True
         self.pulled: list[str] = []
+        self.helper_events: list[str] = []
         self.helper_run = self._helper_run
 
     def _no_volume(self, _name: str) -> Any:
@@ -137,6 +138,7 @@ class _FakeDocker:
     def _helper_run(self, kw: dict[str, Any]) -> Any:
         def put_archive(path: str, data: bytes) -> bool:
             assert path == "/stage"
+            self.helper_events.append("upload")
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 member = tar.next()
                 assert member is not None
@@ -149,7 +151,7 @@ class _FakeDocker:
 
         return SimpleNamespace(
             put_archive=put_archive,
-            start=lambda: None,
+            start=lambda: self.helper_events.append("start"),
             wait=lambda **_kw: {"StatusCode": self.helper_status},
             remove=lambda **_kw: setattr(self, "helpers_removed", self.helpers_removed + 1),
         )
@@ -572,6 +574,7 @@ def test_authority_token_is_staged_for_the_gateway_alone(
     assert not [v for v in helper["volumes"].values() if v["bind"].startswith("/src/authority")]
     assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
     assert fake_docker.authority_modes == [0o400]
+    assert fake_docker.helper_events == ["upload", "start"]
     assert gateway_staging.AUTHORITY_NAME not in helper["command"][0]
     assert "umask 0277" in helper["command"][0]
     (gateway,) = fake_docker.gateway_calls
@@ -753,6 +756,7 @@ def test_a_failed_token_upload_removes_the_helper_and_volume(
     fake_docker.upload_ok = False
     with pytest.raises(gateway_staging.StagingError):
         _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert fake_docker.helper_events == ["upload"]
     assert fake_docker.helpers_removed == 1
     assert all(v.removed for v in fake_docker.volumes_made if v.name.startswith("recon-gwstage-"))
     assert fake_docker.gateway_calls == []
