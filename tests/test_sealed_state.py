@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import sqlite3
-import types
 from pathlib import Path
 
 import pytest
@@ -655,9 +654,10 @@ async def test_pop_that_fails_the_callers_check_keeps_the_record(tmp_path):
         session.close()
 
 
-async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_session(tmp_path):
+async def test_a_validated_pop_refuses_a_validator_that_returns_anything(tmp_path):
     canary = "operator question canary 77310"
     db = tmp_path / "agents.db"
+    returned = []
     with protect_state(tmp_path, Sealer(), run_id="run-pop-async"):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": canary}])
@@ -671,11 +671,21 @@ async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_sessio
         async def async_generator(_item):
             yield _item
 
+        def keep(validator):
+            def run(item):
+                returned.append(validator(item))
+                return returned[-1]
+
+            return run
+
         for refused in (check, generator, async_generator, lambda _item: True):
             with pytest.raises(TypeError, match="synchronous"):
-                await session.pop_item(validate=refused)
+                await session.pop_item(validate=keep(refused))
             assert [item["content"] for item in await session.get_items()] == [canary]
         session.close()
+    for result in returned:
+        if hasattr(result, "close") and not hasattr(result, "aclose"):
+            result.close()
     plain = open_agent_session("plain", tmp_path / "plain.db")
     await plain.add_items([{"role": "user", "content": canary}])
     with pytest.raises(ValueError, match="sealed session"):
@@ -684,27 +694,28 @@ async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_sessio
     plain.close()
 
 
-async def test_a_validator_result_that_is_not_a_coroutine_is_not_touched(tmp_path):
+async def test_a_refused_validator_result_is_left_as_the_caller_had_it(tmp_path):
     class Resource:
         closed = False
 
         def close(self):
             self.closed = True
 
+    def started():
+        yield 1
+        yield 2
+
+    running = started()
+    next(running)
+    resource = Resource()
     db = tmp_path / "agents.db"
     with protect_state(tmp_path, Sealer(), run_id="run-pop-resource"):
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": "kept"}])
-
-        class Proxy(Resource):
-            # Reports a generator's class, as a forwarding proxy or a mock with a spec does.
-            @property
-            def __class__(self):
-                return types.GeneratorType
-
-        for held in (Resource(), Proxy()):
+        for held in (resource, running):
             with pytest.raises(TypeError, match="synchronous"):
                 await session.pop_item(validate=lambda _item, held=held: held)
-            assert held.closed is False
+        assert resource.closed is False
+        assert next(running) == 2  # a started generator was not closed under its owner
         assert len(await session.get_items()) == 1
         session.close()

@@ -10,7 +10,6 @@ import logging
 import os
 import sqlite3
 import tempfile
-import types
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -124,12 +123,9 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
 
 def _require_no_result(checked: object) -> None:
     """Refuse a validator result: a coroutine or generator has not run its checks, and a value is no
-    answer. Only a native coroutine or generator is closed; any other object is not touched."""
-    if checked is None:
-        return
-    if type(checked) in (types.CoroutineType, types.GeneratorType):
-        checked.close()
-    raise TypeError("the pop validator must be synchronous and return None")
+    answer. The result is never closed or otherwise touched; it belongs to the caller."""
+    if checked is not None:
+        raise TypeError("the pop validator must be synchronous and return None")
 
 
 class _PooledConnectionSession(SQLiteSession):
