@@ -306,6 +306,8 @@ rebuild() (
 # ELF headers describe the target and layout; GOAMD64 itself is a Go build setting.
 compare_headers() {
     local rebuilt assembled
+    # readelf treats @paths as a response file even after --. Pass literal pathnames.
+    set -- "${1/#@/.\/@}" "${2/#@/.\/@}"
     rebuilt="$(LC_ALL=C readelf -hW -- "$1")" || die "cannot read the ELF header of $1"
     assembled="$(LC_ALL=C readelf -hW -- "$2")" || die "cannot read the ELF header of $2"
     [[ "$rebuilt" == "ELF Header:"* ]] || die "expected a single ELF file: $1"
