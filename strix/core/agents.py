@@ -1124,7 +1124,7 @@ class AgentCoordinator:
                 or session._session_sealer() is not self._snapshot_sealer
             ):
                 raise RuntimeError("protected agent requires a protected session")
-            ids: list[str | None] = []
+            ids: list[str] = []
             for message in queued:
                 if message.get("from") == "user" and message.get("type") == "chat":
                     mid = message.get("id")
