@@ -16,12 +16,15 @@ class ProtectedSessionStorage(Protocol):
     """A storage contract. Method availability does not authenticate the writer."""
 
     async def add_items(self, items: list[TResponseInputItem]) -> None:
-        """Append ordinary records. Mailbox delivery must use add_protected_messages."""
+        """Append ordinary records. By convention mailbox delivery uses add_protected_messages."""
         ...
 
     async def get_items(self, limit: int | None = None) -> list[TResponseInputItem]: ...
 
-    async def pop_item(self) -> TResponseInputItem | None: ...
+    async def pop_item(self) -> TResponseInputItem | None:
+        """Remove and return the last record. A read check on the popped item runs on the writer's
+        side and is not part of this interface."""
+        ...
 
     async def clear_session(self) -> None: ...
 

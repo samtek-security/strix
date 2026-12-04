@@ -379,7 +379,10 @@ class _PooledConnectionSession(SQLiteSession):
     async def insert_protected_deliveries(
         self, items: list[TResponseInputItem], message_ids: list[str]
     ) -> list[tuple[str, TResponseInputItem]]:
-        """Return committed IDs with their redacted items for the writer's RPC reply."""
+        """Writer-side entry point: return committed IDs with their redacted items for the reply.
+
+        Callers outside the writer use add_protected_messages.
+        """
         sealer = self._session_sealer()
         if sealer is None or len(items) != len(message_ids):
             raise ValueError("protected message batch is invalid")
