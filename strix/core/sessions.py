@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -119,6 +120,16 @@ def _prepare_protected_db(path: Path, sealer: StateSealer, run_id: str) -> None:
             _verify_protected_db(path, sealer, run_id)
     finally:
         Path(temporary).unlink()
+
+
+def _require_no_result(checked: object) -> None:
+    """Refuse a validator result: a coroutine or generator has not run its checks, and a value is no
+    answer. Only a native coroutine or generator is closed; any other object is not touched."""
+    if checked is None:
+        return
+    if inspect.iscoroutine(checked) or inspect.isgenerator(checked):
+        checked.close()
+    raise TypeError("the pop validator must be synchronous and return None")
 
 
 class _PooledConnectionSession(SQLiteSession):
@@ -299,13 +310,9 @@ class _PooledConnectionSession(SQLiteSession):
                         sealer, self._run_id, self.session_id, row[0], row[1]
                     )
                     if validate is not None:
-                        checked = cast("Callable[[TResponseInputItem], object]", validate)(result)
-                        if checked is not None:
-                            # A coroutine or generator has not run its checks; a value is no answer.
-                            close = getattr(checked, "close", None)
-                            if callable(close):
-                                close()
-                            raise TypeError("the pop validator must be synchronous and return None")
+                        _require_no_result(
+                            cast("Callable[[TResponseInputItem], object]", validate)(result)
+                        )
                     conn.execute("DELETE FROM agent_messages WHERE id=?", (row[0],))
                     conn.commit()
                 except BaseException:

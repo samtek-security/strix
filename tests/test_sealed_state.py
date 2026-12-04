@@ -661,16 +661,16 @@ async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_sessio
         session = open_agent_session("root", db)
         await session.add_items([{"role": "user", "content": canary}])
 
-        async def check(item):
+        async def check(_item):
             raise AssertionError("never awaited")
 
-        def generator(item):
-            yield item
+        def generator(_item):
+            yield _item
 
-        async def async_generator(item):
-            yield item
+        async def async_generator(_item):
+            yield _item
 
-        for refused in (check, generator, async_generator, lambda item: True):
+        for refused in (check, generator, async_generator, lambda _item: True):
             with pytest.raises(TypeError, match="synchronous"):
                 await session.pop_item(validate=refused)
             assert [item["content"] for item in await session.get_items()] == [canary]
@@ -678,6 +678,25 @@ async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_sessio
     plain = open_agent_session("plain", tmp_path / "plain.db")
     await plain.add_items([{"role": "user", "content": canary}])
     with pytest.raises(ValueError, match="sealed session"):
-        await plain.pop_item(validate=lambda item: None)
+        await plain.pop_item(validate=lambda _item: None)
     assert [item["content"] for item in await plain.get_items()] == [canary]
     plain.close()
+
+
+async def test_a_validator_result_that_is_not_a_coroutine_is_not_touched(tmp_path):
+    class Resource:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-pop-resource"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": "kept"}])
+        held = Resource()
+        with pytest.raises(TypeError, match="synchronous"):
+            await session.pop_item(validate=lambda _item: held)
+        assert held.closed is False
+        assert len(await session.get_items()) == 1
+        session.close()
