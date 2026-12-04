@@ -16,7 +16,7 @@ bad="$(find . -mindepth 1 -name "*
 sha256sum -c --quiet SHA256SUMS >/dev/null || { echo "check-notices: a notice file does not match SHA256SUMS" >&2; exit 1; }
 
 listed="$(awk '{ print $2 }' SHA256SUMS | sort)"
-present="$(find . -type f ! -name SHA256SUMS | sed 's#^\./##' | sort)"
+present="$(find . -type f ! -path ./SHA256SUMS | sed 's#^\./##' | sort)"
 if [ "$listed" != "$present" ]; then
     extra="$(printf '%s\n%s\n' "$listed" "$present" | sort | uniq -u | tr '\n' ' ')"
     echo "check-notices: files and SHA256SUMS disagree: $extra" >&2

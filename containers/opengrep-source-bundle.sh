@@ -147,6 +147,7 @@ verify() {
 # symbolic link: a link would put the archives somewhere other than where the caller looked.
 bundle_dir() {
     local d="$1" cur="" part
+    [[ "$d" != *$'\n'* ]] || die "bundle directory contains a newline"
     while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
     [ -n "$d" ] || die "no bundle directory given"
     [[ "/$d/" != */../* ]] || die "$1 climbs out with .."

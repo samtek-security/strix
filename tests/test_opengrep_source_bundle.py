@@ -373,3 +373,14 @@ def test_verify_refuses_a_path_that_ends_in_a_newline(tmp_path):
     result = _run(bash, root / SCRIPT.name, "verify", str(bundle), env=env)
     assert result.returncode == 1
     assert "newline" in result.stderr
+
+
+@pytest.mark.parametrize("command", ["build", "verify"])
+@pytest.mark.parametrize("name", ["bundle\n", "parent\n/bundle"])
+def test_bundle_directory_argument_with_newline_is_refused(tmp_path, command, name):
+    root, _, env = _layout(tmp_path)
+    result = _run(_bash(), root / SCRIPT.name, command, str(tmp_path / name), env=env)
+    assert result.returncode == 1
+    assert "newline" in result.stderr
+    assert not (tmp_path / name).exists()
+    assert not (tmp_path / "bundle").exists()
