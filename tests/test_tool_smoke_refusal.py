@@ -15,6 +15,9 @@ import pytest
         ("unrelated-success", 1),
         ("live-probe-error", 1),
         ("stopped-during-probe", 0),
+        ("stopped-during-probe-missing-log", 1),
+        ("stopped-during-probe-copy-error", 1),
+        ("stopped-during-probe-late-marker", 1),
         ("zero-exit-during-probe", 1),
         ("marker-then-stopped", 1),
         ("partial-then-stopped", 1),
@@ -57,7 +60,7 @@ docker() {
         inspect-error) touch "$work/exited"; echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
         marker-then-stopped|partial-then-stopped|token-then-stopped) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
-        stopped-during-probe) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
+        stopped-during-probe*) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
         zero-exit-during-probe) if [ -e "$work/exited" ]; then echo "exited 0"; return; fi ;;
         invalid-exit) echo "exited unknown"; return ;;
       esac
@@ -74,7 +77,8 @@ docker() {
       case "$scenario" in
         unrelated-success) echo absent; return 0 ;;
         live-probe-error) echo "$8"; return 1 ;;
-        stopped-during-probe|zero-exit-during-probe) touch "$work/exited"; return 1 ;;
+        stopped-during-probe-late-marker) touch "$work/exited" "$work/late"; return 1 ;;
+        stopped-during-probe*|zero-exit-during-probe) touch "$work/exited"; return 1 ;;
         token-then-stopped) echo "$8"; touch "$work/exited"; return 1 ;;
         partial-then-stopped) printf pres; touch "$work/exited"; return 1 ;;
         marker-then-stopped) echo present; touch "$work/exited"; return 1 ;;
@@ -85,12 +89,12 @@ docker() {
       [ "$2" = "fixture:/tmp/." ] || return 1
       [ -e "$work/exited" ] || return 1
       echo cp >>"$work/reads"
-      if [ "$scenario" = copy-error ]; then echo "daemon unavailable" >&2; return 1; fi
+      if [ "$scenario" = copy-error ] || [ "$scenario" = stopped-during-probe-copy-error ]; then echo "daemon unavailable" >&2; return 1; fi
       if [ -e "$work/late" ]; then touch "$3/recon-agent-ready"; fi
       if [ "$scenario" = dangling-marker ]; then ln -s missing "$3/recon-agent-ready"; fi ;;
     logs)
       case "$scenario" in
-        missing-log) echo "unrelated startup failure" ;;
+        missing-log|stopped-during-probe-missing-log) echo "unrelated startup failure" ;;
         partial-log) echo "unexpected: $want" ;;
         log-error) echo "$want"; return 1 ;;
         *) echo "$want" ;;
