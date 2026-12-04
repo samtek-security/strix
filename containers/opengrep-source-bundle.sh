@@ -101,14 +101,19 @@ upstream_pins() (
     walk opengrep/opengrep "refs/tags/v$version" "" 0
 )
 
+# Keep one upstream snapshot per invocation. Build checks the manifest against it again after download.
+upstream_snapshot=
 pins() {
+    local have
     # The status is read here, not left to errexit: a caller such as `pins && echo` runs this function
     # with errexit off, and a failed read of the last repository would otherwise leave a list that
     # only looks whole.
-    want="$(upstream_pins)" || die "cannot read the v$version submodule tree upstream"
-    want="$(sort <<<"$want")"
+    if [ -z "$upstream_snapshot" ]; then
+        upstream_snapshot="$(upstream_pins)" || die "cannot read the v$version submodule tree upstream"
+        upstream_snapshot="$(sort <<<"$upstream_snapshot")"
+    fi
     have="$(awk '$1 == "archive" && $2 != "." { print $2, $3, $4 }' "$manifest" | sort)"
-    [ "$have" = "$want" ] || die "MANIFEST submodules differ from the v$version tree: $(diff <(echo "$want") <(echo "$have") | grep '^[<>]' | head -3 | tr '\n' ' ')"
+    [ "$have" = "$upstream_snapshot" ] || die "MANIFEST submodules differ from the v$version tree: $(diff <(echo "$upstream_snapshot") <(echo "$have") | grep '^[<>]' | head -3 | tr '\n' ' ')"
 }
 
 assembly() {

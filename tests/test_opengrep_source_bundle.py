@@ -148,6 +148,24 @@ def test_build_then_verify(tmp_path):
     assert "-C opengrep/libs/dep" in (bundle / "ASSEMBLE").read_text()
 
 
+def test_build_and_standalone_verify_each_fetch_every_tree_once(tmp_path):
+    root, _, env = _layout(tmp_path, nested="pinned")
+    log = tmp_path / "fetches"
+    env["FETCH_LOG"] = str(log)
+    git = tmp_path / "bin/git"
+    git.write_text(
+        '#!/bin/bash\nfor arg do\n'
+        '  case "$arg" in file://*.git) echo "${arg##*/}" >> "$FETCH_LOG" ;; esac\n'
+        'done\nexec /usr/bin/git "$@"\n'
+    )
+    git.chmod(0o755)
+    for command in ("build", "verify"):
+        log.write_text("")
+        result = _run(_bash(), root / SCRIPT.name, command, str(tmp_path / "bundle"), env=env)
+        assert result.returncode == 0, result.stderr
+        assert log.read_text().splitlines() == ["opengrep.git", "dep.git", "nested.git"]
+
+
 def test_version_bump_without_new_pins_is_refused(tmp_path):
     bash = _bash()
     root, _, env = _layout(tmp_path)
