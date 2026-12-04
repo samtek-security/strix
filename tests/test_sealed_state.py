@@ -652,3 +652,25 @@ async def test_pop_that_fails_the_callers_check_keeps_the_record(tmp_path):
         assert await session.pop_item(validate=seen.append) is None
         assert len(seen) == 1
         session.close()
+
+
+async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_session(tmp_path):
+    canary = "operator question canary 77310"
+    db = tmp_path / "agents.db"
+    with protect_state(tmp_path, Sealer(), run_id="run-pop-async"):
+        session = open_agent_session("root", db)
+        await session.add_items([{"role": "user", "content": canary}])
+
+        async def check(item):
+            raise AssertionError("never awaited")
+
+        with pytest.raises(TypeError, match="synchronous"):
+            await session.pop_item(validate=check)
+        assert [item["content"] for item in await session.get_items()] == [canary]
+        session.close()
+    plain = open_agent_session("plain", tmp_path / "plain.db")
+    await plain.add_items([{"role": "user", "content": canary}])
+    with pytest.raises(ValueError, match="sealed session"):
+        await plain.pop_item(validate=lambda item: None)
+    assert [item["content"] for item in await plain.get_items()] == [canary]
+    plain.close()
