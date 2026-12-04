@@ -10,8 +10,6 @@ import json
 import logging
 import os
 import re
-import shutil
-import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -136,20 +134,6 @@ def _read_authority_token(path: str) -> bytes:
     if not _AUTHORITY_TOKEN_RE.fullmatch(token):
         raise ValueError("authority_token_path must hold one token of at most 4096 ASCII token characters")
     return token
-
-
-def _stage_authority_snapshot(token: bytes) -> str:
-    """Write the validated token to a private directory only the worker can enter."""
-    directory = tempfile.mkdtemp(prefix="recon-authority-")
-    try:
-        path = os.path.join(directory, "authority-token")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(token)
-    except BaseException:
-        shutil.rmtree(directory, ignore_errors=True)
-        raise
-    return path
 
 
 def _canonical_reporter_url(raw: str) -> str:
@@ -713,14 +697,9 @@ async def _contained_docker_backend(
         # The worker's files are closed to every other UID, so the gateway cannot read them in
         # place. Copy them into a per-launch volume owned by the gateway's UID (mode 0400). This
         # runs after every other check that can raise, so nothing staged outlives a failure.
-        snapshot = ""
         try:
             with _suppress():
                 gateway_staging.sweep_stale(dc, boundary_labels)
-            if _auth_bytes:
-                # The helper is handed exactly the bytes checked above, from a directory only the
-                # worker can enter, never the original path.
-                snapshot = _stage_authority_snapshot(_auth_bytes)
             stage_volume = gateway_staging.stage(
                 dc,
                 image=gw_image,
@@ -729,14 +708,12 @@ async def _contained_docker_backend(
                 token_path=reporter_token_host,
                 uid=gateway_uid,
                 heartbeat_path=heartbeat_path or "",
-                authority_token_path=snapshot or None,
+                # Exactly the bytes checked above, uploaded through the Docker API: no host file.
+                authority_token=_auth_bytes or None,
             )
         except BaseException:
             _cleanup_boundary()
             raise
-        finally:
-            if snapshot:
-                shutil.rmtree(os.path.dirname(snapshot), ignore_errors=True)
         volumes[stage_volume.name] = {"bind": gateway_staging.STAGE_MOUNT, "mode": "ro"}
         token_mount = f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.TOKEN_NAME}"
         gateway_env["RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE"] = token_mount

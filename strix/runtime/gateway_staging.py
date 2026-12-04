@@ -12,8 +12,10 @@ gateway mounts that volume; the agent container never does.
 from __future__ import annotations
 
 import contextlib
+import io
 import logging
 import os
+import tarfile
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -35,12 +37,15 @@ HELPER_ROLE = "gateway-staging-helper"
 
 # Runs as root inside the helper. The umask makes every file 0400 from creation, so there is no
 # window in which a copy is readable by anyone but its owner. The authority token, when there is
-# one, is copied last and under the same umask.
-def _stage_script(with_authority: bool) -> str:
+# one, is already in /stage: the worker uploads it through the Docker API before the helper starts,
+# so it never exists as a host file.
+def _stage_script() -> str:
     copies = f"cp /src/{SPEC_NAME} /stage/{SPEC_NAME}; cp /src/{TOKEN_NAME} /stage/{TOKEN_NAME}; "
-    if with_authority:
-        copies += f"cp /src/{AUTHORITY_NAME} /stage/{AUTHORITY_NAME}; "
-    return "set -eu; umask 0277; " + copies + 'chown "$1:$1" /stage /stage/*; chmod 0500 /stage; chmod 0400 /stage/*'
+    return (
+        "set -eu; umask 0277; "
+        + copies
+        + 'chown "$1:$1" /stage /stage/*; chmod 0500 /stage; chmod 0400 /stage/*'
+    )
 
 
 _HELPER_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER")
@@ -152,6 +157,20 @@ def _labels(item: Any) -> dict[str, str]:
     return dict(labels)
 
 
+def _upload_authority(helper: Any, token: bytes) -> None:
+    """Put the token into the helper's /stage volume, owned by root and closed to everyone else."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo(AUTHORITY_NAME)
+        info.size = len(token)
+        info.mode = 0o400
+        info.uid = info.gid = 0
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(token))
+    if not helper.put_archive("/stage", out.getvalue()):
+        raise RuntimeError("could not upload the authority token")
+
+
 def stage(
     dc: Any,
     *,
@@ -161,12 +180,13 @@ def stage(
     token_path: str | Path,
     uid: int | None = None,
     heartbeat_path: str = "",
-    authority_token_path: str | Path | None = None,
+    authority_token: bytes | None = None,
 ) -> Any:
     """Create a fresh per-launch volume holding the files for the gateway's UID.
 
     The signed spec and the reporter token always go in. The control-plane authority token goes in
-    when the launch has one, so the gateway can publish its capture receipts under it.
+    when the launch has one, so the gateway can publish its capture receipts under it. Those bytes
+    are written into the volume through the Docker API, mode 0400, so no host file ever holds them.
     """
     uid = uid if uid is not None else gateway_uid()
     run_id = uuid.uuid4().hex[:12]
@@ -175,17 +195,16 @@ def stage(
     helper = None
     try:
         volume = dc.volumes.create(name=name, labels=volume_labels(boundary_labels, run_id))
-        helper = dc.containers.run(
+        helper = dc.containers.create(
             image,
             entrypoint=["/bin/sh", "-c"],
-            command=[_stage_script(bool(authority_token_path)), "stage", str(uid)],
+            command=[_stage_script(), "stage", str(uid)],
             user="0",
             network_mode="none",
             cap_drop=["ALL"],
             cap_add=list(_HELPER_CAPS),
             security_opt=["no-new-privileges"],
             read_only=True,
-            detach=True,
             labels={
                 **volume_labels(boundary_labels, run_id),
                 "recon.role": HELPER_ROLE,
@@ -194,14 +213,12 @@ def stage(
             volumes={
                 str(spec_path): {"bind": f"/src/{SPEC_NAME}", "mode": "ro"},
                 str(token_path): {"bind": f"/src/{TOKEN_NAME}", "mode": "ro"},
-                **(
-                    {str(authority_token_path): {"bind": f"/src/{AUTHORITY_NAME}", "mode": "ro"}}
-                    if authority_token_path
-                    else {}
-                ),
                 name: {"bind": "/stage", "mode": "rw"},
             },
         )
+        if authority_token:
+            _upload_authority(helper, authority_token)
+        helper.start()
         status = helper.wait().get("StatusCode")
         if status != 0:
             raise RuntimeError(f"staging helper exited with status {status}")  # noqa: TRY301
