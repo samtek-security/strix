@@ -70,6 +70,11 @@ Material classes of change (not an exhaustive git path list):
 - Sandbox image: Opengrep replaces Semgrep for the agent's SAST skill;
   trufflehog, trivy and the brotli decoder are pinned past known CVEs, each
   download checksummed.
+- Docker agent container: requires Chromium's own sandbox. A narrow seccomp
+  profile (strix/runtime/seccomp/recon-chromium.json, derived from the
+  Apache-2.0 moby default profile) allows the user-namespace calls the sandbox
+  needs; RECON_CHROMIUM_SANDBOX=required is pinned and a missing profile or an
+  unsupported architecture refuses the container.
 
 containers/Dockerfile is also modified (tool pins, strix/ COPY paths).
 scripts/ and packaging files in this directory are modified for the rebrand.

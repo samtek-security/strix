@@ -28,13 +28,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import io
+import json
 import logging
 import os
 import posixpath
 import tarfile
 import time
 import uuid
+from pathlib import Path
 from typing import Any, cast
 
 from agents.sandbox.errors import ExposedPortUnavailableError
@@ -119,6 +122,9 @@ def _apply_sandbox_devices(create_kwargs: dict[str, Any]) -> None:
 
 
 _UNPRIVILEGED_IMAGE_LABEL = "recon.sandbox.unprivileged"
+# Set by Recon's hardening layer, which installs the Chromium wrapper. The stock image carries the
+# label above but not the wrapper.
+_BROWSER_WRAPPER_IMAGE_LABEL = "recon.sandbox.chromium-wrapper"
 # Numeric, so an image cannot map the name to root. The image creates pentester as 1000:1000.
 _SANDBOX_USER = "1000:1000"
 
@@ -145,7 +151,132 @@ def _require_unprivileged_image(client: Any, image: str) -> str:
             "blocks. Rebuild it with Recon's engine/build-sandbox-image.sh, which adds the "
             "browser hardening layer over containers/Dockerfile."
         )
+    if labels.get(_BROWSER_WRAPPER_IMAGE_LABEL) != "1":
+        raise RuntimeError(
+            f"sandbox image {image!r} has no {_BROWSER_WRAPPER_IMAGE_LABEL} label, so it does not "
+            "carry the Chromium sandbox wrapper. Rebuild it with Recon's "
+            "engine/build-sandbox-image.sh."
+        )
     return str(found.id)
+
+
+_WRAPPER_MAX_BYTES = 8192
+# sha256 of Recon's engine/sandbox-chromium. Recon's tests compare the two, so a change to the
+# wrapper is reviewed and re-pinned here with it.
+_BROWSER_WRAPPER_SHA256 = "162691b8f9b1f644393d0dbd2ec0d2b3778145df3e93539e739caec78de1869b"
+_S_IFMT_BITS = (1 << 31) | (1 << 27) | (1 << 26) | (1 << 25) | (1 << 24) | (1 << 23) | (1 << 21)
+
+
+_TAR_BLOCK = 512
+_TAR_ENTRY_TYPES = (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
+
+
+def _first_entry_owner(stream: Any) -> int | None:
+    """Return the owner UID in the first tar header of a ``get_archive`` stream, or None.
+
+    Docker's path stat carries no owner, but the archive it streams does. Only the first block is
+    read, so an archive of a whole directory is never pulled. Anything but a plain file or directory
+    entry (a long-name or extended header, a link) returns None, so the caller refuses it.
+    """
+    head = b""
+    for chunk in stream:
+        head += chunk
+        if len(head) >= _TAR_BLOCK:
+            break
+    if len(head) < _TAR_BLOCK:
+        return None
+    try:
+        info = tarfile.TarInfo.frombuf(head[:_TAR_BLOCK], tarfile.ENCODING, "surrogateescape")
+    except tarfile.TarError:
+        return None
+    return info.uid if info.type in _TAR_ENTRY_TYPES else None
+
+
+def _image_file(container: Any, path: str, limit: int) -> tuple[int, int, bytes] | None:
+    """Return the mode, owner UID and content of a regular file in a created container, or None.
+
+    The size comes from the archive's stat before any byte is read, and the read stops at
+    ``limit``, so an oversized file cannot fill the host's memory. A ``limit`` of 0 reads only the
+    archive's first header, for the owner.
+    """
+    try:
+        stream, stat = container.get_archive(path, chunk_size=_TAR_BLOCK if limit == 0 else None)
+        try:
+            mode, size = int(stat["mode"]), int(stat["size"])
+            if mode & _S_IFMT_BITS or (limit and size > limit):
+                return None
+            if limit == 0:
+                uid = _first_entry_owner(stream)
+                return (mode, uid, b"") if uid is not None else None
+            data = b""
+            for chunk in stream:
+                data += chunk
+                if len(data) > limit + 4096:
+                    return None
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                close()
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            member = tar.next()
+            if member is None or not member.isfile():
+                return None
+            handle = tar.extractfile(member)
+            return (mode, member.uid, handle.read(limit + 1)) if handle else None
+    except Exception:  # noqa: BLE001 - a path that cannot be read counts as absent
+        return None
+
+
+_WRAPPER_DIRS = ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr")
+_DIR_BIT = 1 << 31
+
+
+def _image_dir_unsafe(container: Any, path: str) -> bool:
+    """True unless ``path`` is a directory owned by root that nobody else can write.
+
+    The mode comes from the stat and the owner from the archive's first header. The agent runs as
+    1000:1000, so a directory it owns could be rewritten after this check.
+    """
+    try:
+        stream, stat = container.get_archive(path, chunk_size=_TAR_BLOCK)
+        try:
+            mode = int(stat["mode"])
+            uid = _first_entry_owner(stream)
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                close()
+    except Exception:  # noqa: BLE001 - a directory that cannot be read counts as unsafe
+        return True
+    return not mode & _DIR_BIT or bool(mode & 0o022) or uid != 0
+
+
+def _require_browser_wrapper(container: Any) -> None:
+    """Refuse a container whose image does not hold the reviewed wrapper and a Chromium to run.
+
+    A label says the image was built to carry it. This reads the files: the wrapper's content must
+    be the reviewed one, which drops the sandbox-disabling switches under
+    ``RECON_CHROMIUM_SANDBOX=required``, and both files must be executable by any user, owned by
+    root and writable by no one else, since the agent runs as 1000:1000 and must not be able to
+    rewrite them. The directories on their paths meet the same rule.
+    """
+    wrapper = _image_file(container, _BROWSER_WRAPPER, _WRAPPER_MAX_BYTES)
+    if wrapper is None or not wrapper[0] & 0o001 or wrapper[0] & 0o022 or wrapper[1] != 0:
+        raise RuntimeError(
+            f"sandbox image has no {_BROWSER_WRAPPER} the agent can execute and not rewrite"
+        )
+    if hashlib.sha256(wrapper[2]).hexdigest() != _BROWSER_WRAPPER_SHA256:
+        raise RuntimeError(f"{_BROWSER_WRAPPER} in the sandbox image is not the reviewed wrapper")
+    for directory in _WRAPPER_DIRS:
+        if _image_dir_unsafe(container, directory):
+            raise RuntimeError(
+                f"{directory} in the sandbox image is not a root-owned directory only root writes"
+            )
+    chromium = _image_file(container, "/usr/bin/chromium", 0)
+    if chromium is None or not chromium[0] & 0o001 or chromium[0] & 0o022 or chromium[1] != 0:
+        raise RuntimeError(
+            "sandbox image has no /usr/bin/chromium the agent can execute and not rewrite"
+        )
 
 
 _SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
@@ -194,6 +325,160 @@ def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
     create_kwargs["user"] = _SANDBOX_USER
     create_kwargs["cap_drop"] = ["ALL"]
     create_kwargs["security_opt"] = ["no-new-privileges"]
+
+
+_BROWSER_WRAPPER = "/usr/local/bin/recon-chromium"
+_SECCOMP_PROFILE = Path(__file__).with_name("seccomp") / "recon-chromium.json"
+# clone is allowed unless it asks for CLONE_NEWNS, CLONE_NEWCGROUP or CLONE_NEWTIME. unshare is
+# allowed only for CLONE_NEWUSER, NEWPID, NEWNET, NEWIPC and NEWUTS: its mask is every other bit.
+_CLONE_REFUSED_FLAGS = 0x02020080
+_UNSHARE_OTHER_FLAGS = 0xFFFFFFFF & ~0x7C000000
+# Re-pin after a reviewed change to seccomp/recon-chromium.json: sha256 of its canonical JSON.
+_SECCOMP_PROFILE_SHA256 = "fb2d5a821d43cc4cbbde5c7862c04c76a8984220d8d7ce4d4a6dc8a608b4816b"
+_SECCOMP_ARCHES = ("amd64", "arm64")
+_DAEMON_ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
+# Calls that must never be allowed outright. Docker's own profile allows them only with a capability
+# the container does not hold.
+_NEVER_UNCONDITIONAL = frozenset(
+    {
+        "clone3",
+        "mount",
+        "umount",
+        "umount2",
+        "setns",
+        "pivot_root",
+        "open_by_handle_at",
+        "keyctl",
+        "add_key",
+        "request_key",
+        "bpf",
+        "kexec_load",
+        "init_module",
+        "finit_module",
+        "reboot",
+    }
+)
+
+
+def _rules(profile: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    return [r for r in profile["syscalls"] if name in r.get("names", ())]
+
+
+def load_browser_seccomp_profile(path: Path | None = None) -> str:
+    """Return the browser seccomp profile as compact JSON, or raise.
+
+    Docker's default profile refuses the namespace calls Chromium's sandbox needs, and an
+    unconfined container would hand them over along with everything else. The profile is read from
+    the package, never from the environment, and any deviation from the expected shape refuses the
+    launch: there is no fallback to the default or to ``unconfined``.
+    """
+    source = path or _SECCOMP_PROFILE
+    try:
+        raw = source.read_text(encoding="utf-8")
+        profile = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"browser seccomp profile unreadable ({source.name}): {exc}") from exc
+    if not isinstance(profile, dict) or not isinstance(profile.get("syscalls"), list):
+        raise RuntimeError("browser seccomp profile has no syscall rules")  # noqa: TRY004
+    if profile.get("defaultAction") != "SCMP_ACT_ERRNO":
+        raise RuntimeError("browser seccomp profile must deny by default")
+    for name in ("clone", "unshare"):
+        added = [
+            r
+            for r in _rules(profile, name)
+            if r.get("action") == "SCMP_ACT_ALLOW"
+            and "caps" not in r.get("includes", {})
+            and r.get("includes", {}).get("arches") == list(_SECCOMP_ARCHES)
+        ]
+        masks = [r.get("args") for r in added]
+        value = _CLONE_REFUSED_FLAGS if name == "clone" else _UNSHARE_OTHER_FLAGS
+        want = [{"index": 0, "value": value, "op": "SCMP_CMP_MASKED_EQ"}]
+        if want not in masks:
+            raise RuntimeError(f"browser seccomp profile lacks the masked {name} rule")
+    if not any(
+        r.get("action") == "SCMP_ACT_ALLOW"
+        and not r.get("args")
+        and "caps" not in r.get("includes", {})
+        and r.get("includes", {}).get("arches") == list(_SECCOMP_ARCHES)
+        for r in _rules(profile, "chroot")
+    ):
+        raise RuntimeError("browser seccomp profile lacks the chroot rule")
+    for rule in profile["syscalls"]:
+        banned = _NEVER_UNCONDITIONAL & set(rule.get("names", ()))
+        if (
+            banned
+            and rule.get("action") == "SCMP_ACT_ALLOW"
+            and "caps" not in rule.get("includes", {})
+        ):
+            raise RuntimeError(
+                f"browser seccomp profile allows {sorted(banned)} without a capability"
+            )
+    if not any(
+        r.get("action") == "SCMP_ACT_ERRNO" and r.get("errnoRet") == 38
+        for r in _rules(profile, "clone3")
+    ):
+        raise RuntimeError("browser seccomp profile must answer clone3 with ENOSYS")
+    # The checks above name what must be present. This one rejects anything added beside it: a
+    # second, broader rule for the same call would defeat the mask, since Docker applies both.
+    if _canonical_digest(profile) != _SECCOMP_PROFILE_SHA256:
+        raise RuntimeError("browser seccomp profile differs from the reviewed one")
+    return json.dumps(profile, separators=(",", ":"))
+
+
+def _canonical_digest(profile: dict[str, Any]) -> str:
+    text = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _require_supported_architecture(docker_client: Any) -> None:
+    """The profile's argument masks are written for amd64 and arm64; refuse any other daemon.
+
+    A container that names its own seccomp profile replaces the daemon's default. A host that set a
+    stricter default would lose it silently, so a daemon whose default is not Docker's built-in
+    one is refused as well.
+    """
+    try:
+        info = docker_client.info()
+        arch = str(info.get("Architecture", ""))
+        options = [str(o) for o in info.get("SecurityOptions") or ()]
+    except Exception as exc:  # any failure to learn it refuses the launch
+        raise RuntimeError(f"cannot read the Docker daemon's architecture: {exc}") from exc
+    if arch not in _DAEMON_ARCHES:
+        found = arch or "an unknown architecture"
+        raise RuntimeError(f"the browser sandbox profile covers amd64 and arm64, not {found!r}")
+    # Engines before 23 report the built-in profile as "default".
+    if not {"name=seccomp,profile=builtin", "name=seccomp,profile=default"} & set(options):
+        raise RuntimeError(
+            "the Docker daemon's default seccomp profile is not the built-in one, and the browser "
+            "profile would replace it"
+        )
+
+
+def _apply_browser_sandbox(create_kwargs: dict[str, Any], docker_client: Any) -> None:
+    """Make Chromium run with its own sandbox in the agent container.
+
+    agent-browser adds ``--no-sandbox`` whenever it sees ``/.dockerenv``. The required wrapper
+    drops every switch that turns a part of the sandbox off, so Chromium sandboxes its renderers
+    or refuses to start. The profile lets it create the namespaces it needs and nothing broader.
+    The two variables are set here whatever a manifest or caller supplied.
+    """
+    _require_supported_architecture(docker_client)
+    profile = load_browser_seccomp_profile()
+    environment = dict(create_kwargs.get("environment") or {})
+    # The Chromium launcher reads this and the wrapper only filters its command line, so a switch
+    # that disables the sandbox could arrive here. The image's own drop-ins add the flags it needs.
+    for name in [n for n in environment if n.upper() == "CHROMIUM_FLAGS"]:
+        logger.warning("%s is ignored: the browser sandbox is required", name)
+        del environment[name]
+    for name, value in (
+        ("RECON_CHROMIUM_SANDBOX", "required"),
+        ("AGENT_BROWSER_EXECUTABLE_PATH", _BROWSER_WRAPPER),
+    ):
+        if environment.get(name, value) != value:
+            logger.warning("%s is ignored: the browser sandbox is required", name)
+        environment[name] = value
+    create_kwargs["environment"] = environment
+    create_kwargs["security_opt"] = ["no-new-privileges", f"seccomp={profile}"]
 
 
 def _apply_resource_limits(create_kwargs: dict[str, Any]) -> None:
@@ -390,6 +675,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             _apply_sandbox_devices(create_kwargs)
 
         _apply_privilege_limits(create_kwargs)
+        _apply_browser_sandbox(create_kwargs, self.docker_client)
         _apply_resource_limits(create_kwargs)
         _apply_log_limits(create_kwargs)
         _apply_run_labels(create_kwargs)
@@ -461,6 +747,12 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             list(exposed_ports),
         )
         container = self.docker_client.containers.create(**create_kwargs)
+        try:
+            _require_browser_wrapper(container)
+        except Exception:
+            with contextlib.suppress(Exception):
+                container.remove(force=True)
+            raise
         if contained:
             try:
                 _install_gateway_trust(container, self.recon_gateway_container)

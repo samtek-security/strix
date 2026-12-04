@@ -1,0 +1,45 @@
+#!/bin/sh
+# agent-browser adds --no-sandbox whenever it guesses it runs in a container (/.dockerenv, docker or
+# kubepods in /proc/1/cgroup, CI set, or root), and has no setting to keep the sandbox. Where the
+# backend requires Chromium's own sandbox, drop the switches that turn any part of it off, so
+# Chromium either sandboxes its renderers or refuses to start with "No usable sandbox".
+if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
+  n=$#
+  while [ "$n" -gt 0 ]; do
+    arg=$1
+    shift
+    n=$((n - 1))
+    # Chromium reads a switch after one dash as well as two, with or without a value.
+    case $arg in
+      --*) name=${arg#--} ;;
+      -*) name=${arg#-} ;;
+      *) name= ;;
+    esac
+    case ${name%%=*} in
+      no-sandbox | disable-setuid-sandbox | single-process | no-zygote-sandbox | \
+        disable-namespace-sandbox | disable-seccomp-filter-sandbox | disable-gpu-sandbox) continue ;;
+    esac
+    set -- "$@" "$arg"
+  done
+  # The Chromium launcher also reads its switches from CHROMIUM_FLAGS, so filter that the same way.
+  if [ -n "${CHROMIUM_FLAGS:-}" ]; then
+    kept=
+    set -f
+    for flag in $CHROMIUM_FLAGS; do
+      case $flag in
+        --*) name=${flag#--} ;;
+        -*) name=${flag#-} ;;
+        *) name= ;;
+      esac
+      case ${name%%=*} in
+        no-sandbox | disable-setuid-sandbox | single-process | no-zygote-sandbox | \
+          disable-namespace-sandbox | disable-seccomp-filter-sandbox | disable-gpu-sandbox) continue ;;
+      esac
+      kept="$kept $flag"
+    done
+    set +f
+    CHROMIUM_FLAGS=${kept# }
+    export CHROMIUM_FLAGS
+  fi
+fi
+exec /usr/bin/chromium "$@"

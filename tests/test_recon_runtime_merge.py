@@ -323,20 +323,36 @@ _SYSTEM_PEM = b"-----BEGIN CERTIFICATE-----\nsystem\n-----END CERTIFICATE-----\n
 _GATEWAY_PEM = b"-----BEGIN CERTIFICATE-----\ngateway\n-----END CERTIFICATE-----\n"
 
 
+_DIRS = ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr")
+_WRAPPER_BYTES = (Path(__file__).parent / "data" / "recon-chromium").read_bytes()
+
+
 class _FakeAgentContainer:
     short_id = "abc"
 
     def __init__(self) -> None:
         self.archives: dict[str, bytes] = {}
         self.removed = False
+        # path -> (Docker mode, content): what the image holds besides the system CA bundle
+        self.files: dict[str, tuple[int, bytes]] = {
+            "/usr/local/bin/recon-chromium": (0o755, _WRAPPER_BYTES),
+            "/usr/bin/chromium": (0o755, b"#!/bin/sh\n"),
+            **dict.fromkeys(_DIRS, (1 << 31 | 493, b"")),
+        }
 
-    def get_archive(self, path: str) -> tuple[list[bytes], dict[str, Any]]:
+    def get_archive(
+        self,
+        path: str,
+        chunk_size: int | None = 2097152,  # noqa: ARG002
+    ) -> tuple[list[bytes], dict[str, Any]]:
+        mode, content = self.files.get(path, (0o644, _SYSTEM_PEM))
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode="w") as tar:
             info = tarfile.TarInfo(Path(path).name)
-            info.size = len(_SYSTEM_PEM)
-            tar.addfile(info, io.BytesIO(_SYSTEM_PEM))
-        return [out.getvalue()], {}
+            info.size = len(content)
+            info.mode = mode & 0o7777
+            tar.addfile(info, io.BytesIO(content))
+        return [out.getvalue()], {"mode": mode, "size": len(content)}
 
     def put_archive(self, path: str, data: bytes) -> bool:
         self.archives[path] = data
@@ -361,10 +377,18 @@ def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     client = docker_client.StrixDockerSandboxClient.__new__(docker_client.StrixDockerSandboxClient)
     images = types.SimpleNamespace(
         get=lambda _image: types.SimpleNamespace(
-            labels={"recon.sandbox.unprivileged": "1"}, id="sha256:checked"
+            labels={"recon.sandbox.unprivileged": "1", "recon.sandbox.chromium-wrapper": "1"},
+            id="sha256:checked",
         )
     )
-    client.docker_client = types.SimpleNamespace(containers=containers, images=images)
+    client.docker_client = types.SimpleNamespace(
+        containers=containers,
+        images=images,
+        info=lambda: {
+            "Architecture": "x86_64",
+            "SecurityOptions": ["name=seccomp,profile=builtin"],
+        },
+    )
     client.image_exists = lambda _image: True  # type: ignore[method-assign]
     client.recon_contained = contained
     client.recon_network = "recon-net-s1" if contained else ""
@@ -389,7 +413,8 @@ async def test_contained_container_ignores_network_and_device_overrides(
     assert "devices" not in kwargs
     assert "cap_add" not in kwargs
     assert kwargs["cap_drop"] == ["ALL"]
-    assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["security_opt"][0] == "no-new-privileges"
+    assert kwargs["security_opt"][1].startswith("seccomp={")
     assert kwargs["user"] == "1000:1000"
     assert kwargs["image"] == "sha256:checked"
     assert "extra_hosts" not in kwargs
@@ -414,7 +439,8 @@ async def test_uncontained_container_takes_the_upstream_overrides(
     assert kwargs["devices"] == ["/dev/net/tun:/dev/net/tun:rwm"]
     assert "cap_add" not in kwargs
     assert kwargs["cap_drop"] == ["ALL"]
-    assert kwargs["security_opt"] == ["no-new-privileges"]
+    assert kwargs["security_opt"][0] == "no-new-privileges"
+    assert kwargs["security_opt"][1].startswith("seccomp={")
     assert kwargs["user"] == "1000:1000"
     assert kwargs["extra_hosts"] == {"host.docker.internal": "host-gateway"}
     assert [m["Target"] for m in kwargs["mounts"]] == ["/workspace/repo", "/workspace/repo/sub"]
