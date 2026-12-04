@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 _ITEM: TypeAdapter[TResponseInputItem] = TypeAdapter(TResponseInputItem)
+_MAX_PROVIDER_DEPTH = 16
 _REQUIRED = frozenset({"add", "get", "pop", "clear", "replace", "protected_add"})
 
 
@@ -113,10 +114,35 @@ def _materialize(value: object) -> object:
     return value
 
 
+def _plain(value: object, depth: int = 0) -> bool:
+    # The shapes JSON can carry, bounded so a hostile reply cannot recurse without end.
+    if depth > _MAX_PROVIDER_DEPTH:
+        return False
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return True
+    if isinstance(value, list):
+        return all(_plain(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _plain(v, depth + 1) for k, v in value.items())
+    return False
+
+
 def _checked_item(raw: object) -> TResponseInputItem:
-    checked = _materialize(_ITEM.validate_python(raw, strict=True))
-    if checked != raw:
+    # The SDK's own item types have no provider_data field, but LiteLLM models attach one to the
+    # items they return and the runner stores them as they are. Validate the item without it, then
+    # hand it back unchanged, so a record that was written is a record that can be read.
+    provider_data = None
+    candidate = raw
+    if isinstance(raw, dict) and "provider_data" in raw:
+        provider_data = raw["provider_data"]
+        if not isinstance(provider_data, dict) or not _plain(provider_data):
+            raise ValueError("invalid storage item")
+        candidate = {k: v for k, v in raw.items() if k != "provider_data"}
+    checked = _materialize(_ITEM.validate_python(candidate, strict=True))
+    if checked != candidate:
         raise ValueError("invalid storage item")
+    if provider_data is not None:
+        checked = {**cast("dict[str, object]", checked), "provider_data": provider_data}
     return cast("TResponseInputItem", checked)
 
 

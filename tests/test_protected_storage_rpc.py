@@ -246,3 +246,73 @@ async def test_unrecognized_or_duplicate_ack_id_disables_writer(ids):
     with pytest.raises(StorageUnavailableError):
         await storage.get_items()
     assert channel.calls == ["protected_add"]
+
+
+_META = {"model": "litellm/example", "response_id": "r1", "extra": {"n": [1, 2.5, None, True]}}
+_PROVIDER_ITEMS = [
+    {
+        "id": "m1",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "hi", "annotations": []}],
+        "provider_data": _META,
+    },
+    {
+        "type": "function_call",
+        "call_id": "c1",
+        "name": "tool",
+        "arguments": "{}",
+        "provider_data": _META,
+    },
+    {"type": "reasoning", "id": "x1", "summary": [], "provider_data": _META},
+]
+
+
+async def test_supported_provider_data_survives_get_and_pop(writer):
+    storage = ProtectedStorageAdapter(Channel(writer))
+    await storage.add_items(_PROVIDER_ITEMS)
+    assert await storage.get_items() == _PROVIDER_ITEMS
+    assert await storage.pop_item() == _PROVIDER_ITEMS[-1]
+    assert await storage.get_items(limit=1) == _PROVIDER_ITEMS[1:2]
+    assert await storage.add_protected_messages(
+        [{"role": "user", "content": "d", "provider_data": _META}], ["id-1"]
+    ) == [{"role": "user", "content": "d", "provider_data": _META}]
+
+
+class _Reply(Channel):
+    """A writer that answers every call with one fixed reply."""
+
+    def __init__(self, reply):
+        super().__init__(None)
+        self.reply = reply
+
+    async def call(self, *_):
+        return self.reply
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"type": "reasoning", "id": "x", "summary": [], "provider_data": "text"},
+        {"type": "reasoning", "id": "x", "summary": [], "provider_data": {"k": object()}},
+        {"type": "reasoning", "id": "x", "summary": [], "provider_data": {1: "k"}},
+        {"type": "reasoning", "id": "x", "summary": [], "provider_data": {"a": {"a": {}}}, "x": 1},
+    ],
+)
+async def test_unsupported_provider_data_or_extra_fields_still_disable_the_adapter(bad):
+    storage = ProtectedStorageAdapter(_Reply([bad]))
+    with pytest.raises(StorageUnavailableError):
+        await storage.get_items()
+    with pytest.raises(StorageUnavailableError):
+        await storage.get_items()
+
+
+async def test_deeply_nested_provider_data_is_refused():
+    deep: dict[str, object] = {}
+    for _ in range(40):
+        deep = {"k": deep}
+
+    reply = [{"type": "reasoning", "id": "x", "summary": [], "provider_data": deep}]
+    with pytest.raises(StorageUnavailableError):
+        await ProtectedStorageAdapter(_Reply(reply)).get_items()
