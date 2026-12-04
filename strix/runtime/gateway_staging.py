@@ -20,6 +20,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
+import docker
+
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -157,6 +159,18 @@ def _labels(item: Any) -> dict[str, str]:
     return dict(labels)
 
 
+def _create_helper(dc: Any, image: str, **kwargs: Any) -> Any:
+    """Create the staging helper, fetching the image first when this host lacks it.
+
+    containers.run pulled a missing image; containers.create does not.
+    """
+    try:
+        return dc.containers.create(image, **kwargs)
+    except docker.errors.ImageNotFound:
+        dc.images.pull(image)
+        return dc.containers.create(image, **kwargs)
+
+
 def _upload_authority(helper: Any, token: bytes) -> None:
     """Put the token into the helper's /stage volume, owned by root and closed to everyone else."""
     out = io.BytesIO()
@@ -195,7 +209,8 @@ def stage(
     helper = None
     try:
         volume = dc.volumes.create(name=name, labels=volume_labels(boundary_labels, run_id))
-        helper = dc.containers.create(
+        helper = _create_helper(
+            dc,
             image,
             entrypoint=["/bin/sh", "-c"],
             command=[_stage_script(), "stage", str(uid)],

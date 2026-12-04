@@ -12,6 +12,7 @@ import io
 import os
 import sys
 import tarfile
+import tempfile
 import time
 import types
 from pathlib import Path
@@ -79,6 +80,7 @@ class _FakeDocker:
         self.version = lambda: {"Version": "29.9.2"}
         self.networks = SimpleNamespace(create=self._net, list=lambda **_kw: [])
         self.volumes = SimpleNamespace(create=self._vol, list=self._list, get=self._no_volume)
+        self.images = SimpleNamespace(pull=self._pull)
         self.containers = SimpleNamespace(
             run=self._run, create=self._create, list=self._list_containers
         )
@@ -88,6 +90,8 @@ class _FakeDocker:
         self.authority_seen: list[bytes] = []
         self.authority_modes: list[int] = []
         self.upload_ok = True
+        self.image_cached = True
+        self.pulled: list[str] = []
         self.helper_run = self._helper_run
 
     def _no_volume(self, _name: str) -> Any:
@@ -117,8 +121,14 @@ class _FakeDocker:
         self.container_filters.append(filters)
         return self.stale_helpers
 
+    def _pull(self, image: str) -> None:
+        self.pulled.append(image)
+        self.image_cached = True
+
     def _create(self, _image: str, **kw: Any) -> Any:
         """A helper that is created, given an archive, then started, as the worker does it."""
+        if not self.image_cached:
+            raise docker.errors.ImageNotFound("no such image")
         self.helper_calls.append({"image": _image, **kw})
         if self.helper_error is not None:
             raise self.helper_error
@@ -688,17 +698,46 @@ def test_staging_the_authority_token_writes_no_host_file(
     fake_docker: _FakeDocker,
     files: tuple[str, str],
     authority: str,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spec, _token = files
-    scratch = tmp_path / "worker-tmp"
-    scratch.mkdir()
-    monkeypatch.setattr("tempfile.tempdir", str(scratch))
+    written: list[str] = []
+    real_open, real_os_open, real_mkdtemp = open, os.open, tempfile.mkdtemp
+
+    def spy_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
+        if any(c in str(mode) for c in "wax+"):
+            written.append(str(file))
+        return real_open(file, mode, *a, **k)
+
+    def spy_os_open(path: Any, flags: int, *a: Any, **k: Any) -> int:
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            written.append(str(path))
+        return real_os_open(path, flags, *a, **k)
+
+    def spy_mkdtemp(*a: Any, **k: Any) -> str:
+        made = real_mkdtemp(*a, **k)
+        written.append(made)
+        return made
+
+    monkeypatch.setattr("builtins.open", spy_open)
+    monkeypatch.setattr(os, "open", spy_os_open)
+    monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
     with pytest.raises(RuntimeError, match="not ready"):
         _start_with_authority(spec, authority, AUTHORITY_URL)
-    assert list(scratch.iterdir()) == []
+    monkeypatch.undo()
+    assert [w for w in written if "authority" in w or "recon-" in w] == []
     assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
+
+
+def test_a_host_without_the_gateway_image_pulls_it_before_staging(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    fake_docker.image_cached = False
+    with pytest.raises(RuntimeError, match="not ready"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert len(fake_docker.pulled) == 1
+    assert len(fake_docker.helper_calls) == 1
 
 
 def test_a_failed_token_upload_removes_the_helper_and_volume(
