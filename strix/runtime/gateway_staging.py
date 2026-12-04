@@ -157,19 +157,20 @@ def _labels(item: Any) -> dict[str, str]:
     return dict(labels)
 
 
-_LOCAL_TRANSPORTS = ("http+docker://localhost", "http+docker://localnpipe")
+_LOCAL_TRANSPORT = "http+docker://localhost"
 
 
 def _require_private_transport(dc: Any) -> None:
     """Refuse to send the token over a connection that is not a local socket or verified TLS.
 
-    docker-py reports a unix socket as http+docker://localhost and a Windows pipe as
-    http+docker://localnpipe. ssh is refused too: the token would cross a hop this worker does not
-    check. A TLS endpoint counts only when the client verifies the daemon's certificate.
+    docker-py reports a unix socket as http+docker://localhost. A Windows named pipe is refused
+    because the same alias covers pipes on other hosts, and so is ssh: the token would cross a hop
+    this worker does not check. A TLS endpoint counts only when the client verifies the daemon's
+    certificate.
     """
     api = getattr(dc, "api", None)
     base = str(getattr(api, "base_url", "") or "")
-    local = base in _LOCAL_TRANSPORTS
+    local = base == _LOCAL_TRANSPORT
     verified_tls = base.startswith("https://") and bool(getattr(api, "verify", False))
     if not (local or verified_tls):
         raise StagingError(
@@ -192,8 +193,12 @@ def _create_helper(dc: Any, image: str, **kwargs: Any) -> Any:
         return dc.containers.create(image, **kwargs)
 
 
-def _upload_authority(helper: Any, token: bytes) -> None:
-    """Put the token into the helper's /stage volume, owned by root and closed to everyone else."""
+def _upload_authority(dc: Any, helper: Any, token: bytes) -> None:
+    """Put the token into the helper's /stage volume, owned by root and closed to everyone else.
+
+    This is put_archive with redirects off: the request is sent once, and any 3xx answer fails the
+    launch instead of resending the token to wherever the answer points.
+    """
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         info = tarfile.TarInfo(AUTHORITY_NAME)
@@ -202,8 +207,16 @@ def _upload_authority(helper: Any, token: bytes) -> None:
         info.uid = info.gid = 0
         info.mtime = int(time.time())
         tar.addfile(info, io.BytesIO(token))
-    if not helper.put_archive("/stage", out.getvalue()):
-        raise RuntimeError("could not upload the authority token")
+    api = dc.api
+    response = api.put(
+        api._url("/containers/{0}/archive", helper.id),  # noqa: SLF001
+        params={"path": "/stage"},
+        data=out.getvalue(),
+        allow_redirects=False,
+        timeout=api.timeout,
+    )
+    if response.status_code != 200:  # noqa: PLR2004
+        raise RuntimeError(f"could not upload the authority token (status {response.status_code})")
 
 
 def stage(
@@ -255,7 +268,7 @@ def stage(
             },
         )
         if authority_token:
-            _upload_authority(helper, authority_token)
+            _upload_authority(dc, helper, authority_token)
         helper.start()
         status = helper.wait().get("StatusCode")
         if status != 0:

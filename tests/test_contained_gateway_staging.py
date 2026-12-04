@@ -89,11 +89,11 @@ class _FakeDocker:
         self.helpers_removed = 0
         self.authority_seen: list[bytes] = []
         self.authority_modes: list[int] = []
-        self.upload_ok = True
         self.image_cached = True
         self.pulled: list[str] = []
         self.helper_events: list[str] = []
-        self.api = SimpleNamespace(base_url="http+docker://localhost", verify=None)
+        self.upload_status = 200
+        self.api = self._make_api("http+docker://localhost", None)
         self.helper_run = self._helper_run
 
     def _no_volume(self, _name: str) -> Any:
@@ -134,13 +134,14 @@ class _FakeDocker:
         self.helper_calls.append({"image": _image, **kw})
         if self.helper_error is not None:
             raise self.helper_error
-        return self.helper_run(kw)
+        return self.helper_run()
 
-    def _helper_run(self, kw: dict[str, Any]) -> Any:
-        def put_archive(path: str, data: bytes) -> bool:
-            assert path == "/stage"
+    def _make_api(self, base_url: str, verify: object) -> Any:
+        def put(_url: str, **kw: Any) -> Any:
+            assert kw["allow_redirects"] is False
+            assert kw["params"] == {"path": "/stage"}
             self.helper_events.append("upload")
-            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            with tarfile.open(fileobj=io.BytesIO(kw["data"])) as tar:
                 member = tar.next()
                 assert member is not None
                 assert member.name == gateway_staging.AUTHORITY_NAME
@@ -148,10 +149,19 @@ class _FakeDocker:
                 extracted = tar.extractfile(member)
                 assert extracted is not None
                 self.authority_seen.append(extracted.read())
-            return self.upload_ok
+            return SimpleNamespace(status_code=self.upload_status)
 
         return SimpleNamespace(
-            put_archive=put_archive,
+            base_url=base_url,
+            verify=verify,
+            timeout=60,
+            put=put,
+            _url=lambda fmt, *a: fmt.format(*a),
+        )
+
+    def _helper_run(self) -> Any:
+        return SimpleNamespace(
+            id="helper1",
             start=lambda: self.helper_events.append("start"),
             wait=lambda **_kw: {"StatusCode": self.helper_status},
             remove=lambda **_kw: setattr(self, "helpers_removed", self.helpers_removed + 1),
@@ -754,7 +764,7 @@ def test_a_host_without_the_gateway_image_pulls_it_before_staging(
     ("base_url", "verify", "sent"),
     [
         ("http+docker://localhost", None, True),
-        ("http+docker://localnpipe", None, True),
+        ("http+docker://localnpipe", None, False),
         ("https://daemon.example:2376", "/certs/ca.pem", True),
         ("https://daemon.example:2376", True, True),
         ("http://daemon.example:2375", None, False),
@@ -773,7 +783,7 @@ def test_the_authority_token_is_sent_only_over_a_local_socket_or_verified_tls(
     sent: bool,
 ) -> None:
     spec, _token = files
-    fake_docker.api = SimpleNamespace(base_url=base_url, verify=verify)
+    fake_docker.api = fake_docker._make_api(base_url, verify)  # noqa: SLF001
     expected = "not ready" if sent else "refusing to send the authority token"
     with pytest.raises((RuntimeError, gateway_staging.StagingError), match=expected):
         _start_with_authority(spec, authority, AUTHORITY_URL)
@@ -784,11 +794,23 @@ def test_the_authority_token_is_sent_only_over_a_local_socket_or_verified_tls(
         assert fake_docker.gateway_calls == []
 
 
+def test_a_redirect_answer_to_the_token_upload_fails_the_launch(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str
+) -> None:
+    spec, _token = files
+    fake_docker.upload_status = 307
+    with pytest.raises(gateway_staging.StagingError):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert fake_docker.helper_events == ["upload"]
+    assert fake_docker.helpers_removed == 1
+    assert fake_docker.gateway_calls == []
+
+
 def test_a_failed_token_upload_removes_the_helper_and_volume(
     fake_docker: _FakeDocker, files: tuple[str, str], authority: str
 ) -> None:
     spec, _token = files
-    fake_docker.upload_ok = False
+    fake_docker.upload_status = 500
     with pytest.raises(gateway_staging.StagingError):
         _start_with_authority(spec, authority, AUTHORITY_URL)
     assert fake_docker.helper_events == ["upload"]
