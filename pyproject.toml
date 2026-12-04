@@ -110,6 +110,7 @@ path = "scripts/tui_sidecar_hook.py"
 
 [tool.mypy]
 python_version = "3.12"
+mypy_path = "$MYPY_CONFIG_FILE_DIR/typings"
 strict = true
 strict_optional = true
 warn_redundant_casts = true

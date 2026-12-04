@@ -152,7 +152,7 @@ def _canonical_reporter_url(raw: str) -> str:
     """
     try:
         parts = urlsplit(raw)
-        host = parts.hostname
+        host = parts.hostname or ""
         port = parts.port
     except ValueError as exc:
         raise ValueError(
@@ -878,6 +878,7 @@ def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOU
 
     Readiness never opens the token, and the failure would surface only after a trip.
     """
+    code: int | None
     code, _out = gateway.exec_run(["head", "-c", "1", token_mount])
     return code == 0
 

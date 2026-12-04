@@ -20,7 +20,7 @@ import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 
 if TYPE_CHECKING:
@@ -370,8 +370,7 @@ def rules_from_context(context: dict[str, object] | None) -> Sequence[Intercepti
 def gateway_from_context(context: dict[str, object] | None) -> ApprovalGateway | None:
     if not context:
         return None
-    gateway = context.get(APPROVAL_GATEWAY_KEY)
-    return gateway if gateway is not None else None
+    return cast("ApprovalGateway | None", context.get(APPROVAL_GATEWAY_KEY))
 
 
 def ask_timeout_from_context(context: dict[str, object] | None) -> float:

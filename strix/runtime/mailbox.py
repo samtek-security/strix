@@ -28,7 +28,7 @@ is dependency-injected (``client_factory``) so this is unit-testable with no net
 
 from __future__ import annotations
 
-import email
+import email.utils
 import logging
 import os
 import re
@@ -222,9 +222,11 @@ def _matches(msg: Message, q: _Query) -> bool:
     date_hdr = msg.get("Date")
     if date_hdr:
         try:
-            ts = email.utils.mktime_tz(email.utils.parsedate_tz(date_hdr))
-            if ts < q.since_epoch - 600:  # >10min before login by the sender's own clock: drop
-                return False
+            parsed = email.utils.parsedate_tz(date_hdr)
+            if parsed is not None:
+                ts = email.utils.mktime_tz(parsed)
+                if ts < q.since_epoch - 600:  # >10min before login by the sender's own clock: drop
+                    return False
         except (TypeError, ValueError):
             pass
     return True
@@ -254,9 +256,9 @@ def _extract(msg: Message, q: _Query) -> EmailFactor:
         link = cand
         break
     otp = ""
-    m = re.search(q.otp_pattern, text)
-    if m:
-        otp = m.group(1) if m.groups() else m.group(0)
+    otp_match = re.search(q.otp_pattern, text)
+    if otp_match:
+        otp = otp_match.group(1) if otp_match.groups() else otp_match.group(0)
     return EmailFactor(
         otp=otp, link=link, subject=msg.get("Subject") or "", found=bool(otp or link)
     )
@@ -430,7 +432,7 @@ def poll_for_factor(
 
 
 def build_query(
-    flow: dict,
+    flow: dict[str, Any],
     since_epoch: float,
     *,
     baseline: Baseline | None = None,
