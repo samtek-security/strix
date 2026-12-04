@@ -664,9 +664,16 @@ async def test_a_validated_pop_refuses_an_async_validator_and_an_unsealed_sessio
         async def check(item):
             raise AssertionError("never awaited")
 
-        with pytest.raises(TypeError, match="synchronous"):
-            await session.pop_item(validate=check)
-        assert [item["content"] for item in await session.get_items()] == [canary]
+        def generator(item):
+            yield item
+
+        async def async_generator(item):
+            yield item
+
+        for refused in (check, generator, async_generator, lambda item: True):
+            with pytest.raises(TypeError, match="synchronous"):
+                await session.pop_item(validate=refused)
+            assert [item["content"] for item in await session.get_items()] == [canary]
         session.close()
     plain = open_agent_session("plain", tmp_path / "plain.db")
     await plain.add_items([{"role": "user", "content": canary}])

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import inspect
 import json
 import logging
 import os
@@ -300,11 +299,13 @@ class _PooledConnectionSession(SQLiteSession):
                         sealer, self._run_id, self.session_id, row[0], row[1]
                     )
                     if validate is not None:
-                        checked = validate(result)
-                        if inspect.isawaitable(checked):
-                            if inspect.iscoroutine(checked):
-                                checked.close()
-                            raise TypeError("the pop validator must be synchronous")
+                        checked = cast("Callable[[TResponseInputItem], object]", validate)(result)
+                        if checked is not None:
+                            # A coroutine or generator has not run its checks; a value is no answer.
+                            close = getattr(checked, "close", None)
+                            if callable(close):
+                                close()
+                            raise TypeError("the pop validator must be synchronous and return None")
                     conn.execute("DELETE FROM agent_messages WHERE id=?", (row[0],))
                     conn.commit()
                 except BaseException:
