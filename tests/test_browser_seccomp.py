@@ -478,3 +478,39 @@ def test_directory_and_chromium_checks_ask_for_one_header_sized_chunk() -> None:
     docker_client._require_browser_wrapper(image)
     # the wrapper is read whole; every directory and /usr/bin/chromium asks for 512-byte chunks
     assert image.chunks.count(512) == len(DIRS) + 1
+
+
+def _run_wrapper(
+    tmp_path: Path, env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    # The wrapper with its launcher swapped for one that prints the arguments Chromium would get.
+    launcher = tmp_path / "chromium"
+    launcher.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
+    wrapper = tmp_path / "recon-chromium"
+    wrapper.write_bytes(WRAPPER.replace(b"/usr/bin/chromium", str(launcher).encode()))
+    launcher.chmod(0o755)
+    wrapper.chmod(0o755)
+    return subprocess.run(
+        [str(wrapper), *args],
+        env={"PATH": "/usr/bin:/bin", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_a_required_sandbox_refuses_chromium_flags_and_the_debug_mode(tmp_path: Path) -> None:
+    # The launcher resets CHROMIUM_FLAGS and adds --single-process in debug mode (-g, --debug).
+    required = {"RECON_CHROMIUM_SANDBOX": "required"}
+    flags = "--proxy-server=http://proxy.example/?sig=abc123SECRET"
+    run = _run_wrapper(tmp_path, {**required, "CHROMIUM_FLAGS": flags}, "about:blank")
+    assert run.returncode == 2
+    assert run.stdout == ""
+    assert "abc123SECRET" not in run.stderr
+    assert "proxy" not in run.stderr
+    for args in (("-g",), ("--debug",), ("--headless=new", "-g", "about:blank")):
+        run = _run_wrapper(tmp_path, required, *args)
+        assert run.returncode == 2, args
+        assert run.stdout == ""
+    assert _run_wrapper(tmp_path, required, "about:blank").stdout == "about:blank\n"
+    assert _run_wrapper(tmp_path, {}, "-g").stdout == "-g\n"

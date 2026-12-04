@@ -15,50 +15,26 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
       -*) name=${arg#-} ;;
       *) name= ;;
     esac
+    case $arg in
+      -g | --debug)
+        echo "recon-chromium: refusing the launcher's debug mode, which runs Chromium single-process" >&2
+        exit 2
+        ;;
+    esac
     case ${name%%=*} in
       no-sandbox | disable-setuid-sandbox | single-process | no-zygote-sandbox | \
         disable-namespace-sandbox | disable-seccomp-filter-sandbox | disable-gpu-sandbox) continue ;;
     esac
     set -- "$@" "$arg"
   done
-  # The Chromium launcher also reads its switches from CHROMIUM_FLAGS, expands the string again and
-  # lets /etc/chromium.d add the image's own flags after it, so the image keeps the last word. Split
-  # the value here the way the launcher will (default IFS, no globbing at that point), so this filter
-  # judges the words Chromium receives. A word with a glob character stops the launch: the launcher's
-  # expansion could match a file in the working directory and turn it into a switch, and dropping
-  # the word instead would start Chromium on a different setting (a proxy address, say).
+  # The Chromium launcher (/usr/bin/chromium) resets CHROMIUM_FLAGS before it reads its own snippets,
+  # so a value given here would be discarded without a word. Refuse it instead of pretending to
+  # honour it. The launcher's debug mode (-g, --debug) starts Chromium under gdb and adds
+  # --single-process itself, after the check above, so that mode is refused too. The messages
+  # quote nothing from the input: a value may carry a signed URL.
   if [ -n "${CHROMIUM_FLAGS:-}" ]; then
-    unset IFS
-    kept=
-    set -f
-    for flag in $CHROMIUM_FLAGS; do
-      case $flag in
-        *[*?[]*)
-          # Dropping it would start Chromium with settings other than the ones asked for. Say which
-          # switch, never its value: a URL may carry a signed query, and a value given as its own word
-          # (--proxy-server http://...) is not a switch name at all.
-          case $flag in
-            -*) shown=${flag%%=*} ;;
-            *) shown='a value word' ;;
-          esac
-          echo "recon-chromium: refusing CHROMIUM_FLAGS, glob character in: $shown" >&2
-          exit 2
-          ;;
-      esac
-      case $flag in
-        --*) name=${flag#--} ;;
-        -*) name=${flag#-} ;;
-        *) name= ;;
-      esac
-      case ${name%%=*} in
-        no-sandbox | disable-setuid-sandbox | single-process | no-zygote-sandbox | \
-          disable-namespace-sandbox | disable-seccomp-filter-sandbox | disable-gpu-sandbox) continue ;;
-      esac
-      kept="$kept $flag"
-    done
-    set +f
-    CHROMIUM_FLAGS=${kept# }
-    export CHROMIUM_FLAGS
+    echo "recon-chromium: refusing a non-empty CHROMIUM_FLAGS, which the launcher would discard" >&2
+    exit 2
   fi
 fi
 exec /usr/bin/chromium "$@"
