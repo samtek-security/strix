@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Protocol, cast
 from uuid import uuid4
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from strix.core.protected_storage import ProtectedSessionStorage
 
 
+logger = logging.getLogger(__name__)
 _ITEM: TypeAdapter[TResponseInputItem] = TypeAdapter(TResponseInputItem)
 _MAX_PROVIDER_DEPTH = 16
 _REQUIRED = frozenset({"add", "get", "pop", "clear", "replace", "protected_add"})
@@ -64,10 +66,16 @@ class ProtectedStorageAdapter:
                 result = await self._channel.call(uuid4().hex, operation, arguments)
                 return _checked_result(operation, result, max_items, delivery_ids)
             except BaseException as exc:
-                # A lost reply or cancellation can follow a durable commit.
+                # A lost reply or cancellation can follow a durable commit. Every failure after the
+                # call starts is an unknown outcome, even a writer's refusal that changed nothing,
+                # because the channel does not yet mark a reply as a clean refusal.
                 self._available = False
                 if not isinstance(exc, Exception):
                     raise
+                # The exception text can hold item content, so only its type is logged.
+                logger.warning(
+                    "protected storage operation %s failed: %s", operation, type(exc).__name__
+                )
                 raise StorageUnavailableError(
                     "writer failed to acknowledge the storage operation"
                 ) from None

@@ -76,6 +76,23 @@ async def test_lost_writer_refuses_without_local_fallback(tmp_path, monkeypatch)
     assert list(tmp_path.iterdir()) == []
 
 
+async def test_a_failed_call_logs_its_type_and_never_its_text(caplog):
+    class Refusing(Channel):
+        async def call(self, _operation_id, operation, _arguments):
+            self.calls.append(operation)
+            raise OSError("secret item content")
+
+    storage = ProtectedStorageAdapter(Refusing(None))
+    with (
+        caplog.at_level("WARNING", logger="strix.core.protected_storage_rpc"),
+        pytest.raises(StorageUnavailableError) as raised,
+    ):
+        await storage.clear_session()
+    assert raised.value.__cause__ is None
+    assert "clear failed: OSError" in caplog.text
+    assert "secret item content" not in caplog.text
+
+
 @pytest.mark.parametrize(
     ("operation", "table"),
     [
