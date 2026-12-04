@@ -328,7 +328,9 @@ class _Image:
 
 WRAPPER = (Path(__file__).parent / "data" / "recon-chromium").read_bytes()
 WRAPPER_PATH = "/usr/local/bin/recon-chromium"
-DIRS = dict.fromkeys(("/usr/local/bin", "/usr/local", "/usr/bin", "/usr"), (1 << 31 | 493, b""))
+DIRS = dict.fromkeys(
+    ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr", "/"), (1 << 31 | 493, b"")
+)
 GOOD = {WRAPPER_PATH: (0o755, WRAPPER), "/usr/bin/chromium": (0o755, b"x"), **DIRS}
 
 
@@ -360,6 +362,8 @@ def test_an_image_with_the_wrapper_and_chromium_passes() -> None:
         ({**GOOD, "/usr/local/bin": (1 << 31 | 0o777, b"")}, "root-owned directory"),
         ({**GOOD, "/usr/local": (1 << 31 | 0o775, b"")}, "root-owned directory"),
         ({**GOOD, "/usr": (1 << 31 | 0o757, b"")}, "root-owned directory"),
+        ({**GOOD, "/": (1 << 31 | 0o757, b"")}, "root-owned directory"),
+        ({**GOOD, "/": (1 << 31 | 0o755, b"", 1000)}, "root-owned directory"),
         ({**GOOD, "/usr/bin": (0o755, b"")}, "root-owned directory"),
         ({k: v for k, v in GOOD.items() if k != "/usr/local"}, "root-owned directory"),
         ({**GOOD, "/usr/bin/chromium": (0o644, b"x")}, "no /usr/bin/chromium"),

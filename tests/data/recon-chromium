@@ -21,9 +21,10 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
     esac
     set -- "$@" "$arg"
   done
-  # The Chromium launcher also reads its switches from CHROMIUM_FLAGS, so filter that the same way.
+  # The Chromium launcher also reads its switches from CHROMIUM_FLAGS and expands that string again,
+  # so a wildcard that passed this filter could match a file in the working directory and become a
+  # switch. Pass the accepted flags as quoted arguments and leave the variable empty.
   if [ -n "${CHROMIUM_FLAGS:-}" ]; then
-    kept=
     set -f
     for flag in $CHROMIUM_FLAGS; do
       case $flag in
@@ -35,11 +36,10 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
         no-sandbox | disable-setuid-sandbox | single-process | no-zygote-sandbox | \
           disable-namespace-sandbox | disable-seccomp-filter-sandbox | disable-gpu-sandbox) continue ;;
       esac
-      kept="$kept $flag"
+      set -- "$flag" "$@"
     done
     set +f
-    CHROMIUM_FLAGS=${kept# }
-    export CHROMIUM_FLAGS
+    unset CHROMIUM_FLAGS
   fi
 fi
 exec /usr/bin/chromium "$@"

@@ -323,7 +323,7 @@ _SYSTEM_PEM = b"-----BEGIN CERTIFICATE-----\nsystem\n-----END CERTIFICATE-----\n
 _GATEWAY_PEM = b"-----BEGIN CERTIFICATE-----\ngateway\n-----END CERTIFICATE-----\n"
 
 
-_DIRS = ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr")
+_DIRS = ("/usr/local/bin", "/usr/local", "/usr/bin", "/usr", "/")
 _WRAPPER_BYTES = (Path(__file__).parent / "data" / "recon-chromium").read_bytes()
 
 
