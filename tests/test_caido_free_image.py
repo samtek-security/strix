@@ -135,6 +135,16 @@ def test_a_gzip_compressed_notice_that_names_caido_fails(tree):
     assert "usr/share/doc/trivy/changelog.gz" in result.stderr
 
 
+def test_a_latin1_notice_that_names_caido_fails(tree):
+    """Old copyright files are Latin-1 with accented names; the audit still reads them."""
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "LICENSE").write_bytes("Copyright © 2026 Caido Labs.\n".encode("latin-1"))
+    result = _run(tree)
+    assert result.returncode == 1
+    assert "usr/share/doc/trivy/LICENSE" in result.stderr
+
+
 def test_a_corrupt_gzip_notice_fails_the_audit(tree):
     docs = tree / "usr/share/doc/trivy"
     docs.mkdir(parents=True, exist_ok=True)
@@ -145,10 +155,37 @@ def test_a_corrupt_gzip_notice_fails_the_audit(tree):
 
 
 def test_a_binary_notice_file_is_skipped_not_a_failure(tree):
+    """A binary notice (NUL byte) is skipped: the audit cannot read it as text."""
     docs = tree / "usr/share/doc/trivy"
     docs.mkdir(parents=True, exist_ok=True)
-    (docs / "logo.png").write_bytes(b"\x89PNG\r\n\x1f\x8b\x08caido\xff")
+    (docs / "logo.png").write_bytes(b"\x89PNG\r\n\x00\x00caido\xff")
     assert _run(tree).returncode == 0
+
+
+def test_a_notice_symlink_is_searched_through_its_target(tree, tmp_path_factory):
+    root = tmp_path_factory.mktemp("linkroot")
+    tree2 = root / "image"
+    shutil.copytree(tree, tree2)
+    legal = tree2 / "usr/share/legal"
+    legal.mkdir(parents=True)
+    (legal / "terms.txt").write_text("Terms include Caido marks.\n")
+    docs = tree2 / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "NOTICE").symlink_to("../../legal/terms.txt")
+    result = _run(tree2)
+    assert result.returncode == 1
+    assert "legal/terms.txt" in result.stderr
+
+
+def test_a_notice_symlink_out_of_the_root_fails_the_audit(tree):
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    outside = tree.parent / "outside-terms.txt"
+    outside.write_text("Terms include Caido marks.\n")
+    (docs / "NOTICE").symlink_to(outside)
+    result = _run(tree)
+    assert result.returncode == 2
+    assert "could not read" in result.stderr
 
 
 def test_the_notice_exception_is_a_literal_path(tree):
@@ -206,8 +243,8 @@ def test_the_static_proxy_ca_exists_only_for_the_caido_variant():
     assert DOCKERFILE.index("ARG SANDBOX_CAIDO=1") < DOCKERFILE.index("openssl ecparam")
     ca_run = DOCKERFILE.index("openssl ecparam")
     trust_run = DOCKERFILE.index("update-ca-certificates", ca_run)
-    assert '[ "$SANDBOX_CAIDO" = 1 ]; then \\' in DOCKERFILE[ca_run - 200:ca_run + 300]
-    assert '$SANDBOX_CAIDO" = 1 ]; then' in DOCKERFILE[trust_run - 300:trust_run + 100]
+    assert '[ "$SANDBOX_CAIDO" = 1 ]; then \\' in DOCKERFILE[ca_run - 200 : ca_run + 300]
+    assert '$SANDBOX_CAIDO" = 1 ]; then' in DOCKERFILE[trust_run - 300 : trust_run + 100]
 
 
 def test_no_layer_can_hold_a_caido_input_because_none_is_copied():

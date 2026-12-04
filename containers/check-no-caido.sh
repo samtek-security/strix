@@ -31,29 +31,39 @@ meta="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mn
     done)"
 [ -z "$meta" ] || add "Python distributions: $meta"
 
-# Notices and documentation, wherever they sit: every file under the installed docs, including the
-# gzip-compressed ones Debian ships, and a licence or notice file a Python or Node package ships.
+# Notices and documentation, wherever they sit: every file and symlink under the installed docs,
+# including the gzip-compressed ones Debian ships, and a licence or notice file a Python or Node
+# package ships. A notice symlink is resolved inside the audited root and its target is searched.
 # Only this fork's NOTICE.CHANGES may name Caido. A file that cannot be read or decompressed fails
-# the audit; a binary file is skipped, as are clean text files.
-docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc -type f -print
+# the audit; a binary file (one with a NUL byte) is skipped, as are clean text files.
+docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \) -print
     find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
-        -o -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
+        -o \( -type f -o -type l \) \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
         -print
     } | while IFS= read -r f; do
         p="${f#./}"
         case "$p" in
             *.gz)
                 gzip -t "$p" 2>/dev/null || exit 9
-                if gzip -cd "$p" 2>/dev/null | grep -Iiq caido; then printf '%s\n' "$p"
+                if gzip -cd "$p" 2>/dev/null | grep -aiq caido; then printf '%s\n' "$p"
                 else [ $? -eq 1 ] || exit 9; fi
                 ;;
             *)
-                # A binary file is skipped: grep -I's verdict differs between grep builds, so test
-                # the bytes ourselves - an invalid UTF-8 file is binary, whatever it contains.
-                if iconv -f UTF-8 -t UTF-8 "$p" >/dev/null 2>&1; then
-                    if grep -Iiq caido "$p" 2>/dev/null; then printf '%s\n' "$p"
-                    elif [ $? -eq 1 ]; then :
+                # A symlink's target is searched with it; a link out of the audited root is an error.
+                if [ -L "$p" ]; then
+                    t=$(readlink -f "$p" 2>/dev/null) || exit 9
+                    case "$t" in "$PWD"/*) ;; *) exit 9 ;; esac
+                    p="${t#$PWD/}"
+                    [ -f "$p" ] || exit 9
+                fi
+                # Text whatever its encoding: UTF-8, or Latin-1, which old copyright files use.
+                # grep -a reads bytes, so an accented Latin-1 notice naming Caido is found. A file
+                # with a NUL byte is binary and skipped. A read error is an audit failure.
+                if gawk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null; then
+                    if grep -aiq caido "$p" 2>/dev/null; then printf '%s\n' "$p"
+                    elif [ $? -eq 1 ]; then printf '%s\n' ""
                     else exit 9; fi
+                else
                     printf '%s\n' ""
                 fi
                 ;;

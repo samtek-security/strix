@@ -192,8 +192,25 @@ if [ "$caido" = 0 ]; then
     echo "FAIL  Caido audit: $(tail -n3 <<<"$audit" | tr '\n' ' ')"; status=1
   fi
   # No Caido, so the Docker entrypoint must stop with its own error rather than wait for a sidecar.
-  out="$(docker run "${limits[@]}" --rm "$image" 2>&1)" && rc=0 || rc=$?
-  if [ "$rc" = 2 ] && grep -qF "has no Caido" <<<"$out"; then echo "ok    entrypoint refuses without Caido"; else echo "FAIL  entrypoint did not refuse cleanly (exit $rc): $(tail -n1 <<<"$out")"; status=1; fi
+  # Run detached and poll: an entrypoint that keeps running would otherwise hang this check on the
+  # very regression it exists to report.
+  id="$(docker run -d "${limits[@]}" "$image")" || { echo "FAIL  entrypoint could not start"; status=1; exit $status; }
+  rc=""
+  for _ in $(seq 1 30); do
+    state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id" 2>/dev/null)" || state=""
+    case "$state" in
+      exited*) rc="${state#exited }"; break ;;
+      running*) sleep 1 ;;
+      *) break ;;
+    esac
+  done
+  out="$(docker logs "$id" 2>&1)"
+  if [ -z "$rc" ]; then
+    echo "FAIL  entrypoint still running after 30s (removing it): $(tail -n1 <<<"$out")"; status=1
+  elif [ "$rc" = 2 ] && grep -qF "has no Caido" <<<"$out"; then echo "ok    entrypoint refuses without Caido"
+  else echo "FAIL  entrypoint did not refuse cleanly (exit $rc): $(tail -n1 <<<"$out")"; status=1
+  fi
+  docker rm -f "$id" >/dev/null 2>&1
   exit $status
 fi
 boot stock none || status=1
