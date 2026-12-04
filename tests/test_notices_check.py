@@ -38,7 +38,9 @@ def test_the_image_runs_the_check_before_it_copies():
     )
 
 
-@pytest.mark.parametrize("where", ["gitleaks/EXTRA", "uv/nested/EXTRA", "TOPLEVEL"])
+@pytest.mark.parametrize(
+    "where", ["gitleaks/EXTRA", "uv/nested/EXTRA", "TOPLEVEL", "uv/SHA256SUMS"]
+)
 def test_a_file_the_list_does_not_name_is_refused(notices, where):
     extra = notices / where
     extra.parent.mkdir(parents=True, exist_ok=True)
