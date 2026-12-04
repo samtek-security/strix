@@ -42,6 +42,17 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
         -print
     } | while IFS= read -r f; do
         p="${f#./}"
+        # Resolve the link before branching on the name: perl ships Changes.gz -> changelog.gz,
+        # and the gzip branch below must test the target's bytes, not the link's.
+        if [ -L "$p" ]; then
+            t=$(readlink -f "$p" 2>/dev/null) || { printf '%s\n' ""; continue; }
+            # A prefix test, not a case glob: with root "/" the pattern "$PWD"/* would
+            # double the slash and never match.
+            [ "$t" != "${t#"$PWD"}" ] || exit 9
+            p=${t#"$PWD"}
+            p=${p#/}
+            [ -f "$p" ] || { printf '%s\n' ""; continue; }
+        fi
         case "$p" in
             *.gz)
                 gzip -t "$p" 2>/dev/null || exit 9
@@ -49,17 +60,10 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
                 else [ $? -eq 1 ] || exit 9; fi
                 ;;
             *)
-                # A symlink's target is searched with it; a link out of the audited root is an error.
-                if [ -L "$p" ]; then
-                    t=$(readlink -f "$p" 2>/dev/null) || exit 9
-                    case "$t" in "$PWD"/*) ;; *) exit 9 ;; esac
-                    p="${t#$PWD/}"
-                    [ -f "$p" ] || exit 9
-                fi
                 # Text whatever its encoding: UTF-8, or Latin-1, which old copyright files use.
                 # grep -a reads bytes, so an accented Latin-1 notice naming Caido is found. A file
                 # with a NUL byte is binary and skipped. A read error is an audit failure.
-                if gawk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null; then
+                if awk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null; then
                     if grep -aiq caido "$p" 2>/dev/null; then printf '%s\n' "$p"
                     elif [ $? -eq 1 ]; then printf '%s\n' ""
                     else exit 9; fi

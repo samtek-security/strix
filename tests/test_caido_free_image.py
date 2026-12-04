@@ -188,6 +188,14 @@ def test_a_notice_symlink_out_of_the_root_fails_the_audit(tree):
     assert "could not read" in result.stderr
 
 
+def test_a_dangling_notice_symlink_is_skipped_not_a_failure(tree):
+    """Debian ships dangling notice links (base-files' FAQ -> README); nothing is there to read."""
+    docs = tree / "usr/share/doc/base-files"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "FAQ").symlink_to("README")
+    assert _run(tree).returncode == 0
+
+
 def test_the_notice_exception_is_a_literal_path(tree):
     odd = tree / "usr/share/doc/samtek-strix/NOTICE-CHANGES"
     odd.parent.mkdir(parents=True, exist_ok=True)
