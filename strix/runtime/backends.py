@@ -665,9 +665,10 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     if not stage_for_gateway:
         volumes[_gsp] = {"bind": "/etc/recon/engagement.json", "mode": "ro"}
         volumes[str(reporter_token_host)] = {"bind": _REPORTER_TOKEN_MOUNT, "mode": "ro"}
-    # Gateway capture (Plan Phase 4): when enabled, give the gateway a SESSION-DERIVED capability
-    # token + scan id so it runs the redacted capture store + retrieval API and publishes the
-    # /ca/recon-capture-ready marker the agent-path readiness gate checks before sending traffic.
+    # Gateway capture (Plan Phase 4): when enabled, give the gateway a capture-key-derived
+    # capability token + scan id so it runs the redacted capture store + retrieval API and
+    # publishes the /ca/recon-capture-ready marker the agent-path readiness gate checks before
+    # sending traffic.
     gateway_env = {
         "RECON_MODEL_HOSTS": os.environ.get("RECON_MODEL_HOSTS", ""),
         "RECON_PENTEST_SUPPORT_HOSTS": os.environ.get("RECON_PENTEST_SUPPORT_HOSTS", ""),
@@ -685,23 +686,17 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     if capture_enabled:
         # The token helper lives with the Recon wrapper's Kubernetes backend,
         # which shares it; this path only runs inside the Recon engine.
-        from recon_engine.backends.capture_token import capture_capability_token
+        from recon_engine.backends.capture_token import CaptureSecretMissing, capture_token_for
 
-        # Fail closed: capture with no session secret would mint a publicly-computable token
-        # (HMAC over an empty key), regressing the unguessable secret the gateway used before.
-        # Never start a capture-enabled gateway without the session secret.
-        _session_secret = os.environ.get("RECON_SESSION_SECRET", "")
-        if not _session_secret.strip():
+        try:
+            capture_token = capture_token_for(scan_id or "")
+        except CaptureSecretMissing as exc:
             raise RuntimeError(
-                "RECON_GATEWAY_CAPTURE is enabled but RECON_SESSION_SECRET is unset/empty; "
-                "refusing to start the capture-enabled gateway (fail-closed: an empty-keyed "
-                "capture token is publicly computable from the engagement id)"
-            )
+                "RECON_GATEWAY_CAPTURE is enabled but the capture token key is missing; "
+                f"refusing to start the capture-enabled gateway: {exc}"
+            ) from exc
         gateway_env["RECON_GATEWAY_CAPTURE"] = "1"
-        gateway_env["RECON_CAPTURE_TOKEN"] = capture_capability_token(
-            _session_secret,
-            scan_id or "",
-        )
+        gateway_env["RECON_CAPTURE_TOKEN"] = capture_token
         gateway_env["RECON_SCAN_ID"] = scan_id or ""
         gateway_env["RECON_CAPTURE_CONTROL_HOST"] = "127.0.0.1"
     if stage_for_gateway:
