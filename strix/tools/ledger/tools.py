@@ -237,16 +237,22 @@ def _exc_match() -> tuple[type[Exception], ...]:
 
 # Issuance is held. A tag is recognised by its field name or its typed prefix; a bare
 # 64-hex value is indistinguishable from a verdict digest, which the broker echoes back.
-_BROKER_CREDENTIAL = re.compile(r"execution[\s_-]?tag|rtag1_", re.I)
+# A structured field name (an object key or a header name) is refused on any spelling.
+_TAG_FIELD_NAME = re.compile(r"execution[\s_-]?tag", re.I)
+# In text, the typed prefix and the identifier spellings (execution_tag, Execution-Tag) are refused.
+# The spaced words "execution tag" are ordinary prose unless an assignment follows them.
+_TAG_IN_TEXT = re.compile(
+    r"rtag1_|execution[_-]?tag(?!ging)|execution\s+tag\b[\"']?\s*[:=]", re.I
+)
 _JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 # The broker signs cursors as base64url(payload) "." base64url(HMAC-SHA256).
 _BROKER_CURSOR = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
 
 
-def _names_a_tag(text: str) -> bool:
+def _names_a_tag(text: str, pattern: re.Pattern[str] = _TAG_IN_TEXT) -> bool:
     # Malformed JSON is checked as text, so unescape it the way a decoder would.
     for _ in range(4):
-        if _BROKER_CREDENTIAL.search(text):
+        if pattern.search(text):
             return True
         unescaped = _JSON_ESCAPE.sub(lambda m: chr(int(m[1], 16)), text)
         if unescaped == text:
@@ -255,29 +261,47 @@ def _names_a_tag(text: str) -> bool:
     return True
 
 
+def _cursor_nodes(reply: dict[str, Any]) -> list[Any] | None:
+    """The decoded payload of next_cursor to inspect, or None when the cursor is not acceptable.
+
+    Absent or empty ends the list. Anything else must be a signed broker cursor: false, 0, [] and {}
+    are not end markers, and a reader that took them for one would stop paging early.
+    """
+    cursor = reply.get("next_cursor", "")
+    if cursor == "":
+        return []
+    if not (isinstance(cursor, str) and _BROKER_CURSOR.fullmatch(cursor)):
+        return None
+    payload = cursor.split(".", 1)[0]
+    try:
+        text = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-8")
+        if not text.lstrip().startswith("{"):
+            return None
+        return [json.loads(text, object_pairs_hook=list, parse_int=str, parse_float=str)]
+    except (ValueError, RecursionError):
+        return None
+
+
 def _safe_broker_reply(reply: Any) -> bool:
     """Only object envelopes are valid. Inspect their keys, values and embedded JSON."""
     if not isinstance(reply, dict):
         return False
-    cursor = reply.get("next_cursor")
-    pending: list[Any] = [reply]
-    if cursor:
-        if not (isinstance(cursor, str) and _BROKER_CURSOR.fullmatch(cursor)):
-            return False
-        payload = cursor.split(".", 1)[0]
-        try:
-            text = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-8")
-            if not text.lstrip().startswith("{"):
-                return False
-            decoded = json.loads(text, object_pairs_hook=list, parse_int=str, parse_float=str)
-        except (ValueError, RecursionError):
-            return False
-        pending.append(decoded)
+    cursor_nodes = _cursor_nodes(reply)
+    if cursor_nodes is None:
+        return False
+    pending: list[Any] = [reply, *cursor_nodes]
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
-            pending.extend(node.keys())
+            if any(isinstance(k, str) and _names_a_tag(k, _TAG_FIELD_NAME) for k in node):
+                return False
             pending.extend(node.values())
+        elif isinstance(node, tuple) and len(node) == 2:
+            # A member of a parsed JSON object: its name is a field name, its value is text.
+            name, value = node
+            if isinstance(name, str) and _names_a_tag(name, _TAG_FIELD_NAME):
+                return False
+            pending.append(value)
         elif isinstance(node, (list, tuple)):
             pending.extend(node)
         elif isinstance(node, str):
@@ -307,6 +331,11 @@ def _fail(error: str, **extra: Any) -> str:
 
 _VALID_OUTCOMES = ("verdict",)
 _VALID_VERDICTS = ("passed", "finding")
+_VERDICT_NOT_FOUND_CODES = {
+    "execution_case_not_found": "case",
+    "artifact_not_found": "artifact",
+    "artifact_not_in_engagement": "artifact",
+}
 _VERDICT_REJECTION_CODES = frozenset(
     {
         "artifact_conflict",
@@ -318,6 +347,36 @@ _VERDICT_REJECTION_CODES = frozenset(
         "terminal",
     }
 )
+
+
+def _verdict_failure(exc: Exception) -> str:
+    """The fixed reply for a failed finalize: a rejection only when the broker defines it."""
+    errors = _exc_classes()
+    if errors and isinstance(exc, errors.bounds):
+        return _fail("verdict request exceeds accepted bounds")
+    if errors and isinstance(exc, (errors.conflict, errors.stale)):
+        # 409 and 410 are definitive; echo the code only when it is one the broker defines.
+        code = getattr(exc, "code", None)
+        if code in _VERDICT_REJECTION_CODES:
+            return _fail("broker rejected verdict", code=code)
+        return _fail("broker rejected verdict")
+    if errors and isinstance(exc, errors.unavailable):
+        # The broker answered 400, 401 or 404, so nothing was committed.
+        status = getattr(exc, "status", 0)
+        if status == 400:
+            return _fail("broker rejected verdict request as invalid")
+        if status == 401:
+            # Rejected before finalizing; reconciling with the same token cannot help.
+            return _fail("broker authentication failed; no verdict was recorded")
+        if status == 404:
+            # The broker also answers 404 for a missing engagement or artifact, so name a resource
+            # only when the client passes a code that does.
+            code = getattr(exc, "code", None)
+            what = "resource"
+            if isinstance(code, str):
+                what = _VERDICT_NOT_FOUND_CODES.get(code, what)
+            return _fail(f"broker found no such {what} for verdict")
+    return _fail("verdict outcome unknown; reconcile before retrying")
 
 
 # ── Tool 1: list_execution_cases ──────────────────────────────────────────────
@@ -470,23 +529,7 @@ async def record_execution_verdict(
             artifact_ids=artifact_ids,
         )
     except _exc_match() as exc:
-        errors = _exc_classes()
-        if errors and isinstance(exc, errors.bounds):
-            return _fail("verdict request exceeds accepted bounds")
-        if errors and isinstance(exc, (errors.conflict, errors.stale)):
-            # 409 and 410 are definitive; echo the code only when it is one the broker defines.
-            code = getattr(exc, "code", None)
-            if code in _VERDICT_REJECTION_CODES:
-                return _fail("broker rejected verdict", code=code)
-            return _fail("broker rejected verdict")
-        if errors and isinstance(exc, errors.unavailable):
-            # The broker answered 400 or 404, so nothing was committed.
-            status = getattr(exc, "status", 0)
-            if status == 400:
-                return _fail("broker rejected verdict request as invalid")
-            if status == 404:
-                return _fail("broker found no such case or lease for verdict")
-        return _fail("verdict outcome unknown; reconcile before retrying")
+        return _verdict_failure(exc)
     if not _safe_broker_reply(data):
         return _fail("broker response refused; verdict outcome unknown; reconcile before retrying")
     with _lease_cache_lock:
