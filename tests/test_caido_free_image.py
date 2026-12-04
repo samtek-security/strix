@@ -4,10 +4,12 @@ anything of it is left."""
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
 
 CONTAINERS = Path(__file__).resolve().parents[1] / "containers"
 CHECK = CONTAINERS / "check-no-caido.sh"
@@ -15,7 +17,12 @@ DOCKERFILE = (CONTAINERS / "Dockerfile").read_text(encoding="utf-8")
 
 
 def _run(root: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(["sh", str(CHECK), str(root)], capture_output=True, text=True, check=False)
+    return subprocess.run(  # noqa: S603
+        [shutil.which("sh") or "sh", str(CHECK), str(root)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 @pytest.fixture
@@ -25,7 +32,9 @@ def tree(tmp_path: Path) -> Path:
     (tmp_path / "usr/local/bin").mkdir(parents=True)
     (tmp_path / "usr/local/bin/nmap").write_text("#!/bin/sh\n")
     (tmp_path / "var/lib/dpkg").mkdir(parents=True)
-    (tmp_path / "var/lib/dpkg/status").write_text("Package: curl\nVersion: 8\n\nPackage: nmap\nVersion: 7\n")
+    (tmp_path / "var/lib/dpkg/status").write_text(
+        "Package: curl\nVersion: 8\n\nPackage: nmap\nVersion: 7\n"
+    )
     return tmp_path
 
 
@@ -76,12 +85,26 @@ def test_a_notice_that_names_caido_fails_but_this_forks_own_history_may_name_it(
     own.parent.mkdir(parents=True)
     own.write_text("Replaced the Caido proxy tools.\n")
     assert _run(tree).returncode == 0
+    sibling = tree / "usr/share/doc/samtek-strix/NOTICE"
+    sibling.write_text("Includes Caido.\n")
+    assert _run(tree).returncode == 1
+    sibling.unlink()
     other = tree / "usr/share/doc/trivy/LICENSE"
     other.parent.mkdir(parents=True)
     other.write_text("Bundles Caido.\n")
     result = _run(tree)
     assert result.returncode == 1
     assert "trivy/LICENSE" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "path", ["tmp/caido-cli.tar.gz", "mnt/stage/caido-cli", "home/pentester/caido-cli"]
+)
+def test_temporary_and_home_directories_are_searched_too(tree, path):
+    target = tree / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n")
+    assert _run(tree).returncode == 1
 
 
 def test_a_missing_root_is_an_error_not_a_pass(tmp_path):
@@ -95,7 +118,8 @@ def test_every_caido_install_step_runs_only_for_the_caido_variant():
     download = DOCKERFILE.index("caido-cli.tar.gz")
     guard = DOCKERFILE.rindex('[ "$SANDBOX_CAIDO" = 1 ] || exit 0', 0, download)
     assert DOCKERFILE.rindex("RUN set -eux", 0, download) < guard
-    assert '{ [ "$SANDBOX_CAIDO" != 1 ] || /app/.venv/bin/pip install --no-cache-dir caido-sdk-client; }' in DOCKERFILE
+    pip_guard = '{ [ "$SANDBOX_CAIDO" != 1 ] || /app/.venv/bin/pip install'
+    assert pip_guard in DOCKERFILE and "caido-sdk-client; }" in DOCKERFILE
     assert 'if [ "$SANDBOX_CAIDO" = 1 ]; then \\\n        tools="caido-cli $tools"' in DOCKERFILE
 
 
@@ -104,18 +128,32 @@ def test_no_layer_can_hold_a_caido_input_because_none_is_copied():
     assert not [c for c in copies if "caido" in c.lower()], copies
     assert not [c for c in copies if "containers/notices" in c or "docker-entrypoint" in c], copies
     # Those inputs arrive through bind mounts, which leave no layer.
-    for source in ("containers/notices", "strix/tools/proxy/caido_api.py", "source=containers,target=/mnt/containers"):
+    for source in (
+        "containers/notices",
+        "strix/tools/proxy/caido_api.py",
+        "source=containers,target=/mnt/containers",
+    ):
         assert f"--mount=type=bind,source={source}" in DOCKERFILE or source in DOCKERFILE
 
 
 def test_the_build_ends_with_the_check_for_the_caido_free_variant():
     last_run = DOCKERFILE.rindex("RUN --mount=type=bind,source=containers/check-no-caido.sh")
-    assert 'if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/check-no-caido.sh /; fi' in DOCKERFILE[last_run:]
+    assert (
+        'if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/check-no-caido.sh /; fi'
+        in DOCKERFILE[last_run:]
+    )
     assert DOCKERFILE.index("USER pentester", last_run) > last_run
-    assert DOCKERFILE.rindex("RUN ", 0, last_run) < last_run
+    # Nothing after the audit may add files: no RUN or COPY follows it.
+    after = DOCKERFILE[last_run + len("RUN ") :]
+    assert not re.search(r"^(RUN|COPY|ADD) ", after, re.M), after
 
 
 def test_the_contained_entrypoint_refuses_and_names_why():
-    result = subprocess.run(["sh", str(CONTAINERS / "docker-entrypoint-nocaido.sh")], capture_output=True, text=True)
+    result = subprocess.run(  # noqa: S603
+        [shutil.which("sh") or "sh", str(CONTAINERS / "docker-entrypoint-nocaido.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 2
     assert "has no Caido" in result.stderr

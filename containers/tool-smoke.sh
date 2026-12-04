@@ -86,7 +86,6 @@ else
     for name in caido-cli caido_api caido_sdk_client; do
         if command -v "$name" >/dev/null 2>&1 || python3 -c "import $name" >/dev/null 2>&1; then echo "FAIL  $name is present in a Caido-free image"; fail=1; else echo "ok    $name absent"; fi
     done
-    if find /usr/share/doc /usr/local /opt /app -iname "*caido*" 2>/dev/null | grep -q .; then echo "FAIL  a Caido file or notice is present"; fail=1; else echo "ok    no Caido file or notice"; fi
 fi
 check "nuclei templates" test -d /home/pentester/nuclei-templates
 if command -v zaproxy >/dev/null 2>&1 || dpkg -s zaproxy >/dev/null 2>&1; then echo "FAIL  zaproxy is still installed"; fail=1; else echo "ok    zaproxy absent"; fi
@@ -185,6 +184,13 @@ refuse() {
   echo "ok    entrypoint refused ($mode)"
 }
 if [ "$caido" = 0 ]; then
+  # The build's own audit, run again over this image as root so no directory is skipped: a Caido file
+  # outside PATH, or a notice inside another tool's licence, fails here the same way.
+  if audit="$(docker run "${limits[@]}" --user 0 --cap-add DAC_READ_SEARCH --rm -i --entrypoint sh "$image" -s / < "$(dirname "$0")/check-no-caido.sh" 2>&1)"; then
+    echo "ok    no Caido anywhere in the image"
+  else
+    echo "FAIL  Caido audit: $(tail -n3 <<<"$audit" | tr '\n' ' ')"; status=1
+  fi
   # No Caido, so the Docker entrypoint must stop with its own error rather than wait for a sidecar.
   out="$(docker run "${limits[@]}" --rm "$image" 2>&1)" && rc=0 || rc=$?
   if [ "$rc" = 2 ] && grep -qF "has no Caido" <<<"$out"; then echo "ok    entrypoint refuses without Caido"; else echo "FAIL  entrypoint did not refuse cleanly (exit $rc): $(tail -n1 <<<"$out")"; status=1; fi
