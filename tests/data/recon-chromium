@@ -24,8 +24,9 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
   # The Chromium launcher also reads its switches from CHROMIUM_FLAGS, expands the string again and
   # lets /etc/chromium.d add the image's own flags after it, so the image keeps the last word. Split
   # the value here the way the launcher will (default IFS, no globbing at that point), so this filter
-  # judges the words Chromium receives. A word with a glob character is dropped: the launcher's
-  # expansion could match a file in the working directory and turn it into a switch.
+  # judges the words Chromium receives. A word with a glob character stops the launch: the launcher's
+  # expansion could match a file in the working directory and turn it into a switch, and dropping
+  # the word instead would start Chromium on a different setting (a proxy address, say).
   if [ -n "${CHROMIUM_FLAGS:-}" ]; then
     IFS=' 	
 '
@@ -33,7 +34,11 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
     set -f
     for flag in $CHROMIUM_FLAGS; do
       case $flag in
-        *[*?[]*) continue ;;
+        *[*?[]*)
+          # Dropping it would start Chromium with settings other than the ones asked for.
+          echo "recon-chromium: refusing CHROMIUM_FLAGS word with a glob character: $flag" >&2
+          exit 2
+          ;;
       esac
       case $flag in
         --*) name=${flag#--} ;;
