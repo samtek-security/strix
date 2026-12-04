@@ -1,0 +1,306 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""A capture cannot validate XSS without host-attested browser execution."""
+
+from __future__ import annotations
+
+import json
+import types
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from agents.tool_context import ToolContext
+
+from strix.report.state import ReportState, set_global_report_state
+from strix.tools.exploitation import tool as exploitation
+from strix.tools.exploitation import xss_proof
+from strix.tools.reporting.tool import create_vulnerability_report
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+_CAPTURE = "gw-0123456789ab-" + "a" * 32
+_CVSS = {
+    "attack_vector": "N",
+    "attack_complexity": "L",
+    "privileges_required": "N",
+    "user_interaction": "R",
+    "scope": "C",
+    "confidentiality": "L",
+    "integrity": "L",
+    "availability": "N",
+}
+
+
+class _Result:
+    def __init__(self, text: str = "", code: int = 0) -> None:
+        self.stdout = text.encode()
+        self.exit_code = code
+
+
+class _Browser:
+    def __init__(
+        self, *, title: str = "", final_url: str = "https://app.example.test/render"
+    ) -> None:
+        self.title = title
+        self.final_url = final_url
+        self.fail: str | None = None
+
+    async def exec(self, *argv: str, **_: Any) -> _Result:
+        command = " ".join(argv)
+        if self.fail and self.fail in command:
+            return _Result(code=1)
+        if argv[-2:] == ("get", "url"):
+            return _Result(self.final_url)
+        if argv[-2:] == ("get", "title"):
+            return _Result(self.title)
+        return _Result()
+
+
+class _Capture:
+    _is_gateway_capture = True
+
+    async def capture_exists(self, request_id: str) -> bool:
+        return request_id == _CAPTURE
+
+    async def view_request(self, request_id: str, *, part: str = "request") -> Any:
+        if request_id != _CAPTURE:
+            return None
+        return types.SimpleNamespace(
+            request=types.SimpleNamespace(raw=b"GET /render HTTP/1.1\r\n\r\n"),
+            response=types.SimpleNamespace(raw=b"HTTP/1.1 200 OK\r\n\r\napp shell"),
+            part=part,
+            integrity_sha256="f" * 64,
+            integrity_verified=True,
+            captured_at="2026-12-04T22:00:00Z",
+        )
+
+
+def _ctx(agent_id: str, tool: str, **extra: Any) -> ToolContext[Any]:
+    return ToolContext(
+        context={"agent_id": agent_id, **extra},
+        tool_name=tool,
+        tool_call_id="call-1",
+        tool_arguments="{}",
+    )
+
+
+def _queue(state: ReportState, tmp_path: Path, agent_id: str = "agent-xss") -> None:
+    exploitation.hydrate_queue_from_disk(tmp_path)
+    state.agent_class_keys[agent_id] = "xss"
+    exploitation._queue["q-0001"] = {
+        "id": "q-0001",
+        "title": "DOM XSS in search",
+        "guard_evidence": "Untrusted query reaches innerHTML.",
+        "minimal_witness": "Open the search route with a runtime marker.",
+        "confidence": "high",
+        "endpoint": "https://app.example.test/render",
+        "status": "queued",
+        "verdict_reason": None,
+        "class_key": "xss",
+    }
+
+
+async def _prepare(agent_id: str = "agent-xss") -> dict[str, Any]:
+    out = await exploitation.prepare_browser_xss_proof.on_invoke_tool(
+        _ctx(agent_id, "prepare_browser_xss_proof"),
+        json.dumps({"item_id": "q-0001", "payload_kind": "html_event"}),
+    )
+    return json.loads(out)
+
+
+async def _observe(proof_id: str, browser: _Browser, agent_id: str = "agent-xss") -> dict[str, Any]:
+    out = await exploitation.observe_browser_xss_proof.on_invoke_tool(
+        _ctx(
+            agent_id,
+            "observe_browser_xss_proof",
+            sandbox_session=browser,
+            scan_targets=["https://app.example.test"],
+        ),
+        json.dumps({"proof_id": proof_id, "render_url": "https://app.example.test/render#search"}),
+    )
+    return json.loads(out)
+
+
+def _promote_args(**extra: Any) -> dict[str, Any]:
+    args = {
+        "item_id": "q-0001",
+        "status": "exploited",
+        "caido_request_id": _CAPTURE,
+        "request": "GET /render",
+        "response": "HTTP 200 app shell",
+        "impact": "Script executes in the target origin.",
+        "technical_analysis": "Untrusted query reaches an HTML sink.",
+        "poc_script_code": "open the prepared route",
+        "remediation_steps": "Use contextual output encoding.",
+        "assumptions": "The browser session represents an affected user.",
+        "counterevidence": "Plain reflection was checked separately.",
+        "severity_change_conditions": "A sandboxed frame would reduce impact.",
+        "fix_effort": "low",
+        "cvss_breakdown": _CVSS,
+        "target": "https://app.example.test",
+        "endpoint": "https://app.example.test/render#search",
+        "method": "GET",
+        "cwe": "CWE-79",
+    }
+    args.update(extra)
+    return args
+
+
+@pytest.fixture
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReportState:
+    monkeypatch.chdir(tmp_path)
+    report_state = ReportState(run_name="browser-xss-proof")
+    set_global_report_state(report_state)
+    _queue(report_state, tmp_path)
+    yield report_state
+    set_global_report_state(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_exact_runtime_title_creates_a_single_use_attestation() -> None:
+    prepared = await _prepare()
+    assert prepared["success"] is True
+    proof = xss_proof._proofs[prepared["proof_id"]]
+    assert proof["expected_title"] not in prepared["payload"]
+
+    browser = _Browser(title=proof["expected_title"])
+    observed = await _observe(prepared["proof_id"], browser)
+    assert observed["success"] is True
+    assert observed["screenshot"].endswith(".png")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title", ["payload rx- reflected", "App — rx-marker", ""])
+@pytest.mark.usefixtures("state")
+async def test_reflected_partial_or_missing_title_never_proves(title: str) -> None:
+    prepared = await _prepare()
+    observed = await _observe(prepared["proof_id"], _Browser(title=title))
+    assert observed["success"] is False
+    assert "exactly equal" in observed["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_route_failure_never_proves() -> None:
+    prepared = await _prepare()
+    browser = _Browser(title=xss_proof._proofs[prepared["proof_id"]]["expected_title"])
+    browser.fail = " open "
+    observed = await _observe(prepared["proof_id"], browser)
+    assert observed["success"] is False
+    assert "could not open" in observed["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_wrong_final_origin_and_missing_screenshot_never_prove() -> None:
+    wrong = await _prepare()
+    marker = xss_proof._proofs[wrong["proof_id"]]["expected_title"]
+    result = await _observe(
+        wrong["proof_id"], _Browser(title=marker, final_url="https://outside.example/render")
+    )
+    assert result["success"] is False
+    assert "outside" in result["reason"]
+
+    no_shot = await _prepare()
+    browser = _Browser(title=xss_proof._proofs[no_shot["proof_id"]]["expected_title"])
+    browser.fail = " screenshot "
+    result = await _observe(no_shot["proof_id"], browser)
+    assert result["success"] is False
+    assert "screenshot" in result["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("state")
+async def test_attestation_survives_resume_and_is_bound_and_single_use(tmp_path: Path) -> None:
+    prepared = await _prepare()
+    marker = xss_proof._proofs[prepared["proof_id"]]["expected_title"]
+    assert (await _observe(prepared["proof_id"], _Browser(title=marker)))["success"]
+    xss_proof.hydrate(tmp_path)
+
+    assert xss_proof.validate(prepared["proof_id"], "q-0002", "agent-xss")[0] is None
+    assert xss_proof.validate(prepared["proof_id"], "q-0001", "other-agent")[0] is None
+    assert xss_proof.validate(prepared["proof_id"], "q-0001", "agent-xss")[0] is not None
+    assert xss_proof.consume(prepared["proof_id"]) is True
+    assert xss_proof.validate(prepared["proof_id"], "q-0001", "agent-xss")[0] is None
+
+
+@pytest.mark.asyncio
+async def test_capture_without_browser_proof_is_a_lead(state: ReportState) -> None:
+    out = await exploitation.promote_finding.on_invoke_tool(
+        _ctx("agent-xss", "promote_finding", caido_client=_Capture()),
+        json.dumps(_promote_args()),
+    )
+    result = json.loads(out)
+    assert result["verdict"] == "lead"
+    assert result["reason"].startswith("browser_proof_failed:")
+    assert state.vulnerability_reports[0]["proof_status"] == "lead"
+
+
+@pytest.mark.asyncio
+async def test_browser_proof_and_capture_validate_once(state: ReportState) -> None:
+    prepared = await _prepare()
+    proof = xss_proof._proofs[prepared["proof_id"]]
+    assert (await _observe(prepared["proof_id"], _Browser(title=proof["expected_title"])))[
+        "success"
+    ]
+    out = await exploitation.promote_finding.on_invoke_tool(
+        _ctx("agent-xss", "promote_finding", caido_client=_Capture()),
+        json.dumps(_promote_args(browser_proof_id=prepared["proof_id"])),
+    )
+    result = json.loads(out)
+    assert result["verdict"] == "exploited"
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "exploited"
+    assert "Browser execution proof:" in report["evidence"]
+    assert xss_proof._proofs[prepared["proof_id"]]["consumed"] is True
+
+
+@pytest.mark.asyncio
+async def test_browser_proof_without_a_capture_is_still_a_lead(state: ReportState) -> None:
+    prepared = await _prepare()
+    marker = xss_proof._proofs[prepared["proof_id"]]["expected_title"]
+    assert (await _observe(prepared["proof_id"], _Browser(title=marker)))["success"]
+    out = await exploitation.promote_finding.on_invoke_tool(
+        _ctx("agent-xss", "promote_finding"),
+        json.dumps(_promote_args(browser_proof_id=prepared["proof_id"])),
+    )
+    result = json.loads(out)
+    assert result["verdict"] == "lead"
+    assert state.vulnerability_reports[0]["proof_status"] == "lead"
+    assert xss_proof._proofs[prepared["proof_id"]]["consumed"] is False
+
+
+@pytest.mark.asyncio
+async def test_direct_cwe79_report_cannot_bypass_queue_proof(state: ReportState) -> None:
+    args = {
+        "title": "DOM XSS",
+        "description": "Query reaches innerHTML.",
+        "impact": "Script executes in origin.",
+        "target": "https://app.example.test",
+        "technical_analysis": "Unsafe client sink.",
+        "poc_description": "Open the route.",
+        "poc_script_code": "open route",
+        "remediation_steps": "Encode output.",
+        "evidence": "Captured app shell.",
+        "assumptions": "Affected browser.",
+        "counterevidence": "Reflection alone was excluded.",
+        "confidence": "high",
+        "severity_change_conditions": "Sandboxing reduces impact.",
+        "fix_effort": "low",
+        "cvss_breakdown": _CVSS,
+        "endpoint": "/render",
+        "method": "GET",
+        "cwe": "CWE-79",
+        "http_exchange_ids": [_CAPTURE],
+    }
+    out = await create_vulnerability_report.on_invoke_tool(
+        _ctx("agent-xss", "create_vulnerability_report", caido_client=_Capture()),
+        json.dumps(args),
+    )
+    assert json.loads(out)["proof_status"] == "lead"
+    report = state.vulnerability_reports[-1]
+    assert report["proof_status"] == "lead"
+    assert report["proof_status_reason"].startswith("browser_proof_failed:")

@@ -2066,6 +2066,23 @@ async def create_vulnerability_report(
         )
 
     agent_id, agent_name = _caller_identity(ctx)
+    if proof_fields.get("proof_status") == "exploited":
+        from strix.report.state import get_global_report_state
+
+        state = get_global_report_state()
+        class_key = state.agent_class_keys.get(agent_id or "") if state is not None else None
+        if class_key == "xss" or str(cwe or "").strip().upper() == "CWE-79":
+            proof_fields = {
+                **proof_fields,
+                "proof_status": "lead",
+                "proof_status_reason": (
+                    "browser_proof_failed: XSS findings must be queued and promoted with a "
+                    "successful host-attested browser proof"
+                ),
+                "proof_source": None,
+                "capture_integrity_sha256": None,
+                "captured_at": None,
+            }
 
     result = await _do_create(
         **proof_fields,
