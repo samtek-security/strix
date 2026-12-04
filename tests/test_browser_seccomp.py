@@ -338,7 +338,7 @@ def test_the_reviewed_wrapper_matches_the_pinned_digest() -> None:
     assert hashlib.sha256(WRAPPER).hexdigest() == docker_client._BROWSER_WRAPPER_SHA256
 
 
-def test_an_image_with_the_wrapper_and_chromium_passes() -> None:
+def test_a_root_owned_0755_image_with_the_wrapper_and_chromium_passes() -> None:
     docker_client._require_browser_wrapper(_Image(GOOD))
 
 
@@ -392,6 +392,18 @@ def test_a_file_or_directory_the_agent_could_rewrite_is_refused(
     files: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(RuntimeError, match=message):
+        docker_client._require_browser_wrapper(_Image(files))
+
+
+@pytest.mark.parametrize("directory", DIRS)
+def test_a_root_owned_0700_launcher_directory_is_refused(directory: str) -> None:
+    files = {**GOOD, directory: (1 << 31 | 0o700, b"")}
+
+    with pytest.raises(
+        RuntimeError,
+        match=rf"^{directory} .* not traversable by sandbox user 1000:1000 "
+        r"\(missing other-execute permission\)$",
+    ):
         docker_client._require_browser_wrapper(_Image(files))
 
 
