@@ -154,7 +154,7 @@ def test_build_and_standalone_verify_each_fetch_every_tree_once(tmp_path):
     env["FETCH_LOG"] = str(log)
     git = tmp_path / "bin/git"
     git.write_text(
-        '#!/bin/bash\nfor arg do\n'
+        "#!/bin/bash\nfor arg do\n"
         '  case "$arg" in file://*.git) echo "${arg##*/}" >> "$FETCH_LOG" ;; esac\n'
         'done\nexec /usr/bin/git "$@"\n'
     )
