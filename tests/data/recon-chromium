@@ -34,8 +34,14 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
     for flag in $CHROMIUM_FLAGS; do
       case $flag in
         *[*?[]*)
-          # Dropping it would start Chromium with settings other than the ones asked for.
-          echo "recon-chromium: refusing CHROMIUM_FLAGS switch with a glob character in its value: ${flag%%=*}" >&2
+          # Dropping it would start Chromium with settings other than the ones asked for. Say which
+          # switch, never its value: a URL may carry a signed query, and a value given as its own word
+          # (--proxy-server http://...) is not a switch name at all.
+          case $flag in
+            -*) shown=${flag%%=*} ;;
+            *) shown='a value word' ;;
+          esac
+          echo "recon-chromium: refusing CHROMIUM_FLAGS, glob character in: $shown" >&2
           exit 2
           ;;
       esac
