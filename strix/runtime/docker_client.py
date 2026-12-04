@@ -171,8 +171,8 @@ _TAR_BLOCK = 512
 _TAR_ENTRY_TYPES = (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
 
 
-def _first_entry_owner(stream: Any) -> int | None:
-    """Return the owner UID in the first tar header of a ``get_archive`` stream, or None.
+def _first_entry_identity(stream: Any) -> tuple[int, int] | None:
+    """Return the UID and GID in the first tar header of a ``get_archive`` stream, or None.
 
     Docker's path stat carries no owner, but the archive it streams does. Only the first block is
     read, so an archive of a whole directory is never pulled. Anything but a plain file or directory
@@ -189,7 +189,13 @@ def _first_entry_owner(stream: Any) -> int | None:
         info = tarfile.TarInfo.frombuf(head[:_TAR_BLOCK], tarfile.ENCODING, "surrogateescape")
     except tarfile.TarError:
         return None
-    return info.uid if info.type in _TAR_ENTRY_TYPES else None
+    return (info.uid, info.gid) if info.type in _TAR_ENTRY_TYPES else None
+
+
+def _first_entry_owner(stream: Any) -> int | None:
+    """Return the owner UID in the first tar header of a ``get_archive`` stream, or None."""
+    identity = _first_entry_identity(stream)
+    return identity[0] if identity is not None else None
 
 
 def _image_file(container: Any, path: str, limit: int) -> tuple[int, int, bytes] | None:
@@ -234,25 +240,31 @@ _DIR_BIT = 1 << 31
 def _image_dir_problem(container: Any, path: str) -> str | None:
     """Explain why ``path`` is unsafe for the browser launch, or return None.
 
-    The mode comes from the stat and the owner from the archive's first header. The agent runs as
-    1000:1000, so a directory it owns could be rewritten after this check and it needs the
-    other-execute bit to traverse a root-owned path.
+    The mode comes from the stat and ownership from the archive's first header. The agent runs as
+    1000:1000, so a directory it owns could be rewritten after this check and traversal must use
+    the group-execute bit when the directory GID is 1000, or other-execute otherwise.
     """
     try:
         stream, stat = container.get_archive(path, chunk_size=_TAR_BLOCK)
         try:
             mode = int(stat["mode"])
-            uid = _first_entry_owner(stream)
+            identity = _first_entry_identity(stream)
         finally:
             close = getattr(stream, "close", None)
             if close:
                 close()
     except Exception:  # noqa: BLE001 - a directory that cannot be read counts as unsafe
         return "is not a root-owned directory only root writes (cannot be inspected)"
+    if identity is None:
+        return "is not a root-owned directory only root writes (cannot inspect owner)"
+    uid, gid = identity
     if not mode & _DIR_BIT or mode & 0o022 or uid != 0:
         return "is not a root-owned directory only root writes"
-    if not mode & 0o001:
-        return "is not traversable by sandbox user 1000:1000 (missing other-execute permission)"
+    execute_bit = 0o010 if gid == 1000 else 0o001
+    if not mode & execute_bit:
+        return (
+            "is not traversable by sandbox user 1000:1000 (missing applicable execute permission)"
+        )
     return None
 
 

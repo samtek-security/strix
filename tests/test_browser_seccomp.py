@@ -317,6 +317,7 @@ class _Image:
             info = tarfile.TarInfo(Path(path).name)
             info.size, info.mode = len(entry[1]), entry[0] & 0o7777
             info.uid = entry[2] if len(entry) > 2 else 0
+            info.gid = entry[3] if len(entry) > 3 else 0
             tar.addfile(info, io.BytesIO(entry[1]))
         data = out.getvalue()
         step = chunk_size or len(data)
@@ -402,16 +403,27 @@ def test_a_root_owned_0700_launcher_directory_is_refused(directory: str) -> None
     with pytest.raises(
         RuntimeError,
         match=rf"^{directory} .* not traversable by sandbox user 1000:1000 "
-        r"\(missing other-execute permission\)$",
+        r"\(missing applicable execute permission\)$",
     ):
         docker_client._require_browser_wrapper(_Image(files))
+
+
+@pytest.mark.parametrize(("mode", "passes"), [(0o741, False), (0o750, True)])
+def test_traversal_uses_the_sandbox_users_group_permissions(mode: int, passes: bool) -> None:
+    files = {**GOOD, "/usr/local/bin": (1 << 31 | mode, b"", 0, 1000)}
+
+    if passes:
+        docker_client._require_browser_wrapper(_Image(files))
+    else:
+        with pytest.raises(RuntimeError, match="missing applicable execute permission"):
+            docker_client._require_browser_wrapper(_Image(files))
 
 
 def test_the_owner_comes_from_the_first_header_and_only_one_block_is_read() -> None:
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         info = tarfile.TarInfo("bin")
-        info.type, info.uid = tarfile.DIRTYPE, 0
+        info.type, info.uid, info.gid = tarfile.DIRTYPE, 0, 1000
         tar.addfile(info)
         inner = tarfile.TarInfo("bin/x")
         inner.uid = 1000
@@ -424,7 +436,7 @@ def test_the_owner_comes_from_the_first_header_and_only_one_block_is_read() -> N
             pulled.append(start)
             yield data[start : start + 512]
 
-    assert docker_client._first_entry_owner(chunks()) == 0
+    assert docker_client._first_entry_identity(chunks()) == (0, 1000)
     assert pulled == [0]
 
 
