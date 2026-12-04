@@ -28,8 +28,7 @@ if [ "${RECON_CHROMIUM_SANDBOX:-}" = required ]; then
   # expansion could match a file in the working directory and turn it into a switch, and dropping
   # the word instead would start Chromium on a different setting (a proxy address, say).
   if [ -n "${CHROMIUM_FLAGS:-}" ]; then
-    IFS=' 	
-'
+    unset IFS
     kept=
     set -f
     for flag in $CHROMIUM_FLAGS; do

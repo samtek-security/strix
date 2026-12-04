@@ -163,7 +163,7 @@ def _require_unprivileged_image(client: Any, image: str) -> str:
 _WRAPPER_MAX_BYTES = 8192
 # sha256 of Recon's engine/sandbox-chromium. Recon's tests compare the two, so a change to the
 # wrapper is reviewed and re-pinned here with it.
-_BROWSER_WRAPPER_SHA256 = "854f96c8038566751dd33d17b6031c8494b433b880130d39f2f0bf61f238a2e1"
+_BROWSER_WRAPPER_SHA256 = "656dc6018d73dbfc1fe1ac626a90d17a9d0a72987525fc6f97c26f4382b8faee"
 _S_IFMT_BITS = (1 << 31) | (1 << 27) | (1 << 26) | (1 << 25) | (1 << 24) | (1 << 23) | (1 << 21)
 
 
