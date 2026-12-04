@@ -703,7 +703,7 @@ def test_staging_the_authority_token_writes_no_host_file(
     spec, _token = files
     written: list[str] = []
     staging = {"on": False}
-    real_open, real_os_open, real_mkdtemp, real_stage = io.open, os.open, tempfile.mkdtemp, gateway_staging.stage
+    real_open, real_os_open, real_mkdtemp = io.open, os.open, tempfile.mkdtemp
 
     def spy_open(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
         if staging["on"] and any(c in str(mode) for c in "wax+"):
@@ -721,21 +721,15 @@ def test_staging_the_authority_token_writes_no_host_file(
             written.append(made)
         return made
 
-    def spy_stage(*a: Any, **k: Any) -> Any:
-        staging["on"] = True
-        try:
-            return real_stage(*a, **k)
-        finally:
-            staging["on"] = False
-
     # Path.write_bytes and the builtin both go through io.open.
     monkeypatch.setattr(io, "open", spy_open)
     monkeypatch.setattr("builtins.open", spy_open)
     monkeypatch.setattr(os, "open", spy_os_open)
     monkeypatch.setattr(tempfile, "mkdtemp", spy_mkdtemp)
-    monkeypatch.setattr(gateway_staging, "stage", spy_stage)
+    staging["on"] = True
     with pytest.raises(RuntimeError, match="not ready"):
         _start_with_authority(spec, authority, AUTHORITY_URL)
+    staging["on"] = False
     monkeypatch.undo()
     assert written == []
     assert fake_docker.authority_seen == [AUTHORITY_SECRET.encode()]
