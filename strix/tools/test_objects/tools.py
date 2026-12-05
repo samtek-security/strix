@@ -15,6 +15,7 @@ import re
 import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
 from agents import RunContextWrapper, function_tool
 
@@ -51,7 +52,41 @@ _writes_enabled = False
 
 
 def _object_key(target: str, kind: str, identifier: str) -> str:
-    return json.dumps([target, kind, identifier], ensure_ascii=False, separators=(",", ":"))
+    try:
+        parsed = urlsplit(target)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        normalized_target = target
+    else:
+        if parsed.scheme and parsed.netloc and hostname is not None:
+            userinfo = parsed.username or ""
+            if parsed.password is not None:
+                userinfo += f":{parsed.password}"
+            if userinfo:
+                userinfo += "@"
+            normalized_host = hostname.casefold()
+            if ":" in normalized_host:
+                normalized_host = f"[{normalized_host}]"
+            netloc = f"{userinfo}{normalized_host}{f':{port}' if port is not None else ''}"
+            normalized_target = urlunsplit(
+                (parsed.scheme.casefold(), netloc, parsed.path, parsed.query, parsed.fragment)
+            )
+        elif parsed.scheme:
+            normalized_target = urlunsplit(
+                (
+                    parsed.scheme.casefold(),
+                    parsed.netloc,
+                    parsed.path,
+                    parsed.query,
+                    parsed.fragment,
+                )
+            )
+        else:
+            normalized_target = target
+    return json.dumps(
+        [normalized_target, kind, identifier], ensure_ascii=False, separators=(",", ":")
+    )
 
 
 def _export_path() -> Path | None:
@@ -74,6 +109,9 @@ def hydrate_test_objects_from_disk(state_dir: Path) -> None:
                 )
                 return
             _writes_enabled = True
+            if not _persist():
+                _writes_enabled = False
+                return
             _rebuild_csv()
             return
         try:
@@ -140,7 +178,7 @@ def _persist() -> bool:
 
 def _rebuild_csv() -> bool:
     """Atomically regenerate the operator cleanup export from authoritative state."""
-    if _path is None:
+    if _path is None or not _writes_enabled:
         return False
     path = _export_path()
     if path is None:

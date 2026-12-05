@@ -375,19 +375,50 @@ def test_missing_state_preserves_surviving_cleanup_export(tmp_path: Path) -> Non
     assert not registry.register("seed", "object", "provisioned")
 
 
-def test_invalid_hydrated_entry_preserves_cleanup_export(tmp_path: Path) -> None:
+def test_partial_hydration_duplicate_preserves_cleanup_export(tmp_path: Path) -> None:
     state = tmp_path / ".state"
     state.mkdir()
     (state / "test_objects.json").write_text(
-        json.dumps({"42": {"identifier": "42"}}), encoding="utf-8"
+        json.dumps(
+            {
+                "valid": {
+                    "target": "https://shop.example",
+                    "identifier": "42",
+                    "kind": "record",
+                    "source": "agent",
+                    "created_at": "2026-12-05T00:00:00+00:00",
+                    "agent_id": "a1",
+                    "cleanup_hint": "DELETE /records/42",
+                },
+                "invalid": {"identifier": "99"},
+            }
+        ),
+        encoding="utf-8",
     )
     export = tmp_path / "test_objects.csv"
     export.write_text("surviving cleanup inventory\n", encoding="utf-8")
 
     registry.hydrate_test_objects_from_disk(state)
 
+    assert not registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="https://shop.example",
+        cleanup_hint="DELETE /records/42",
+    )
     assert export.read_text(encoding="utf-8") == "surviving cleanup inventory\n"
-    assert not registry.register("seed", "object", "provisioned")
+
+
+def test_fresh_hydration_persists_empty_state_before_export(tmp_path: Path) -> None:
+    state = tmp_path / ".state"
+    _fresh(tmp_path)
+    assert json.loads((state / "test_objects.json").read_text(encoding="utf-8")) == {}
+
+    _fresh(tmp_path)
+
+    assert registry.register("seed", "object", "provisioned")
 
 
 def test_workspace_target_keys_preserve_case(tmp_path: Path) -> None:
@@ -401,6 +432,34 @@ def test_workspace_target_keys_preserve_case(tmp_path: Path) -> None:
         "/workspace/A",
         "/workspace/a",
     }
+
+
+def test_url_key_normalizes_scheme_and_host_but_preserves_path_case(tmp_path: Path) -> None:
+    _fresh(tmp_path)
+    assert registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="HTTPS://SHOP.Example/Records",
+        cleanup_hint="delete record",
+    )
+    assert not registry.register(
+        "42",
+        "record",
+        "agent",
+        "a2",
+        target="https://shop.example/Records",
+        cleanup_hint="conflicting cleanup",
+    )
+    assert registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="https://shop.example/records",
+        cleanup_hint="delete lowercase record",
+    )
 
 
 def test_hydration_rebuilds_missing_cleanup_export(tmp_path: Path) -> None:
