@@ -225,7 +225,10 @@ async def finish_scan(
        chain after a serious attempt is acceptable; skipping the
        chaining reasoning, or ignoring a plausibly-related combination,
        is not.
-    5. **Coverage reconciliation.** Call ``list_coverage`` and check
+    5. **Discovery and coverage reconciliation.** Before claiming the route
+       space is exhausted, complete the gateway-backed wordlist, nested-path,
+       parameter, method-matrix, and static-document/script review and call
+       ``record_discovery`` with concrete evidence. Then call ``list_coverage`` and check
        what was actually assessed against the surfaces you enumerated
        during reconnaissance. Every surface you dispatched work on
        should have a coverage entry; anything still open should be a
@@ -361,6 +364,26 @@ async def finish_scan(
             ensure_ascii=False,
             default=str,
         )
+
+    if inner.get("coverage_tools") is True and parent_id is None:
+        from strix.tools.coverage.tools import discovery_completeness_errors
+
+        discovery_errors = discovery_completeness_errors()
+        if discovery_errors:
+            return json.dumps(
+                {
+                    "success": False,
+                    "scan_completed": False,
+                    "error": (
+                        "Cannot declare the route space exhausted until discovery completeness "
+                        "is recorded. Continue discovery within the remaining budget, then call "
+                        "record_discovery."
+                    ),
+                    "missing_discovery": discovery_errors,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
 
     result = await asyncio.to_thread(
         _do_finish,

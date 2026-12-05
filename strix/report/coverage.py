@@ -442,6 +442,11 @@ def build_coverage_document(
                 if isinstance(previous, dict)
             ],
             "source": "agent_reported",
+            **(
+                {"discovery": entry["discovery"]}
+                if isinstance(entry.get("discovery"), dict)
+                else {}
+            ),
         }
         for entry in entries
     ]

@@ -48,6 +48,49 @@ VALID_OUTCOMES: tuple[str, ...] = (
 
 _OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
 
+DISCOVERY_SURFACE = "route-space discovery"
+DISCOVERY_RISK_AREA = "discovery completeness"
+
+
+def _nonempty_strings(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _discovery_errors(record: Any) -> list[str]:
+    """Name every missing prerequisite for an exhausted-route-space claim."""
+    if not isinstance(record, dict):
+        return ["discovery record is missing"]
+    errors: list[str] = []
+    wordlist_entries = record.get("wordlist_entries")
+    if isinstance(wordlist_entries, bool) or not isinstance(wordlist_entries, int):
+        errors.append("wordlist_entries must be an integer")
+    elif wordlist_entries < 50:
+        errors.append("wordlist_entries must be at least 50")
+    for field, message in (
+        ("gateway_evidence", "gateway evidence for the wordlist run is missing"),
+        ("nested_paths", "nested paths were not tested"),
+        ("parameters_tested", "parameters were not tested"),
+        ("method_matrix", "the discovered-route method matrix is missing"),
+        ("static_documents", "static documentation was not reviewed"),
+        ("static_scripts", "static scripts were not reviewed"),
+    ):
+        if not _nonempty_strings(record.get(field)):
+            errors.append(message)
+    return errors
+
+
+def discovery_completeness_errors() -> list[str]:
+    """Return no errors only when the persisted ledger has a complete discovery record."""
+    records = [entry.get("discovery") for entry in get_coverage_entries() if "discovery" in entry]
+    if not records:
+        return ["discovery record is missing"]
+    errors = [_discovery_errors(record) for record in records]
+    if any(not record_errors for record_errors in errors):
+        return []
+    return errors[-1]
+
 
 def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
     """Return the (agent_id, agent_name) of the agent invoking this tool."""
@@ -257,6 +300,69 @@ def _record_impl(
     }
 
 
+def _record_discovery_impl(
+    *,
+    wordlist_entries: int,
+    gateway_evidence: list[str],
+    nested_paths: list[str],
+    parameters_tested: list[str],
+    method_matrix: list[str],
+    static_documents: list[str],
+    static_scripts: list[str],
+    agent_id: str | None,
+    agent_name: str | None,
+) -> dict[str, Any]:
+    discovery = {
+        "wordlist_entries": wordlist_entries,
+        "gateway_evidence": _nonempty_strings(gateway_evidence),
+        "nested_paths": _nonempty_strings(nested_paths),
+        "parameters_tested": _nonempty_strings(parameters_tested),
+        "method_matrix": _nonempty_strings(method_matrix),
+        "static_documents": _nonempty_strings(static_documents),
+        "static_scripts": _nonempty_strings(static_scripts),
+    }
+    errors = _discovery_errors(discovery)
+    if errors:
+        return {"success": False, "error": "Discovery record is incomplete", "errors": errors}
+
+    entry: dict[str, Any] = {
+        "surface": DISCOVERY_SURFACE,
+        "risk_area": DISCOVERY_RISK_AREA,
+        "outcome": "no_issue_found",
+        "evidence": (
+            f"{wordlist_entries} wordlist entries through the gateway; "
+            f"{len(discovery['nested_paths'])} nested paths; "
+            f"{len(discovery['parameters_tested'])} parameters; "
+            f"{len(discovery['method_matrix'])} route/method rows; static artifacts reviewed"
+        ),
+        "discovery": discovery,
+        "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    if agent_id:
+        entry["agent_id"] = agent_id
+    if agent_name:
+        entry["agent_name"] = agent_name
+    with _coverage_lock:
+        duplicate = _duplicate_of_locked(DISCOVERY_SURFACE, DISCOVERY_RISK_AREA)
+        if duplicate is not None:
+            entry_id, _ = duplicate
+            return {
+                "success": False,
+                "error": "Discovery completeness was already recorded for this run",
+                "existing_entry_id": entry_id,
+            }
+        entry_id = _generate_entry_id()
+        if entry_id is None:
+            return {"success": False, "error": "Could not allocate a discovery record id"}
+        _coverage_storage[entry_id] = entry
+        _persist_locked()
+    return {
+        "success": True,
+        "entry_id": entry_id,
+        "message": "Discovery completeness recorded; route-space exhaustion may now be claimed",
+    }
+
+
 def _update_impl(
     *,
     entry_id: str,
@@ -452,6 +558,49 @@ async def record_coverage(
         risk_area=risk_area,
         outcome=outcome,
         evidence=evidence,
+        agent_id=agent_id,
+        agent_name=agent_name,
+    )
+    return json.dumps(result, ensure_ascii=False, default=str)
+
+
+@function_tool(timeout=30)
+async def record_discovery(
+    ctx: RunContextWrapper,
+    wordlist_entries: int,
+    gateway_evidence: list[str],
+    nested_paths: list[str],
+    parameters_tested: list[str],
+    method_matrix: list[str],
+    static_documents: list[str],
+    static_scripts: list[str],
+) -> str:
+    """Record the work required before declaring the route space exhausted.
+
+    Call this only after discovery is complete. ``gateway_evidence`` names the gateway capture or
+    request evidence for the wordlist run. Each other list names the concrete paths, parameters,
+    route/method rows, documentation, and scripts reviewed. Empty placeholders are refused, and a
+    wordlist run below 50 entries cannot complete the record.
+
+    Args:
+        wordlist_entries: Number of distinct wordlist entries sent through the gateway.
+        gateway_evidence: Gateway request/capture ids or bounded query evidence for that run.
+        nested_paths: Nested paths explicitly enumerated.
+        parameters_tested: Query, path, body, header, or cookie parameters exercised.
+        method_matrix: Concrete rows such as ``"/api/users: GET, POST, OPTIONS"``.
+        static_documents: API documents, robots files, sitemaps, or equivalent reviewed.
+        static_scripts: Client scripts or bundles reviewed for routes.
+    """
+    agent_id, agent_name = _caller_identity(ctx)
+    result = await asyncio.to_thread(
+        _record_discovery_impl,
+        wordlist_entries=wordlist_entries,
+        gateway_evidence=gateway_evidence,
+        nested_paths=nested_paths,
+        parameters_tested=parameters_tested,
+        method_matrix=method_matrix,
+        static_documents=static_documents,
+        static_scripts=static_scripts,
         agent_id=agent_id,
         agent_name=agent_name,
     )
