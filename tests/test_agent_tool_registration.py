@@ -109,7 +109,7 @@ def _descriptions(tools: list[Any]) -> list[str]:
 
 
 def test_coverage_tools_can_be_turned_off() -> None:
-    coverage = {"record_coverage", "update_coverage", "list_coverage"}
+    coverage = {"record_coverage", "record_discovery", "update_coverage", "list_coverage"}
     for is_root in (True, False):
         on = factory.build_strix_agent(is_root=is_root, is_whitebox=True)
         off = factory.build_strix_agent(is_root=is_root, is_whitebox=True, coverage_tools=False)
@@ -123,8 +123,8 @@ def test_coverage_tools_can_be_turned_off() -> None:
         on_descriptions = "\n".join(_descriptions(on.tools))
         off_descriptions = "\n".join(_descriptions(off.tools))
         if is_root:
-            assert "Coverage reconciliation" in on_descriptions
-            assert "Coverage reconciliation" not in off_descriptions
+            assert "Discovery and coverage reconciliation" in on_descriptions
+            assert "Discovery and coverage reconciliation" not in off_descriptions
         assert not any(name in off_descriptions for name in coverage)
 
     diff_on = factory.build_strix_agent(is_root=True, is_diff_scoped=True)

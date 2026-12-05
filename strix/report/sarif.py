@@ -58,6 +58,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from strix.report.proof import is_lead
+from strix.tools.coverage.discovery import DISCOVERY_RISK_AREA, is_discovery_entry
 
 
 logger = logging.getLogger(__name__)
@@ -672,6 +673,16 @@ _OUTCOME_TO_KIND = {
     "needs_follow_up": "open",
 }
 
+# Discovery rows record which routes were looked for, not whether anything
+# reachable was tested, so they never become a ``pass``: a consumer that treats
+# SARIF ``pass`` results as cleared surfaces would read a run that recorded
+# discovery and nothing else as a clean assessment. A completed checklist is
+# ``informational``; an incomplete one stays ``open`` so the gap still shows.
+_DISCOVERY_OUTCOME_TO_KIND = {
+    "no_issue_found": "informational",
+    "needs_follow_up": "open",
+}
+
 
 def _coverage_rule_id(risk_area: str) -> str:
     slug = _slugify(risk_area) or "unspecified"
@@ -679,7 +690,13 @@ def _coverage_rule_id(risk_area: str) -> str:
 
 
 def _build_coverage_rule(rule_id: str, risk_area: str) -> dict[str, Any]:
-    description = f"Coverage of {risk_area} across the assessed attack surface."
+    description = (
+        "Route discovery performed before any statement about route coverage. "
+        "Informational: it records which routes and artifacts were examined, not a "
+        "security outcome."
+        if risk_area == DISCOVERY_RISK_AREA
+        else f"Coverage of {risk_area} across the assessed attack surface."
+    )
     return {
         "id": rule_id,
         "name": _rule_name(rule_id, risk_area),
@@ -753,7 +770,12 @@ def _append_coverage(
             )
         ):
             continue
-        kind = _OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
+        outcome = str(entry.get("outcome", ""))
+        kind = (
+            _DISCOVERY_OUTCOME_TO_KIND.get(outcome)
+            if is_discovery_entry(entry)
+            else _OUTCOME_TO_KIND.get(outcome)
+        )
         if kind is None:
             continue
         rule_id = _coverage_rule_id(str(entry.get("risk_area", "")))
