@@ -12,6 +12,17 @@ _KEEP_GENUINE_GAPS = "stays `needs_follow_up` only when it is genuinely blocked"
 _DISCOVERY = "DISCOVERY COMPLETENESS"
 _SCOPE_LIMITED = "SCOPE-LIMITED DISCOVERY"
 _NO_EXHAUSTION = "A COMPLETED CHECKLIST IS NOT EXHAUSTION"
+_ROOT_OWNS = "ROUTE DISCOVERY IS YOURS TO ACCOUNT FOR"
+_WORKER_STAYS = "ROUTE DISCOVERY IS NOT YOURS UNLESS ASSIGNED"
+
+_HTTP_SCOPE = {
+    "authorized_targets": [{"type": "web_application", "value": "https://app.example.test"}]
+}
+_SOURCE_SCOPE = {
+    "authorized_targets": [
+        {"type": "repository", "value": "repo", "workspace_path": "/workspace/repo"}
+    ]
+}
 
 
 @pytest.mark.parametrize("scan_mode", ["quick", "standard", "deep"])
@@ -25,36 +36,54 @@ def test_prompt_follows_up_open_coverage(scan_mode: str, is_whitebox: bool, is_r
     assert _KEEP_GENUINE_GAPS in prompt
 
 
-def test_live_discovery_instruction_only_appears_for_http_scope() -> None:
-    source_only = render_system_prompt(
-        system_prompt_context={
-            "authorized_targets": [
-                {"type": "repository", "value": "repo", "workspace_path": "/workspace/repo"}
-            ]
-        }
-    )
-    http = render_system_prompt(
-        system_prompt_context={
-            "authorized_targets": [{"type": "web_application", "value": "https://app.example.test"}]
-        }
-    )
+@pytest.mark.parametrize("is_root", [False, True])
+def test_live_discovery_instruction_only_appears_for_http_scope(is_root: bool) -> None:
+    source_only = render_system_prompt(is_root=is_root, system_prompt_context=_SOURCE_SCOPE)
+    http = render_system_prompt(is_root=is_root, system_prompt_context=_HTTP_SCOPE)
 
     assert _DISCOVERY not in source_only
     assert _DISCOVERY in http
-    assert _SCOPE_LIMITED not in source_only
-    assert _SCOPE_LIMITED in http
-    assert http.index(_SCOPE_LIMITED) < http.index(_DISCOVERY)
-    assert "discovery_out_of_scope" in http
+    assert _NO_EXHAUSTION not in source_only
+    assert _NO_EXHAUSTION in http
 
 
-def test_the_http_prompt_forbids_a_route_space_exhaustion_claim() -> None:
-    http = render_system_prompt(
-        system_prompt_context={
-            "authorized_targets": [{"type": "web_application", "value": "https://app.example.test"}]
-        }
-    )
+def test_the_root_owns_discovery_and_sees_the_scope_exception_first() -> None:
+    root = render_system_prompt(is_root=True, system_prompt_context=_HTTP_SCOPE)
+
+    assert _SCOPE_LIMITED in root
+    assert _ROOT_OWNS in root
+    assert _WORKER_STAYS not in root
+    assert "discovery_out_of_scope" in root
+    assert root.index(_SCOPE_LIMITED) < root.index(_ROOT_OWNS) < root.index(_DISCOVERY)
+
+
+def test_a_worker_is_told_to_stay_inside_its_assignment() -> None:
+    worker = render_system_prompt(is_root=False, system_prompt_context=_HTTP_SCOPE)
+
+    assert _WORKER_STAYS in worker
+    assert _ROOT_OWNS not in worker
+    # finish_scan is root-only, so a worker is never told to call it.
+    assert _SCOPE_LIMITED not in worker
+    assert "discovery_out_of_scope" not in worker
+    assert "unless your task assigns route discovery for a named target" in worker
+    assert worker.index(_WORKER_STAYS) < worker.index(_DISCOVERY)
+
+
+def test_the_assigned_checklist_is_the_same_work_for_either_role() -> None:
+    root = render_system_prompt(is_root=True, system_prompt_context=_HTTP_SCOPE)
+    worker = render_system_prompt(is_root=False, system_prompt_context=_HTTP_SCOPE)
+    checklist = "when route discovery for a target is yours"
+
+    for prompt in (root, worker):
+        assert checklist in prompt
+        assert "at least 50 wordlist entries" in prompt
+        assert "absent_artifacts" in prompt
+
+
+@pytest.mark.parametrize("is_root", [False, True])
+def test_the_http_prompt_forbids_a_route_space_exhaustion_claim(is_root: bool) -> None:
+    http = render_system_prompt(is_root=is_root, system_prompt_context=_HTTP_SCOPE)
 
     assert _NO_EXHAUSTION in http
     assert http.index(_DISCOVERY) < http.index(_NO_EXHAUSTION)
     assert "Never write that the route space is exhausted" in http
-    assert "absent_artifacts" in http
