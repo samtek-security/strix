@@ -729,6 +729,56 @@ def test_cancellation_during_coverage_snapshots_then_cleans_up(
     assert order == ["snapshot", "cleanup"]
 
 
+@pytest.mark.parametrize("cancel_at", ["mcp_close", "coordinator_snapshot"])
+def test_cancellation_before_coverage_still_snapshots_and_cleans_up(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cancel_at: str
+) -> None:
+    from strix.tools.mcp import McpRegistry
+
+    order: list[str] = []
+
+    async def cancel(*_args: Any, **_kwargs: Any) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    coordinator = AgentCoordinator()
+    if cancel_at == "mcp_close":
+        monkeypatch.setattr(McpRegistry, "close", cancel)
+    else:
+        monkeypatch.setattr(coordinator, "_maybe_snapshot", cancel)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(asyncio.CancelledError):
+        _scan(
+            None,
+            coordinator=coordinator,
+            post_scan=lambda: order.append("snapshot"),
+        )
+    assert order == ["snapshot", "cleanup"]
+
+
+def test_post_scan_cancellation_still_cleans_up(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    def cancel_snapshot() -> None:
+        order.append("snapshot")
+        raise asyncio.CancelledError
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(asyncio.CancelledError):
+        _scan(None, post_scan=cancel_snapshot)
+    assert order == ["snapshot", "cleanup"]
+
+
 @pytest.mark.parametrize("initial_status", ["running", "completed"])
 def test_audit_failure_persists_failed_status(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, initial_status: str

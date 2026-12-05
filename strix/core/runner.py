@@ -1217,11 +1217,6 @@ async def _run_scan(
         for s in sessions_to_close:
             with contextlib.suppress(Exception):
                 s.close()
-        if mcp_registry is not None:
-            with contextlib.suppress(Exception):
-                await mcp_registry.close()
-        with contextlib.suppress(Exception):
-            await coordinator._maybe_snapshot()
         if audit_failed:
             report_state = get_global_report_state()
             if report_state is not None:
@@ -1239,6 +1234,14 @@ async def _run_scan(
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
         try:
+            # These may be interrupted by task cancellation. Keep them inside the teardown
+            # boundary so a cancelled close or state flush cannot skip evidence retention and
+            # sandbox cleanup below.
+            if mcp_registry is not None:
+                with contextlib.suppress(Exception):
+                    await mcp_registry.close()
+            with contextlib.suppress(Exception):
+                await coordinator._maybe_snapshot()
             if (
                 (audit_failed or (run_coverage_worker_on_exit and is_resume))
                 and scan_abnormal
@@ -1281,39 +1284,41 @@ async def _run_scan(
         finally:
             # Recon uses this last live-session boundary to retain verified capture membership.
             # It must run before every cleanup path, including cancellation and scan failure.
-            if post_scan is not None:
-                try:
-                    post_scan()
-                except Exception:
-                    # Evidence retention is fail-closed in the caller; it must never strand the
-                    # sandbox if the snapshot sink itself is unavailable.
-                    logger.exception("Post-scan hook failed for scan %s", scan_id)
-            if cleanup_on_exit:
-                logger.info("Tearing down sandbox session for scan %s", scan_id)
-                if audit_failed:
-                    await _cleanup_after_audit_failure(scan_id)
-                else:
-                    await session_manager.cleanup(scan_id)
-            if not scan_cancelled:
-                _save_stop_artifacts()
-            # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase
-            # that retains the sandbox keeps the heartbeat for the gap before the next phase, unless
-            # it ended abnormally: then nothing owns the sandbox and the reaper may take it.
-            if cleanup_on_exit:
-                await heartbeat.stop()
-            elif scan_abnormal:
-                # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
-                # would reuse it without going near the reaper, and its heartbeat is gone.
-                if audit_failed:
-                    await _cleanup_after_audit_failure(scan_id)
-                else:
-                    with contextlib.suppress(Exception):
+            try:
+                if post_scan is not None:
+                    try:
+                        post_scan()
+                    except Exception:
+                        logger.exception("Post-scan hook failed for scan %s", scan_id)
+            finally:
+                # BaseException subclasses from post_scan (notably cancellation or an interrupt)
+                # still must tear down the final sandbox before they propagate.
+                if cleanup_on_exit:
+                    logger.info("Tearing down sandbox session for scan %s", scan_id)
+                    if audit_failed:
+                        await _cleanup_after_audit_failure(scan_id)
+                    else:
                         await session_manager.cleanup(scan_id)
-                await heartbeat.stop()
-            else:
-                heartbeat.alive = None
-            logger.info("Strix scan %s done", scan_id)
-            teardown_logging()
+                if not scan_cancelled:
+                    _save_stop_artifacts()
+                # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase
+                # that retains the sandbox keeps the heartbeat for the gap before the next phase, unless
+                # it ended abnormally: then nothing owns the sandbox and the reaper may take it.
+                if cleanup_on_exit:
+                    await heartbeat.stop()
+                elif scan_abnormal:
+                    # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
+                    # would reuse it without going near the reaper, and its heartbeat is gone.
+                    if audit_failed:
+                        await _cleanup_after_audit_failure(scan_id)
+                    else:
+                        with contextlib.suppress(Exception):
+                            await session_manager.cleanup(scan_id)
+                    await heartbeat.stop()
+                else:
+                    heartbeat.alive = None
+                logger.info("Strix scan %s done", scan_id)
+                teardown_logging()
 
 
 def _ensure_engine_on_path() -> None:
