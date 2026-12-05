@@ -39,7 +39,6 @@ from strix.report.writer import atomic_write_text
 from strix.skills import get_available_skills
 from strix.tools.coverage.discovery import (
     DISCOVERY_COMPLETE,
-    http_targets,
     is_discovery_entry,
     state_from_entries,
 )
@@ -61,6 +60,15 @@ OUTCOME_LABELS: dict[str, str] = {
     "ruled_out": "Ruled out",
     "not_applicable": "Not applicable",
     "needs_follow_up": "Requires further review",
+}
+
+#: What a discovery row's outcome means, kept apart from the security labels.
+#: A completed checklist stores ``no_issue_found`` because the ledger has one
+#: outcome enum, but "No issue identified" would read to a customer as a
+#: security conclusion about a surface nobody assessed.
+DISCOVERY_OUTCOME_LABELS: dict[str, str] = {
+    "no_issue_found": "Discovery checklist recorded",
+    "needs_follow_up": "Discovery incomplete",
 }
 
 #: Statuses that mean the agent stopped early rather than finishing its task.
@@ -384,9 +392,9 @@ def _authorized_http_targets(run_record: dict[str, Any]) -> list[str]:
     if not isinstance(targets_info, list):
         return []
     try:
-        from strix.core.inputs import build_scan_targets
+        from strix.core.inputs import build_web_scan_targets
 
-        return http_targets(build_scan_targets({"targets": targets_info}))
+        return build_web_scan_targets({"targets": targets_info})
     except Exception:
         logger.exception("authorized HTTP targets could not be derived from the run record")
         return []
@@ -469,6 +477,13 @@ def _completeness(
     }
 
 
+def _outcome_label(entry: dict[str, Any]) -> str:
+    outcome = str(entry.get("outcome", ""))
+    if is_discovery_entry(entry):
+        return DISCOVERY_OUTCOME_LABELS.get(outcome, "Discovery bookkeeping")
+    return OUTCOME_LABELS.get(outcome, "")
+
+
 def _outcome_counts(entries: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for entry in entries:
@@ -496,7 +511,7 @@ def build_coverage_document(
             "surface": entry.get("surface", ""),
             "risk_area": entry.get("risk_area", ""),
             "outcome": entry.get("outcome", ""),
-            "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
+            "outcome_label": _outcome_label(entry),
             "evidence": entry.get("evidence", ""),
             "recorded_by": entry.get("agent_name", ""),
             "recorded_at": entry.get("created_at", ""),
@@ -519,6 +534,10 @@ def build_coverage_document(
     reviewed = [
         entry for entry in entries if not _is_class_skip(entry) and not is_discovery_entry(entry)
     ]
+    # The histogram keeps counting class skips, which are a real outcome a reader
+    # has to see. Only discovery bookkeeping leaves it, because it assesses no
+    # security surface and ``finish_scan`` does not count it either.
+    assessed = [entry for entry in entries if not is_discovery_entry(entry)]
     discovery = [
         state_from_entries(entries, target) for target in _authorized_http_targets(run_record)
     ]
@@ -543,7 +562,7 @@ def build_coverage_document(
         },
         "summary": {
             "surfaces_reviewed": len(reviewed),
-            "outcomes": _outcome_counts(reviewed),
+            "outcomes": _outcome_counts(assessed),
             "findings_filed": len(vulnerability_reports),
             "gaps": len(gaps),
         },

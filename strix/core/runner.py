@@ -60,6 +60,7 @@ from strix.core.inputs import (
     build_root_task,
     build_scan_targets,
     build_scope_context,
+    build_web_scan_targets,
     make_model_settings,
 )
 from strix.core.interception import (
@@ -1026,6 +1027,7 @@ async def _run_scan(
             "interactive": interactive,
             "spawn_child_agent": spawn_child_agent,
             "scan_targets": build_scan_targets(scan_config),
+            "scan_web_targets": build_web_scan_targets(scan_config),
             "max_context_images": settings.runtime.max_context_images,
             "supports_images": supports_images,
             "coverage_tools": coverage_tools,
