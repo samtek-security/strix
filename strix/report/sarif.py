@@ -759,7 +759,9 @@ def _build_coverage_result(
         # ledger's own enum stays available under its own name.
         properties = result["properties"]["strix"]
         properties["coverage_kind"] = "route_discovery"
-        properties["ledger_outcome"] = properties["coverage_outcome"]
+        properties["ledger_outcome"] = str(
+            entry.get("ledger_outcome") or properties["coverage_outcome"]
+        )
         properties["coverage_outcome"] = _DISCOVERY_OUTCOME_TO_PROPERTY.get(
             str(entry.get("outcome", "")), "discovery_bookkeeping"
         )
@@ -776,6 +778,7 @@ def _append_coverage(
     if not isinstance(entries, list):
         return
     gaps = coverage.get("gaps")
+    states = _discovery_states(coverage)
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -792,19 +795,54 @@ def _append_coverage(
             )
         ):
             continue
-        outcome = str(entry.get("outcome", ""))
-        kind = (
-            _DISCOVERY_OUTCOME_TO_KIND.get(outcome)
-            if is_discovery_entry(entry)
-            else _OUTCOME_TO_KIND.get(outcome)
-        )
+        if is_discovery_entry(entry):
+            row, kind = _validated_discovery_row(entry, states)
+        else:
+            row, kind = entry, _OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
         if kind is None:
             continue
         rule_id, rule_index = _ensure_coverage_rule(
-            str(entry.get("risk_area", "")), rules_by_id, rule_index_by_id
+            str(row.get("risk_area", "")), rules_by_id, rule_index_by_id
         )
-        results.append(_build_coverage_result(rule_id, rule_index, kind, entry))
+        results.append(_build_coverage_result(rule_id, rule_index, kind, row))
     _append_derived_discovery(coverage, rules_by_id, rule_index_by_id, results)
+
+
+def _discovery_states(coverage: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    states = coverage.get("discovery")
+    return {
+        str(state.get("target", "")): state
+        for state in (states if isinstance(states, list) else [])
+        if isinstance(state, dict)
+    }
+
+
+def _validated_discovery_row(
+    entry: dict[str, Any], states: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any], str | None]:
+    """A discovery row as the validated state has it, not as the row claims.
+
+    A stored checklist that fails validation still carries ``no_issue_found``,
+    so the exporter published an informational result for a target the coverage
+    document marks invalid, and the derived pass skipped it as already
+    recorded. The ledger's own outcome stays available under ``ledger_outcome``.
+    """
+    payload = entry.get("discovery")
+    target = str(payload.get("target", "")) if isinstance(payload, dict) else ""
+    state = states.get(target)
+    if state is None or state.get("status") == DISCOVERY_COMPLETE:
+        return entry, _DISCOVERY_OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
+    detail = str(state.get("detail", "")).strip()
+    return (
+        {
+            **entry,
+            "outcome": "needs_follow_up",
+            "ledger_outcome": str(entry.get("outcome", "")),
+            "outcome_label": "Discovery incomplete",
+            "evidence": detail or str(entry.get("evidence", "")),
+        },
+        "open",
+    )
 
 
 def _ensure_coverage_rule(
