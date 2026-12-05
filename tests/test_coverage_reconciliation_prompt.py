@@ -10,6 +10,7 @@ from strix.agents.prompt import render_system_prompt
 _FOLLOW_UP = 'calls `list_coverage(outcome="needs_follow_up")` and follows up every row it returns'
 _KEEP_GENUINE_GAPS = "stays `needs_follow_up` only when it is genuinely blocked"
 _DISCOVERY = "DISCOVERY COMPLETENESS"
+_SCOPE_LIMITED = "SCOPE-LIMITED DISCOVERY"
 
 
 @pytest.mark.parametrize("scan_mode", ["quick", "standard", "deep"])
@@ -41,3 +42,7 @@ def test_live_discovery_instruction_only_appears_for_http_scope() -> None:
 
     assert _DISCOVERY not in source_only
     assert _DISCOVERY in http
+    assert _SCOPE_LIMITED not in source_only
+    assert _SCOPE_LIMITED in http
+    assert http.index(_SCOPE_LIMITED) < http.index(_DISCOVERY)
+    assert "`discovery_out_of_scope`" in http
