@@ -37,7 +37,12 @@ from strix.core.sealed_state import read_snapshot
 from strix.report.class_attribution import CLASS_CATALOG, catalog_class_key, classes_for_row
 from strix.report.writer import atomic_write_text
 from strix.skills import get_available_skills
-from strix.tools.coverage.tools import is_discovery_entry
+from strix.tools.coverage.discovery import (
+    DISCOVERY_COMPLETE,
+    http_targets,
+    is_discovery_entry,
+    state_from_entries,
+)
 
 
 if TYPE_CHECKING:
@@ -362,8 +367,65 @@ def _unresolved_gaps(
         }
         for entry in entries
         if entry.get("outcome") == "needs_follow_up"
+        and not is_discovery_entry(entry)
         and not (_is_class_skip(entry) and superseded(entry))
     ]
+
+
+def _authorized_http_targets(run_record: dict[str, Any]) -> list[str]:
+    """The HTTP targets this run was authorized against, in the scan's own spelling.
+
+    ``build_scan_targets`` is the one place that spelling is decided, so it is
+    read rather than re-derived. It is imported here and not at module scope
+    because importing ``strix.report`` must not enter the agents SDK import
+    graph; see ``tests/test_import_warmup.py``.
+    """
+    targets_info = run_record.get("targets_info")
+    if not isinstance(targets_info, list):
+        return []
+    try:
+        from strix.core.inputs import build_scan_targets
+
+        return http_targets(build_scan_targets({"targets": targets_info}))
+    except Exception:
+        logger.exception("authorized HTTP targets could not be derived from the run record")
+        return []
+
+
+def _discovery_gaps(states: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One gap per HTTP target that carries no accepted discovery checklist.
+
+    Derived from the per-target states rather than taken from the ledger's gap
+    rows, because those are only written when ``finish_scan`` runs. A run the
+    budget stopped first never reaches that call, and its coverage artifact would
+    otherwise carry a general "the scan did not complete" caveat without naming
+    which targets have no route-discovery evidence behind them.
+    """
+    gaps: list[dict[str, Any]] = []
+    for state in states:
+        target = str(state["target"])
+        if state.get("conflict"):
+            gaps.append(
+                {
+                    "kind": "discovery_scope_conflict",
+                    "target": target,
+                    "detail": str(state["conflict"]),
+                }
+            )
+        if state["status"] == DISCOVERY_COMPLETE:
+            continue
+        gaps.append(
+            {
+                "kind": "discovery_incomplete",
+                "target": target,
+                "status": state["status"],
+                "detail": (
+                    f"Route discovery for {target} is incomplete, so no statement about "
+                    f"its route coverage is supported. {state['detail']}"
+                ),
+            }
+        )
+    return gaps
 
 
 def _completeness(
@@ -457,8 +519,12 @@ def build_coverage_document(
     reviewed = [
         entry for entry in entries if not _is_class_skip(entry) and not is_discovery_entry(entry)
     ]
+    discovery = [
+        state_from_entries(entries, target) for target in _authorized_http_targets(run_record)
+    ]
     gaps = [
         *_unresolved_gaps(entries, vulnerability_reports),
+        *_discovery_gaps(discovery),
         *skill_coverage_gaps(reviewed, agents, vulnerability_reports),
         *_silent_agent_gaps(reviewed, agents),
     ]
@@ -488,6 +554,7 @@ def build_coverage_document(
             "source": "runtime",
         },
         "completeness": _completeness(run_record, agents, exit_reason),
+        "discovery": discovery,
         "entries": ledger,
         "gaps": gaps,
     }

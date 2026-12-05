@@ -11,6 +11,7 @@ _FOLLOW_UP = 'calls `list_coverage(outcome="needs_follow_up")` and follows up ev
 _KEEP_GENUINE_GAPS = "stays `needs_follow_up` only when it is genuinely blocked"
 _DISCOVERY = "DISCOVERY COMPLETENESS"
 _SCOPE_LIMITED = "SCOPE-LIMITED DISCOVERY"
+_NO_EXHAUSTION = "A COMPLETED CHECKLIST IS NOT EXHAUSTION"
 
 
 @pytest.mark.parametrize("scan_mode", ["quick", "standard", "deep"])
@@ -34,9 +35,7 @@ def test_live_discovery_instruction_only_appears_for_http_scope() -> None:
     )
     http = render_system_prompt(
         system_prompt_context={
-            "authorized_targets": [
-                {"type": "web_application", "value": "https://app.example.test"}
-            ]
+            "authorized_targets": [{"type": "web_application", "value": "https://app.example.test"}]
         }
     )
 
@@ -46,3 +45,16 @@ def test_live_discovery_instruction_only_appears_for_http_scope() -> None:
     assert _SCOPE_LIMITED in http
     assert http.index(_SCOPE_LIMITED) < http.index(_DISCOVERY)
     assert "discovery_out_of_scope" in http
+
+
+def test_the_http_prompt_forbids_a_route_space_exhaustion_claim() -> None:
+    http = render_system_prompt(
+        system_prompt_context={
+            "authorized_targets": [{"type": "web_application", "value": "https://app.example.test"}]
+        }
+    )
+
+    assert _NO_EXHAUSTION in http
+    assert http.index(_DISCOVERY) < http.index(_NO_EXHAUSTION)
+    assert "Never write that the route space is exhausted" in http
+    assert "absent_artifacts" in http

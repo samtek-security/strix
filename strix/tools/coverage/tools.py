@@ -12,6 +12,12 @@ assessed. ``strix.report.coverage`` pairs them with machine-observed facts
 labels the provenance of each, so a reader can tell a self-report from an
 observation. The runtime mirror under ``{state_dir}`` exists for resume; the
 client-facing artifact is ``{run_dir}/coverage.json``.
+
+Route discovery lives in the same ledger but is not a security conclusion: a
+discovery row says which routes and artifacts a reviewer looked for, never
+whether anything reachable was tested. The vocabulary and the per-target state
+machine are in :mod:`strix.tools.coverage.discovery`; this module owns the
+storage, and :func:`reconcile_discovery` is the only writer of discovery gaps.
 """
 
 from __future__ import annotations
@@ -27,6 +33,23 @@ from pathlib import Path
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
+
+from strix.tools.coverage.discovery import (
+    DISCOVERY_COMPLETE,
+    DISCOVERY_GAP_REASONS,
+    DISCOVERY_RISK_AREA,
+    DISCOVERY_SURFACE,
+    SCOPE_CONFLICT,
+    checklist_errors,
+    checklist_evidence,
+    discovery_payload,
+    discovery_target,
+    is_discovery_entry,
+    nonempty_strings,
+    parse_absent_artifacts,
+    state_from_entries,
+    superseded_history,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -48,68 +71,28 @@ VALID_OUTCOMES: tuple[str, ...] = (
 
 _OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
 
-DISCOVERY_SURFACE = "route-space discovery"
-DISCOVERY_RISK_AREA = "discovery completeness"
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def _nonempty_strings(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+def _discovery_row_locked(target: str) -> tuple[str, dict[str, Any]] | None:
+    """The ledger row holding discovery state for exactly *target*; callers hold the lock."""
+    key = target.strip()
+    for entry_id, entry in _coverage_storage.items():
+        if entry.get("risk_area") == DISCOVERY_RISK_AREA and discovery_target(entry) == key:
+            return entry_id, entry
+    return None
 
 
-def _discovery_errors(record: Any) -> list[str]:
-    """Name every missing prerequisite for an exhausted-route-space claim."""
-    if not isinstance(record, dict):
-        return ["discovery record is missing"]
-    errors: list[str] = []
-    wordlist_entries = record.get("wordlist_entries")
-    if isinstance(wordlist_entries, bool) or not isinstance(wordlist_entries, int):
-        errors.append("wordlist_entries must be an integer")
-    elif wordlist_entries < 50:
-        errors.append("wordlist_entries must be at least 50")
-    for field, message in (
-        ("gateway_evidence", "gateway evidence for the wordlist run is missing"),
-        ("nested_paths", "nested paths were not tested"),
-        ("parameters_tested", "parameters were not tested"),
-        ("method_matrix", "the discovered-route method matrix is missing"),
-        ("static_documents", "static documentation was not reviewed"),
-        ("static_scripts", "static scripts were not reviewed"),
-    ):
-        if not _nonempty_strings(record.get(field)):
-            errors.append(message)
-    return errors
+def discovery_state(target: str) -> dict[str, Any]:
+    """What the live ledger lets this run say about route discovery for *target*."""
+    return state_from_entries(get_coverage_entries(), target)
 
 
-def _discovery_target(entry: dict[str, Any]) -> str:
-    discovery = entry.get("discovery")
-    return str(discovery.get("target", "")) if isinstance(discovery, dict) else ""
-
-
-def is_discovery_entry(entry: dict[str, Any]) -> bool:
-    """Whether *entry* is bookkeeping rather than an assessed security surface."""
-    return "discovery" in entry or entry.get("risk_area") == DISCOVERY_RISK_AREA
-
-
-def discovery_completeness_errors(target: str | None = None) -> list[str]:
-    """Return no errors only when the target has a complete discovery record."""
-    entries = [entry for entry in get_coverage_entries() if "discovery" in entry]
-    if target is not None:
-        entries = [entry for entry in entries if _discovery_target(entry) == target]
-    if not entries:
-        suffix = f" for {target}" if target else ""
-        return [f"discovery record is missing{suffix}"]
-    errors: list[list[str]] = []
-    for entry in entries:
-        entry_errors = _discovery_errors(entry.get("discovery"))
-        if entry.get("outcome") != "no_issue_found":
-            entry_errors.append(
-                f"discovery completeness is still marked {entry.get('outcome') or 'open'}"
-            )
-        errors.append(entry_errors)
-    if any(not record_errors for record_errors in errors):
-        return []
-    return errors[-1]
+def discovery_is_complete(target: str) -> bool:
+    """Whether *target* carries an accepted discovery checklist."""
+    return discovery_state(target)["status"] == DISCOVERY_COMPLETE
 
 
 def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
@@ -205,12 +188,38 @@ def get_coverage_entries() -> list[dict[str, Any]]:
 
 
 def outcome_counts() -> dict[str, int]:
-    """Count coverage entries per outcome, in the canonical outcome order."""
+    """Count every coverage entry per outcome, in the canonical outcome order.
+
+    This is the agents' own view of the ledger, so it counts the discovery rows
+    that ``list_coverage`` lists. Report and finish consumers want
+    :func:`security_outcome_counts` instead.
+    """
     counts: dict[str, int] = {}
     for entry in get_coverage_entries():
         outcome = str(entry.get("outcome", "")).lower()
         counts[outcome] = counts.get(outcome, 0) + 1
     return {o: counts[o] for o in VALID_OUTCOMES if o in counts}
+
+
+def security_outcome_counts() -> dict[str, int]:
+    """Count the assessed security surfaces per outcome, discovery rows excluded.
+
+    A discovery row says which routes were looked for, never whether anything
+    reachable was tested. Counting one as ``no_issue_found`` would let a run that
+    recorded discovery and nothing else publish a clean security result.
+    """
+    counts: dict[str, int] = {}
+    for entry in get_coverage_entries():
+        if is_discovery_entry(entry):
+            continue
+        outcome = str(entry.get("outcome", "")).lower()
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return {o: counts[o] for o in VALID_OUTCOMES if o in counts}
+
+
+def assessed_entries() -> list[dict[str, Any]]:
+    """Every ledger row that states a security conclusion, newest last."""
+    return [entry for entry in get_coverage_entries() if not is_discovery_entry(entry)]
 
 
 def _validate(
@@ -240,9 +249,15 @@ def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, A
     two agents recording the same surface concurrently both see "no
     duplicate", and the ledger ends up with exactly the parallel rows this
     rejection exists to prevent.
+
+    Discovery rows are skipped. They are keyed on their exact target by
+    :func:`_discovery_row_locked`, and case-folding them here would make
+    ``/API`` collide with ``/api``.
     """
     key = (surface.strip().lower(), risk_area.strip().lower())
     for entry_id, entry in _coverage_storage.items():
+        if is_discovery_entry(entry):
+            continue
         existing = (
             str(entry.get("surface", "")).strip().lower(),
             str(entry.get("risk_area", "")).strip().lower(),
@@ -261,6 +276,15 @@ def _record_impl(
     agent_id: str | None,
     agent_name: str | None,
 ) -> dict[str, Any]:
+    if risk_area.strip().casefold() == DISCOVERY_RISK_AREA:
+        return {
+            "success": False,
+            "error": (
+                f"'{DISCOVERY_RISK_AREA}' is recorded with record_discovery, which "
+                "carries the structured per-target evidence. A free-text row here would "
+                "sit in the report as a security conclusion the scan never reached."
+            ),
+        }
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
     )
@@ -330,76 +354,361 @@ def _record_discovery_impl(
     method_matrix: list[str],
     static_documents: list[str],
     static_scripts: list[str],
+    absent_artifacts: list[str] | None = None,
     agent_id: str | None,
     agent_name: str | None,
 ) -> dict[str, Any]:
-    discovery = {
+    absent, absent_errors = parse_absent_artifacts(absent_artifacts)
+    if absent_errors:
+        return {
+            "success": False,
+            "error": "Declared absences are not usable",
+            "errors": absent_errors,
+        }
+
+    discovery: dict[str, Any] = {
         "target": target.strip(),
+        "status": DISCOVERY_COMPLETE,
         "wordlist_entries": wordlist_entries,
-        "gateway_evidence": _nonempty_strings(gateway_evidence),
-        "nested_paths": _nonempty_strings(nested_paths),
-        "parameters_tested": _nonempty_strings(parameters_tested),
-        "method_matrix": _nonempty_strings(method_matrix),
-        "static_documents": _nonempty_strings(static_documents),
-        "static_scripts": _nonempty_strings(static_scripts),
+        "gateway_evidence": nonempty_strings(gateway_evidence),
+        "nested_paths": nonempty_strings(nested_paths),
+        "parameters_tested": nonempty_strings(parameters_tested),
+        "method_matrix": nonempty_strings(method_matrix),
+        "static_documents": nonempty_strings(static_documents),
+        "static_scripts": nonempty_strings(static_scripts),
     }
-    errors = _discovery_errors(discovery)
+    if absent:
+        discovery["absent"] = absent
+    errors = checklist_errors(discovery)
     if errors:
-        return {"success": False, "error": "Discovery record is incomplete", "errors": errors}
+        return {"success": False, "error": "Discovery checklist is incomplete", "errors": errors}
 
     entry: dict[str, Any] = {
         "surface": f"{DISCOVERY_SURFACE}: {target.strip()}",
         "risk_area": DISCOVERY_RISK_AREA,
         "outcome": "no_issue_found",
-        "evidence": (
-            f"{wordlist_entries} wordlist entries through the gateway; "
-            f"{len(discovery['nested_paths'])} nested paths; "
-            f"{len(discovery['parameters_tested'])} parameters; "
-            f"{len(discovery['method_matrix'])} route/method rows; static artifacts reviewed"
-        ),
+        "evidence": checklist_evidence(discovery),
         "discovery": discovery,
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "created_at": _now(),
     }
     if agent_id:
         entry["agent_id"] = agent_id
     if agent_name:
         entry["agent_name"] = agent_name
+
     with _coverage_lock:
-        duplicate = _duplicate_of_locked(entry["surface"], DISCOVERY_RISK_AREA)
-        if duplicate is not None:
-            entry_id, existing = duplicate
-            if existing.get("outcome") != "needs_follow_up":
-                return {
-                    "success": False,
-                    "error": f"Discovery completeness was already recorded for {target}",
-                    "existing_entry_id": entry_id,
-                }
-            superseded = {
-                "outcome": existing.get("outcome", ""),
-                "evidence": existing.get("evidence", ""),
-                "discovery": existing.get("discovery"),
-                "recorded_at": existing.get("updated_at") or existing.get("created_at", ""),
-            }
-            history = existing.get("history")
-            entry["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
-            entry["created_at"] = existing.get("created_at", entry["created_at"])
-            entry["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-            _coverage_storage[entry_id] = entry
-            _persist_locked()
-            return {
-                "success": True,
-                "entry_id": entry_id,
-                "message": f"Corrected discovery completeness recorded for {target}",
-            }
+        return _place_checklist_locked(target.strip(), entry)
+
+
+def _place_checklist_locked(target: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """Put a validated checklist into the ledger; callers hold the lock.
+
+    One row per target, so a second checklist for a target that already has one
+    is an error rather than a parallel row: the report would otherwise carry two
+    accounts of the same discovery and no way to tell which one holds.
+    """
+    found = _discovery_row_locked(target)
+    if found is None:
         entry_id = _generate_entry_id()
         if entry_id is None:
-            return {"success": False, "error": "Could not allocate a discovery record id"}
+            return {"success": False, "error": "Could not allocate a discovery entry id"}
         _coverage_storage[entry_id] = entry
         _persist_locked()
+        logger.info("Discovery checklist recorded: id=%s target=%s", entry_id, target)
+        return {"success": True, "entry_id": entry_id, "message": _recorded_message(target)}
+
+    entry_id, row = found
+    status = discovery_payload(row).get("status")
+    if status == DISCOVERY_COMPLETE:
+        return {
+            "success": False,
+            "error": (
+                f"A discovery checklist is already recorded for {target} as entry "
+                f"{entry_id}. If later work invalidated it, reopen it with "
+                f"update_coverage(entry_id='{entry_id}', outcome='needs_follow_up', "
+                "evidence='<what changed>') and then record the corrected checklist."
+            ),
+            "existing_entry_id": entry_id,
+        }
+    if status == "out_of_scope":
+        # Evidence gathered past a boundary the user set is not coverage, so the
+        # ledger will not hold it even when a worker offers it.
+        return {
+            "success": False,
+            "error": (
+                f"Route enumeration for {target} is outside the user-authorized scope, so "
+                "no checklist can be recorded against it. Stop enumerating this target and "
+                "report the restriction as the gap it is."
+            ),
+            "existing_entry_id": entry_id,
+        }
+
+    entry["history"] = superseded_history(row)
+    entry["created_at"] = row.get("created_at", entry["created_at"])
+    entry["updated_at"] = _now()
+    _coverage_storage[entry_id] = entry
+    _persist_locked()
+    logger.info("Discovery checklist corrected: id=%s target=%s", entry_id, target)
     return {
         "success": True,
         "entry_id": entry_id,
-        "message": "Discovery completeness recorded; route-space exhaustion may now be claimed",
+        "corrected": True,
+        "message": _recorded_message(target),
+    }
+
+
+def _recorded_message(target: str) -> str:
+    return (
+        f"Discovery checklist recorded for {target}. It reports the routes and artifacts "
+        "you examined; it is not evidence that no undiscovered routes remain, so do not "
+        "write the report as though the route space were exhausted."
+    )
+
+
+def _gap_status(
+    target: str,
+    *,
+    out_of_scope: set[str],
+    documented_gaps: dict[str, str],
+    reserve_stopped: bool,
+) -> str | None:
+    """The reason *target* carries no publishable checklist, or None when it does."""
+    if target in out_of_scope:
+        return "out_of_scope"
+    if discovery_is_complete(target):
+        return None
+    if target in documented_gaps:
+        return "unavailable"
+    return "reserve_stopped" if reserve_stopped else "unfinished"
+
+
+def _write_discovery_gap_locked(
+    *,
+    target: str,
+    status: str,
+    reason: str,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> dict[str, Any]:
+    """Put *target*'s row into *status*, unless the row already says something better.
+
+    Only ``out_of_scope`` displaces a recorded checklist, and only ``unfinished``
+    defers to a reason already on the row.
+    """
+    discovery: dict[str, Any] = {"target": target, "status": status}
+    found = _discovery_row_locked(target)
+    result: dict[str, Any] = {"target": target, "status": status, "detail": reason}
+
+    displaces_checklist = (
+        status == "out_of_scope"
+        and found is not None
+        and discovery_payload(found[1]).get("status") == DISCOVERY_COMPLETE
+    )
+    if displaces_checklist:
+        discovery["conflict"] = SCOPE_CONFLICT
+        result["conflict"] = SCOPE_CONFLICT
+
+    entry: dict[str, Any] = {
+        "surface": f"{DISCOVERY_SURFACE}: {target}",
+        "risk_area": DISCOVERY_RISK_AREA,
+        "outcome": "needs_follow_up",
+        "evidence": reason,
+        "discovery": discovery,
+        "created_at": _now(),
+    }
+    if agent_id:
+        entry["agent_id"] = agent_id
+    if agent_name:
+        entry["agent_name"] = agent_name
+
+    if found is None:
+        entry_id = _generate_entry_id()
+        if entry_id is None:
+            result["recorded"] = False
+            result["error"] = f"could not allocate a discovery entry id for {target}"
+            return result
+        _coverage_storage[entry_id] = entry
+        result["recorded"] = True
+        result["entry_id"] = entry_id
+        return result
+
+    entry_id, row = found
+    previous = discovery_payload(row)
+    previous_status = str(previous.get("status", ""))
+    already_open = previous_status not in {"", DISCOVERY_COMPLETE}
+    # ``unfinished`` is the fallback: it means nobody said anything more precise.
+    # Letting it overwrite a reason an agent did state would replace "a newly
+    # observed route invalidated the method matrix" with boilerplate, and the
+    # customer would lose the one line that said what is actually missing.
+    if status == "unfinished" and already_open:
+        result["status"] = previous_status
+        result["detail"] = str(row.get("evidence", "")) or reason
+        result["recorded"] = True
+        result["entry_id"] = entry_id
+        result["unchanged"] = True
+        return result
+    if previous_status == status and str(row.get("evidence", "")) == reason:
+        result["recorded"] = True
+        result["entry_id"] = entry_id
+        result["unchanged"] = True
+        return result
+
+    entry["history"] = superseded_history(row)
+    entry["created_at"] = row.get("created_at", entry["created_at"])
+    entry["updated_at"] = _now()
+    _coverage_storage[entry_id] = entry
+    result["recorded"] = True
+    result["entry_id"] = entry_id
+    result["superseded_status"] = previous_status
+    return result
+
+
+def reconcile_discovery(
+    *,
+    targets: list[str],
+    documented_gaps: dict[str, str] | None = None,
+    out_of_scope: set[str] | None = None,
+    reserve_stopped: bool = False,
+    agent_id: str | None = None,
+    agent_name: str | None = None,
+) -> dict[str, Any]:
+    """Bring the ledger in line with what the run can claim for each HTTP target.
+
+    This never refuses and never blocks the caller: a target whose discovery is
+    incomplete, for any reason, gets a ``needs_follow_up`` row naming the reason,
+    and the report publishes the gap. Making the gap visible is the job; refusing
+    the report only costs the customer the findings the run did produce.
+
+    An explicit scope exclusion outranks everything, a checklist a worker
+    recorded before the restriction was known included. That checklist moves to
+    history and the row is flagged as a conflict, so the report shows both the
+    boundary and the fact that evidence was gathered past it.
+
+    Every write is reported back per target, so the caller can say what the
+    ledger actually holds instead of assuming its own call landed.
+    """
+    gaps = documented_gaps or {}
+    excluded = out_of_scope or set()
+    states: list[dict[str, Any]] = []
+    with _coverage_lock:
+        for raw in targets:
+            target = raw.strip()
+            if not target:
+                continue
+            status = _gap_status(
+                target,
+                out_of_scope=excluded,
+                documented_gaps=gaps,
+                reserve_stopped=reserve_stopped,
+            )
+            if status is None:
+                states.append(discovery_state(target))
+                continue
+            reason = gaps[target] if status == "unavailable" else DISCOVERY_GAP_REASONS[status]
+            states.append(
+                _write_discovery_gap_locked(
+                    target=target,
+                    status=status,
+                    reason=reason,
+                    agent_id=agent_id,
+                    agent_name=agent_name,
+                )
+            )
+        _persist_locked()
+
+    summary: dict[str, Any] = {"targets": states}
+    incomplete = [s["target"] for s in states if s["status"] != DISCOVERY_COMPLETE]
+    if incomplete:
+        summary["incomplete_targets"] = incomplete
+    conflicts = [s["target"] for s in states if s.get("conflict")]
+    if conflicts:
+        summary["scope_conflicts"] = conflicts
+    failed = [s["error"] for s in states if s.get("error")]
+    if failed:
+        summary["errors"] = failed
+    return summary
+
+
+def _reopen_discovery_locked(
+    *,
+    entry_id: str,
+    existing: dict[str, Any],
+    outcome: str,
+    evidence: str,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> dict[str, Any]:
+    """Reopen a discovery row. Closing one is ``record_discovery``'s job alone.
+
+    Letting this path restore ``no_issue_found`` would close the row while its
+    structured checklist still described the work the reopening invalidated, and
+    the report would publish that checklist beside the conclusion that replaced
+    it. So the only move available here is back to ``needs_follow_up``, and it
+    takes the stale checklist out of the live row and into history.
+    """
+    target = discovery_target(existing)
+    if discovery_payload(existing).get("status") == "out_of_scope":
+        # A scope restriction is a boundary, not an open question, so reopening
+        # it would quietly re-admit the enumeration the user forbade.
+        return {
+            "success": False,
+            "error": (
+                f"Route enumeration for {target or 'this target'} is outside the "
+                "user-authorized scope. That is a fact about the engagement, not an open "
+                "item, so it does not reopen. Report it as the gap it is."
+            ),
+            "entry_id": entry_id,
+        }
+    normalized = (outcome or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if normalized != "needs_follow_up":
+        return {
+            "success": False,
+            "error": (
+                f"Discovery completeness for {target or 'this target'} closes only through "
+                "record_discovery, which carries the structured evidence. Move this row to "
+                "'needs_follow_up' with what invalidated it, then record the corrected "
+                "checklist."
+            ),
+            "entry_id": entry_id,
+        }
+    if not evidence.strip():
+        return {
+            "success": False,
+            "error": "Validation failed",
+            "errors": [
+                "evidence is required for outcome 'needs_follow_up' - name what "
+                "invalidated the recorded discovery evidence"
+            ],
+        }
+
+    row: dict[str, Any] = {
+        "surface": str(existing.get("surface") or f"{DISCOVERY_SURFACE}: {target}"),
+        "risk_area": DISCOVERY_RISK_AREA,
+        "outcome": "needs_follow_up",
+        "evidence": evidence.strip(),
+        "discovery": {"target": target, "status": "unfinished"},
+        "created_at": str(existing.get("created_at") or _now()),
+        "updated_at": _now(),
+        "history": superseded_history(existing),
+    }
+    if agent_id:
+        row["agent_id"] = agent_id
+    if agent_name:
+        row["agent_name"] = agent_name
+    _coverage_storage[entry_id] = row
+    _persist_locked()
+    previous_outcome = str(existing.get("outcome", ""))
+    logger.info("Discovery reopened: id=%s target=%s", entry_id, target)
+    return {
+        "success": True,
+        "entry_id": entry_id,
+        "previous_outcome": previous_outcome,
+        "outcome": "needs_follow_up",
+        "message": (
+            f"Discovery completeness for {target} is reopened. The previous checklist is "
+            "kept as history and no longer backs the report. Record the corrected "
+            "checklist with record_discovery."
+        ),
     }
 
 
@@ -431,6 +740,15 @@ def _update_impl(
                     "Record later review on its actual surface."
                 ),
             }
+        if is_discovery_entry(existing):
+            return _reopen_discovery_locked(
+                entry_id=key,
+                existing=existing,
+                outcome=outcome,
+                evidence=evidence,
+                agent_id=agent_id,
+                agent_name=agent_name,
+            )
         risk_area = str(existing.get("risk_area", ""))
         normalized, errors = _validate(
             surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
@@ -615,13 +933,29 @@ async def record_discovery(
     method_matrix: list[str],
     static_documents: list[str],
     static_scripts: list[str],
+    absent_artifacts: list[str] | None = None,
 ) -> str:
-    """Record the work required before declaring the route space exhausted.
+    """Record the route discovery you performed against one authorized HTTP target.
 
-    Call this only after discovery is complete. ``gateway_evidence`` names the gateway capture or
-    request evidence for the wordlist run. Each other list names the concrete paths, parameters,
-    route/method rows, documentation, and scripts reviewed. Empty placeholders are refused, and a
-    wordlist run below 50 entries cannot complete the record.
+    Call this once discovery is done. ``gateway_evidence`` names the gateway capture or
+    request evidence for the wordlist run. Each other list names the concrete paths,
+    parameters, route/method rows, documentation, and scripts you reviewed. Empty
+    placeholders are refused, and a wordlist run below 50 entries cannot complete the
+    record.
+
+    **This records what you examined. It is not proof that nothing else exists.** A
+    finite checklist, however honest, establishes the routes and artifacts you looked
+    at and nothing beyond them, so never write the report as though the route space
+    were exhausted.
+
+    The record is per target and matched exactly, so each authorized target needs its
+    own call. A target with no record is published as a discovery gap; it never blocks
+    ``finish_scan``.
+
+    Later work can invalidate a record. Reopen it with
+    ``update_coverage(entry_id=..., outcome="needs_follow_up", evidence="<what changed>")``
+    and then call this again with the corrected checklist. The previous version is kept
+    as history.
 
     Args:
         target: Exact authorized HTTP target this evidence covers.
@@ -632,6 +966,13 @@ async def record_discovery(
         method_matrix: Concrete rows such as ``"/api/users: GET, POST, OPTIONS"``.
         static_documents: API documents, robots files, sitemaps, or equivalent reviewed.
         static_scripts: Client scripts or bundles reviewed for routes.
+        absent_artifacts: Checklist fields that have nothing to review on this target,
+            as ``"<field>: <reason>"`` — for example
+            ``"static_scripts: the API serves JSON only and references no client bundle"``.
+            Only ``nested_paths``, ``parameters_tested``, ``static_documents``, and
+            ``static_scripts`` can be absent, and the reason is published with the
+            record. Naming an artifact that does not exist would be the dishonest
+            answer; leaving the list empty with no reason reads as work skipped.
     """
     agent_id, agent_name = _caller_identity(ctx)
     inner = ctx.context if isinstance(ctx.context, dict) else {}
@@ -640,8 +981,7 @@ async def record_discovery(
         {
             item.strip()
             for item in scan_targets
-            if isinstance(item, str)
-            and item.strip().lower().startswith(("http://", "https://"))
+            if isinstance(item, str) and item.strip().lower().startswith(("http://", "https://"))
         }
         if isinstance(scan_targets, list)
         else set()
@@ -665,6 +1005,7 @@ async def record_discovery(
         method_matrix=method_matrix,
         static_documents=static_documents,
         static_scripts=static_scripts,
+        absent_artifacts=absent_artifacts,
         agent_id=agent_id,
         agent_name=agent_name,
     )
@@ -703,6 +1044,13 @@ async def update_coverage(
     The previous outcome, evidence, and author are kept as history, so
     the ledger still shows that the surface was once open and who
     closed it.
+
+    **Discovery completeness rows are the one exception.** Use this to
+    reopen one — ``outcome="needs_follow_up"`` with what invalidated the
+    recorded evidence — and then call ``record_discovery`` with the
+    corrected checklist. This tool cannot close a discovery row, because
+    doing so would leave the invalidated checklist in the report next to
+    the conclusion that replaced it.
 
     Args:
         entry_id: The id of the entry to update, from ``list_coverage``.

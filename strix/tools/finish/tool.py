@@ -21,25 +21,18 @@ logger = logging.getLogger(__name__)
 
 
 def _http_targets(inner: dict[str, Any]) -> list[str]:
-    targets = inner.get("scan_targets")
-    if not isinstance(targets, list):
-        return []
-    return [
-        target.strip()
-        for target in targets
-        if isinstance(target, str)
-        and target.strip().lower().startswith(("http://", "https://"))
-    ]
+    from strix.tools.coverage.discovery import http_targets
+
+    return http_targets(inner.get("scan_targets"))
 
 
-def _documented_discovery_gaps(
-    missing: dict[str, list[str]], items: list[str] | None
-) -> dict[str, str]:
-    """Match structured gap lines to exact authorized targets."""
+def _documented_discovery_gaps(targets: list[str], items: list[str] | None) -> dict[str, str]:
+    """Match ``"<target>: <reason>"`` lines to exact authorized targets."""
     gaps: dict[str, str] = {}
+    known = set(targets)
     for item in items or []:
-        text = item.strip()
-        for target in sorted(missing, key=len, reverse=True):
+        text = str(item).strip()
+        for target in sorted(known, key=len, reverse=True):
             prefix = f"{target}:"
             reason = text.removeprefix(prefix).strip() if text.startswith(prefix) else ""
             if reason:
@@ -48,49 +41,84 @@ def _documented_discovery_gaps(
     return gaps
 
 
-def _record_incomplete_discovery(
+def _unmatched(items: list[str] | None, matched: set[str]) -> list[str]:
+    """Entries the root supplied that name no authorized target they could apply to.
+
+    A typo in a target is silent otherwise: the root believes it documented a
+    gap, the ledger never receives it, and the report carries the generic reason
+    instead of the one the root meant to publish.
+    """
+    unmatched: list[str] = []
+    for item in items or []:
+        text = str(item).strip()
+        if text and not any(text.startswith(target) for target in matched):
+            unmatched.append(text)
+    return unmatched
+
+
+def _reconcile_discovery(
     *,
     inner: dict[str, Any],
     coordinator: AgentCoordinator | None,
     agent_id: Any,
     discovery_gaps: list[str] | None,
     discovery_out_of_scope: list[str] | None,
-) -> None:
-    """Publish one gap for each HTTP target without complete discovery evidence."""
+) -> dict[str, Any] | None:
+    """Publish the discovery state of every authorized HTTP target, then report it back.
+
+    The gate's job is to make a gap visible, never to withhold the report: a
+    customer loses nothing by reading "discovery incomplete on this target" and
+    loses the whole engagement's findings if the report is refused instead.
+    """
     targets = _http_targets(inner)
     if inner.get("coverage_tools") is not True or not targets:
-        return
+        return None
 
-    from strix.tools.coverage.tools import _record_impl, discovery_completeness_errors
+    from strix.tools.coverage.tools import reconcile_discovery
 
-    missing = {
-        target: discovery_completeness_errors(target)
-        for target in targets
-        if discovery_completeness_errors(target)
-    }
-    gaps = _documented_discovery_gaps(missing, discovery_gaps)
-    out_of_scope = {
-        target.strip()
-        for target in discovery_out_of_scope or []
-        if target.strip() in missing
-    }
-    for target in missing:
-        if target in out_of_scope:
-            evidence = "Route enumeration was outside the user-authorized scope."
-        elif target in gaps:
-            evidence = gaps[target]
-        elif coordinator is not None and coordinator.reserve_stopped:
-            evidence = "Discovery remained incomplete when the reporting reserve began."
-        else:
-            evidence = "Discovery evidence was incomplete when the report was finalized."
-        _record_impl(
-            surface=f"route-space discovery: {target}",
-            risk_area="discovery completeness",
-            outcome="needs_follow_up",
-            evidence=evidence,
-            agent_id=str(agent_id) if agent_id is not None else None,
-            agent_name="Root Agent",
+    authorized = set(targets)
+    documented = _documented_discovery_gaps(targets, discovery_gaps)
+    declared = (str(item).strip() for item in discovery_out_of_scope or [])
+    out_of_scope = {target for target in declared if target in authorized}
+    summary = reconcile_discovery(
+        targets=targets,
+        documented_gaps=documented,
+        out_of_scope=out_of_scope,
+        reserve_stopped=coordinator is not None and coordinator.reserve_stopped,
+        agent_id=str(agent_id) if agent_id is not None else None,
+        agent_name="Root Agent",
+    )
+
+    ignored = _unmatched(discovery_gaps, set(documented)) + _unmatched(
+        discovery_out_of_scope, out_of_scope
+    )
+    if ignored:
+        summary["ignored_entries"] = ignored
+        summary["ignored_warning"] = (
+            f"{len(ignored)} discovery entr(ies) named no authorized target and were not "
+            "applied. Each entry must begin with a target exactly as it was authorized."
         )
+    return summary
+
+
+def _report_section_errors(
+    *,
+    executive_summary: str,
+    methodology: str,
+    technical_analysis: str,
+    recommendations: str,
+) -> list[str]:
+    """The report fields a finished scan cannot be published without."""
+    return [
+        message
+        for value, message in (
+            (executive_summary, "Executive summary cannot be empty"),
+            (methodology, "Methodology cannot be empty"),
+            (technical_analysis, "Technical analysis cannot be empty"),
+            (recommendations, "Recommendations cannot be empty"),
+        )
+        if not value.strip()
+    ]
 
 
 def _do_finish(
@@ -111,15 +139,12 @@ def _do_finish(
             ),
         }
 
-    errors: list[str] = []
-    if not executive_summary.strip():
-        errors.append("Executive summary cannot be empty")
-    if not methodology.strip():
-        errors.append("Methodology cannot be empty")
-    if not technical_analysis.strip():
-        errors.append("Technical analysis cannot be empty")
-    if not recommendations.strip():
-        errors.append("Recommendations cannot be empty")
+    errors = _report_section_errors(
+        executive_summary=executive_summary,
+        methodology=methodology,
+        technical_analysis=technical_analysis,
+        recommendations=recommendations,
+    )
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
 
@@ -186,6 +211,12 @@ def _coverage_summary(
 ) -> dict[str, Any]:
     """Coverage counts, unresolved surfaces, and gaps the runtime can see.
 
+    Discovery rows are left out of every count here. They say which routes were
+    looked for, never whether anything reachable was tested, so counting one as
+    a clean outcome would let a run that recorded discovery and nothing else
+    read back as a clean security assessment. Their own state travels in the
+    response's ``discovery`` block.
+
     The gap list is derived from the agent graph rather than from the ledger,
     so it catches the failure the ledger cannot: a risk class an agent was
     equipped for and never accounted for. Surfacing it here — in the response
@@ -194,9 +225,9 @@ def _coverage_summary(
     letting the report imply it was clean.
     """
     from strix.report.coverage import _unresolved_gaps, agents_from_graph, skill_coverage_gaps
-    from strix.tools.coverage.tools import get_coverage_entries, outcome_counts
+    from strix.tools.coverage.tools import assessed_entries, security_outcome_counts
 
-    entries = get_coverage_entries()
+    entries = assessed_entries()
     if not entries:
         return {
             "coverage_recorded": 0,
@@ -207,10 +238,9 @@ def _coverage_summary(
             ),
         }
 
-    counts = outcome_counts()
     summary: dict[str, Any] = {
         "coverage_recorded": len(entries),
-        "coverage_outcomes": counts,
+        "coverage_outcomes": security_outcome_counts(),
     }
     reports = reports or []
     unresolved = _unresolved_gaps(entries, reports)
@@ -300,10 +330,14 @@ async def finish_scan(
        chain after a serious attempt is acceptable; skipping the
        chaining reasoning, or ignoring a plausibly-related combination,
        is not.
-    5. **Discovery and coverage reconciliation.** Before claiming the route
-       space is exhausted, complete the gateway-backed wordlist, nested-path,
-       parameter, method-matrix, and static-document/script review and call
-       ``record_discovery`` with concrete evidence. Then call ``list_coverage`` and check
+    5. **Discovery and coverage reconciliation.** Complete the gateway-backed
+       wordlist, nested-path, parameter, method-matrix, and static-document/
+       script review for each authorized HTTP target and call
+       ``record_discovery`` with concrete evidence. A completed checklist
+       reports what you examined; it never establishes that no undiscovered
+       routes remain, so do not write the report as though the route space were
+       exhausted. A target without a checklist is published as a discovery gap
+       and does not stop this tool. Then call ``list_coverage`` and check
        what was actually assessed against the surfaces you enumerated
        during reconnaissance. Every surface you dispatched work on
        should have a coverage entry; anything still open should be a
@@ -415,11 +449,12 @@ async def finish_scan(
         recommendations: Prioritized, actionable remediation.
         discovery_gaps: Reasons live discovery could not be completed, each beginning with the
             exact authorized target followed by a colon and the reason. Use only when a target
-            remained unavailable; each entry is published as an unresolved gap and does not
-            support a route-space exhaustion claim.
+            remained unavailable. Each entry is published as an unresolved gap and supports no
+            statement about the route space.
         discovery_out_of_scope: Exact authorized HTTP targets for which the user's scope forbids
-            route enumeration. Each is published as an unresolved gap and does not support a
-            route-space exhaustion claim.
+            route enumeration. This outranks any discovery evidence already recorded for that
+            target: the evidence moves to history and the report flags the conflict, because
+            enumeration the user forbade cannot be published as coverage.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(inner)
@@ -447,14 +482,39 @@ async def finish_scan(
             default=str,
         )
 
-    if parent_id is None:
-        _record_incomplete_discovery(
+    # The ledger is only touched once the report itself is publishable. A
+    # rejected call that had already written its discovery reasons would leave
+    # the final evidence changed by a report that was never accepted.
+    section_errors = _report_section_errors(
+        executive_summary=executive_summary,
+        methodology=methodology,
+        technical_analysis=technical_analysis,
+        recommendations=recommendations,
+    )
+    if parent_id is None and section_errors:
+        return json.dumps(
+            {
+                "success": False,
+                "scan_completed": False,
+                "error": "Validation failed",
+                "errors": section_errors,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    discovery = (
+        await asyncio.to_thread(
+            _reconcile_discovery,
             inner=inner,
             coordinator=coordinator,
             agent_id=me,
             discovery_gaps=discovery_gaps,
             discovery_out_of_scope=discovery_out_of_scope,
         )
+        if parent_id is None
+        else None
+    )
 
     result = await asyncio.to_thread(
         _do_finish,
@@ -465,6 +525,15 @@ async def finish_scan(
         recommendations=recommendations,
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
     )
+    if discovery is not None:
+        result["discovery"] = discovery
+        incomplete = discovery.get("incomplete_targets") or []
+        if incomplete:
+            result["discovery_warning"] = (
+                f"{len(incomplete)} HTTP target(s) carry no accepted discovery checklist and "
+                "are published as discovery gaps. The report must present them as gaps, not "
+                "as completed discovery, and must not state that the route space was exhausted."
+            )
     if result.get("success") and result.get("scan_completed"):
         await _record_scan_end(coordinator)
     if (
