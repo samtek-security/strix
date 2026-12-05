@@ -37,6 +37,7 @@ from strix.core.sealed_state import read_snapshot
 from strix.report.class_attribution import CLASS_CATALOG, catalog_class_key, classes_for_row
 from strix.report.writer import atomic_write_text
 from strix.skills import get_available_skills
+from strix.tools.coverage.tools import is_discovery_entry
 
 
 if TYPE_CHECKING:
@@ -330,7 +331,9 @@ def _unresolved_gaps(
     entries: list[dict[str, Any]], reports: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Ledger rows the agents themselves left open."""
-    reviewed = [entry for entry in entries if not _is_class_skip(entry)]
+    reviewed = [
+        entry for entry in entries if not _is_class_skip(entry) and not is_discovery_entry(entry)
+    ]
     report_classes = {catalog_class_key(report.get("class_key")) for report in reports}
 
     def superseded(entry: dict[str, Any]) -> bool:
@@ -451,7 +454,9 @@ def build_coverage_document(
         for entry in entries
     ]
 
-    reviewed = [entry for entry in entries if not _is_class_skip(entry)]
+    reviewed = [
+        entry for entry in entries if not _is_class_skip(entry) and not is_discovery_entry(entry)
+    ]
     gaps = [
         *_unresolved_gaps(entries, vulnerability_reports),
         *skill_coverage_gaps(reviewed, agents, vulnerability_reports),
@@ -472,7 +477,7 @@ def build_coverage_document(
         },
         "summary": {
             "surfaces_reviewed": len(reviewed),
-            "outcomes": _outcome_counts(entries),
+            "outcomes": _outcome_counts(reviewed),
             "findings_filed": len(vulnerability_reports),
             "gaps": len(gaps),
         },

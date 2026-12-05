@@ -81,11 +81,24 @@ def _discovery_errors(record: Any) -> list[str]:
     return errors
 
 
-def discovery_completeness_errors() -> list[str]:
-    """Return no errors only when the persisted ledger has a complete discovery record."""
+def _discovery_target(entry: dict[str, Any]) -> str:
+    discovery = entry.get("discovery")
+    return str(discovery.get("target", "")) if isinstance(discovery, dict) else ""
+
+
+def is_discovery_entry(entry: dict[str, Any]) -> bool:
+    """Whether *entry* is bookkeeping rather than an assessed security surface."""
+    return "discovery" in entry or entry.get("risk_area") == DISCOVERY_RISK_AREA
+
+
+def discovery_completeness_errors(target: str | None = None) -> list[str]:
+    """Return no errors only when the target has a complete discovery record."""
     entries = [entry for entry in get_coverage_entries() if "discovery" in entry]
+    if target is not None:
+        entries = [entry for entry in entries if _discovery_target(entry) == target]
     if not entries:
-        return ["discovery record is missing"]
+        suffix = f" for {target}" if target else ""
+        return [f"discovery record is missing{suffix}"]
     errors: list[list[str]] = []
     for entry in entries:
         entry_errors = _discovery_errors(entry.get("discovery"))
@@ -309,6 +322,7 @@ def _record_impl(
 
 def _record_discovery_impl(
     *,
+    target: str,
     wordlist_entries: int,
     gateway_evidence: list[str],
     nested_paths: list[str],
@@ -320,6 +334,7 @@ def _record_discovery_impl(
     agent_name: str | None,
 ) -> dict[str, Any]:
     discovery = {
+        "target": target.strip(),
         "wordlist_entries": wordlist_entries,
         "gateway_evidence": _nonempty_strings(gateway_evidence),
         "nested_paths": _nonempty_strings(nested_paths),
@@ -333,7 +348,7 @@ def _record_discovery_impl(
         return {"success": False, "error": "Discovery record is incomplete", "errors": errors}
 
     entry: dict[str, Any] = {
-        "surface": DISCOVERY_SURFACE,
+        "surface": f"{DISCOVERY_SURFACE}: {target.strip()}",
         "risk_area": DISCOVERY_RISK_AREA,
         "outcome": "no_issue_found",
         "evidence": (
@@ -350,13 +365,31 @@ def _record_discovery_impl(
     if agent_name:
         entry["agent_name"] = agent_name
     with _coverage_lock:
-        duplicate = _duplicate_of_locked(DISCOVERY_SURFACE, DISCOVERY_RISK_AREA)
+        duplicate = _duplicate_of_locked(entry["surface"], DISCOVERY_RISK_AREA)
         if duplicate is not None:
-            entry_id, _ = duplicate
+            entry_id, existing = duplicate
+            if existing.get("outcome") != "needs_follow_up":
+                return {
+                    "success": False,
+                    "error": f"Discovery completeness was already recorded for {target}",
+                    "existing_entry_id": entry_id,
+                }
+            superseded = {
+                "outcome": existing.get("outcome", ""),
+                "evidence": existing.get("evidence", ""),
+                "discovery": existing.get("discovery"),
+                "recorded_at": existing.get("updated_at") or existing.get("created_at", ""),
+            }
+            history = existing.get("history")
+            entry["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
+            entry["created_at"] = existing.get("created_at", entry["created_at"])
+            entry["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+            _coverage_storage[entry_id] = entry
+            _persist_locked()
             return {
-                "success": False,
-                "error": "Discovery completeness was already recorded for this run",
-                "existing_entry_id": entry_id,
+                "success": True,
+                "entry_id": entry_id,
+                "message": f"Corrected discovery completeness recorded for {target}",
             }
         entry_id = _generate_entry_id()
         if entry_id is None:
@@ -574,6 +607,7 @@ async def record_coverage(
 @function_tool(timeout=30)
 async def record_discovery(
     ctx: RunContextWrapper,
+    target: str,
     wordlist_entries: int,
     gateway_evidence: list[str],
     nested_paths: list[str],
@@ -590,6 +624,7 @@ async def record_discovery(
     wordlist run below 50 entries cannot complete the record.
 
     Args:
+        target: Exact authorized HTTP target this evidence covers.
         wordlist_entries: Number of distinct wordlist entries sent through the gateway.
         gateway_evidence: Gateway request/capture ids or bounded query evidence for that run.
         nested_paths: Nested paths explicitly enumerated.
@@ -599,8 +634,30 @@ async def record_discovery(
         static_scripts: Client scripts or bundles reviewed for routes.
     """
     agent_id, agent_name = _caller_identity(ctx)
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    scan_targets = inner.get("scan_targets")
+    authorized = (
+        {
+            item.strip()
+            for item in scan_targets
+            if isinstance(item, str)
+            and item.strip().lower().startswith(("http://", "https://"))
+        }
+        if isinstance(scan_targets, list)
+        else set()
+    )
+    if target.strip() not in authorized:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "target must exactly match an authorized HTTP scan target",
+                "authorized_http_targets": sorted(authorized),
+            },
+            ensure_ascii=False,
+        )
     result = await asyncio.to_thread(
         _record_discovery_impl,
+        target=target,
         wordlist_entries=wordlist_entries,
         gateway_evidence=gateway_evidence,
         nested_paths=nested_paths,

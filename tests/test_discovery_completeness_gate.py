@@ -36,6 +36,7 @@ _FINISH_ARGS = json.dumps(
 
 def _complete() -> dict[str, Any]:
     return {
+        "target": "https://app.example.test",
         "wordlist_entries": 50,
         "gateway_evidence": ["gw-query: wordlist-run-1"],
         "nested_paths": ["/api/users/1/profile"],
@@ -122,7 +123,11 @@ async def test_finish_refuses_missing_record_and_keeps_worker_running() -> None:
 
     assert result["success"] is False
     assert result["scan_completed"] is False
-    assert result["missing_discovery"] == ["discovery record is missing"]
+    assert result["missing_discovery"] == {
+        "https://app.example.test": [
+            "discovery record is missing for https://app.example.test"
+        ]
+    }
     assert "Continue discovery" in result["error"]
 
 
@@ -161,6 +166,87 @@ async def test_reopened_discovery_record_blocks_finish() -> None:
 
     assert result["success"] is False
     assert result["scan_completed"] is False
-    assert result["missing_discovery"] == [
-        "discovery completeness is still marked needs_follow_up"
-    ]
+    assert result["missing_discovery"] == {
+        "https://app.example.test": [
+            "discovery completeness is still marked needs_follow_up"
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_finish_accepts_documented_offline_gap_without_exhaustion_claim() -> None:
+    result = await _finish_with_gaps(
+        ["https://app.example.test: Target stayed offline through the reporting reserve."]
+    )
+
+    assert result["success"] is True
+    entries = get_coverage_entries()
+    assert entries[0]["outcome"] == "needs_follow_up"
+    assert "stayed offline" in entries[0]["evidence"]
+    assert "discovery" not in entries[0]
+
+
+async def _finish_with_gaps(discovery_gaps: list[str]) -> dict[str, Any]:
+    ctx = ToolContext(
+        context={
+            "agent_id": "root",
+            "parent_id": None,
+            "coverage_tools": True,
+            "scan_targets": ["https://app.example.test"],
+        },
+        tool_name="finish_scan",
+        tool_call_id="call-gap",
+        tool_arguments=_FINISH_ARGS,
+    )
+    args = json.loads(_FINISH_ARGS)
+    args["discovery_gaps"] = discovery_gaps
+    return json.loads(await finish_scan.on_invoke_tool(ctx, json.dumps(args)))
+
+
+@pytest.mark.asyncio
+async def test_each_http_target_requires_its_own_discovery_record() -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+
+    result = await _finish(
+        scan_targets=["https://app.example.test", "https://admin.example.test"]
+    )
+
+    assert result["success"] is False
+    assert list(result["missing_discovery"]) == ["https://admin.example.test"]
+
+
+def test_reopened_record_accepts_corrected_discovery_and_keeps_history() -> None:
+    recorded = _record_discovery_impl(**_complete())
+    assert recorded["success"] is True
+    assert _update_impl(
+        entry_id=recorded["entry_id"],
+        outcome="needs_follow_up",
+        evidence="A new route invalidated the matrix.",
+        agent_id="root",
+        agent_name="Root Agent",
+    )["success"] is True
+    corrected = _complete()
+    corrected["method_matrix"] = ["/api/users: GET, POST, PATCH, OPTIONS"]
+
+    result = _record_discovery_impl(**corrected)
+
+    assert result["success"] is True
+    entry = get_coverage_entries()[0]
+    assert entry["outcome"] == "no_issue_found"
+    assert entry["discovery"]["method_matrix"] == corrected["method_matrix"]
+    assert entry["history"][-1]["outcome"] == "needs_follow_up"
+    assert entry["history"][-1]["discovery"]["method_matrix"] != corrected["method_matrix"]
+
+
+def test_discovery_bookkeeping_is_not_counted_as_reviewed_surface() -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+
+    document = build_coverage_document(
+        run_record={},
+        entries=get_coverage_entries(),
+        agent_graph={},
+        vulnerability_reports=[],
+    )
+
+    assert document["summary"]["surfaces_reviewed"] == 0
+    assert document["summary"]["outcomes"] == {}

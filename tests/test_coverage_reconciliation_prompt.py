@@ -9,6 +9,7 @@ from strix.agents.prompt import render_system_prompt
 
 _FOLLOW_UP = 'calls `list_coverage(outcome="needs_follow_up")` and follows up every row it returns'
 _KEEP_GENUINE_GAPS = "stays `needs_follow_up` only when it is genuinely blocked"
+_DISCOVERY = "DISCOVERY COMPLETENESS"
 
 
 @pytest.mark.parametrize("scan_mode", ["quick", "standard", "deep"])
@@ -20,3 +21,23 @@ def test_prompt_follows_up_open_coverage(scan_mode: str, is_whitebox: bool, is_r
     assert prompt
     assert _FOLLOW_UP in prompt
     assert _KEEP_GENUINE_GAPS in prompt
+
+
+def test_live_discovery_instruction_only_appears_for_http_scope() -> None:
+    source_only = render_system_prompt(
+        system_prompt_context={
+            "authorized_targets": [
+                {"type": "repository", "value": "repo", "workspace_path": "/workspace/repo"}
+            ]
+        }
+    )
+    http = render_system_prompt(
+        system_prompt_context={
+            "authorized_targets": [
+                {"type": "web_application", "value": "https://app.example.test"}
+            ]
+        }
+    )
+
+    assert _DISCOVERY not in source_only
+    assert _DISCOVERY in http

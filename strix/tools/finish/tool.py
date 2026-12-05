@@ -20,12 +20,32 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _has_http_target(inner: dict[str, Any]) -> bool:
+def _http_targets(inner: dict[str, Any]) -> list[str]:
     targets = inner.get("scan_targets")
-    return isinstance(targets, list) and any(
-        isinstance(target, str) and target.strip().lower().startswith(("http://", "https://"))
+    if not isinstance(targets, list):
+        return []
+    return [
+        target.strip()
         for target in targets
-    )
+        if isinstance(target, str)
+        and target.strip().lower().startswith(("http://", "https://"))
+    ]
+
+
+def _documented_discovery_gaps(
+    missing: dict[str, list[str]], items: list[str] | None
+) -> dict[str, str]:
+    """Match structured gap lines to exact authorized targets."""
+    gaps: dict[str, str] = {}
+    for item in items or []:
+        text = item.strip()
+        for target in sorted(missing, key=len, reverse=True):
+            prefix = f"{target}:"
+            reason = text.removeprefix(prefix).strip() if text.startswith(prefix) else ""
+            if reason:
+                gaps[target] = reason
+                break
+    return gaps
 
 
 def _do_finish(
@@ -178,6 +198,7 @@ async def finish_scan(
     methodology: str,
     technical_analysis: str,
     recommendations: str,
+    discovery_gaps: list[str] | None = None,
 ) -> str:
     """Finalize the scan — persist the customer-facing report.
 
@@ -346,6 +367,10 @@ async def finish_scan(
         methodology: Frameworks, scope, and approach.
         technical_analysis: Consolidated findings + systemic themes.
         recommendations: Prioritized, actionable remediation.
+        discovery_gaps: Reasons live discovery could not be completed, each beginning with the
+            exact authorized target followed by a colon and the reason. Use only when a target
+            remained unavailable; each entry is published as an unresolved gap and does not
+            support a route-space exhaustion claim.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(inner)
@@ -373,11 +398,17 @@ async def finish_scan(
             default=str,
         )
 
-    if inner.get("coverage_tools") is True and parent_id is None and _has_http_target(inner):
+    if inner.get("coverage_tools") is True and parent_id is None and _http_targets(inner):
         from strix.tools.coverage.tools import discovery_completeness_errors
 
-        discovery_errors = discovery_completeness_errors()
-        if discovery_errors:
+        missing = {
+            target: discovery_completeness_errors(target)
+            for target in _http_targets(inner)
+            if discovery_completeness_errors(target)
+        }
+        gaps = _documented_discovery_gaps(missing, discovery_gaps)
+        undocumented = {target: errors for target, errors in missing.items() if target not in gaps}
+        if undocumented:
             return json.dumps(
                 {
                     "success": False,
@@ -387,11 +418,23 @@ async def finish_scan(
                         "is recorded. Continue discovery within the remaining budget, then call "
                         "record_discovery."
                     ),
-                    "missing_discovery": discovery_errors,
+                    "missing_discovery": undocumented,
                 },
                 ensure_ascii=False,
                 default=str,
             )
+        if missing:
+            from strix.tools.coverage.tools import _record_impl
+
+            for target in missing:
+                _record_impl(
+                    surface=f"route-space discovery: {target}",
+                    risk_area="discovery completeness",
+                    outcome="needs_follow_up",
+                    evidence=gaps[target],
+                    agent_id=str(me) if me is not None else None,
+                    agent_name="Root Agent",
+                )
 
     result = await asyncio.to_thread(
         _do_finish,
