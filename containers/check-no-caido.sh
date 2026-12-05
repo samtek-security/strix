@@ -26,8 +26,10 @@ bad="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt
 *" -print -quit 2>/dev/null)"
 [ -z "$bad" ] || { echo "check-no-caido: a path has a newline in its name" >&2; exit 2; }
 
-# Debian packages and pip distributions, by their own metadata.
-if [ -r var/lib/dpkg/status ]; then
+# Debian packages and pip distributions, by their own metadata. -r is unreadable both when the
+# file is absent and when it exists but permission denies it; only the first is fine to skip.
+if [ -f var/lib/dpkg/status ]; then
+    [ -r var/lib/dpkg/status ] || { echo "check-no-caido: could not read var/lib/dpkg/status" >&2; exit 2; }
     pkgs="$(awk 'tolower($1) == "package:" && tolower($2) ~ /caido/ { print $2 }' var/lib/dpkg/status)"
     [ -z "$pkgs" ] || add "Debian packages: $pkgs"
 fi
@@ -60,6 +62,8 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
         # and the gzip branch below must test the target's bytes, not the link's.
         if [ -L "$p" ]; then
             t=$(readlink -f "$p" 2>/dev/null) || { printf '%s\n' ""; continue; }
+            # BOUNDARY-DECISION-START: test_the_resolved_link_boundary_* extracts and runs this
+            # block directly against a chosen $PWD and $t, so it exercises this text, not a copy.
             # Inside the root means equal to it, or sharing it as a directory prefix: a glob
             # case against "$PWD"* would also accept a same-prefix sibling (/tmp/image-backup
             # for root /tmp/image). Root "/" needs its own branch: "$PWD/" would be "//", which
@@ -76,6 +80,7 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
                        *) exit 9 ;;
                    esac ;;
             esac
+            # BOUNDARY-DECISION-END
             p="$rest"
             [ -f "$p" ] || { printf '%s\n' ""; continue; }
         fi

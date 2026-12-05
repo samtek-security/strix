@@ -20,12 +20,6 @@ FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd
 
 LABEL description="AI Agent Penetration Testing Environment with Comprehensive Automated Tools"
 
-# SANDBOX_CAIDO=0 builds the contained image: the Caido CLI, its client library, its notice and the
-# script that drives it are never installed, so no layer holds them. Declared early because the
-# CA generation and trust install below run only for the Docker path, whose entrypoint imports the
-# Caido CLI's CA; the contained pod mounts the gateway's CA instead.
-ARG SANDBOX_CAIDO=1
-
 # Packages install no documentation, man pages or non-English translations, so no layer carries
 # them. Each package's copyright file is still installed, as the image is redistributed.
 RUN printf '%s\n' \
@@ -74,6 +68,12 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
+
+# SANDBOX_CAIDO=0 builds the contained image: the Caido CLI, its client library, its notice and the
+# script that drives it are never installed, so no layer holds them. Declared here, after the
+# installations every variant shares, so SANDBOX_CAIDO=0 and =1 builds reuse those layers instead
+# of repeating the Kali upgrade and tool installations for the same content.
+ARG SANDBOX_CAIDO=1
 
 # A throwaway proxy CA for the Docker path only: the entrypoint imports ca.p12 into Caido, and the
 # contained pod mounts the gateway's CA at /app/certs/ca.crt instead, so the no-caido build ships

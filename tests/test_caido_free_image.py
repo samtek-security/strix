@@ -73,6 +73,19 @@ def test_a_debian_package_fails_the_check(tree):
     assert "Debian packages: caido-desktop" in result.stderr
 
 
+def test_an_unreadable_dpkg_status_fails_the_audit_rather_than_passing_silently(tree):
+    status = tree / "var/lib/dpkg/status"
+    status.chmod(0)
+    try:
+        if os.access(status, os.R_OK):
+            pytest.skip("running as a user that can still read a chmod 0 file (e.g. root)")
+        result = _run(tree)
+        assert result.returncode == 2
+        assert "could not read" in result.stderr
+    finally:
+        status.chmod(0o644)
+
+
 def test_a_python_distribution_with_another_file_name_fails_the_check(tree):
     meta = tree / "app/lib/site-packages/renamed-1.0.dist-info/METADATA"
     meta.parent.mkdir(parents=True)
@@ -215,28 +228,26 @@ def test_a_notice_symlink_out_of_the_root_fails_the_audit(tree):
     assert "could not read" in result.stderr
 
 
+def _extracted_boundary_decision() -> str:
+    """The real boundary-decision block, by text, between its sentinel comments: a regression in
+    check-no-caido.sh's own logic must fail these tests, not a copy that can silently drift."""
+    text = CHECK.read_text(encoding="utf-8")
+    start = text.index("# BOUNDARY-DECISION-START")
+    end = text.index("# BOUNDARY-DECISION-END", start)
+    lines = text[start:end].splitlines()[1:]  # drop the BOUNDARY-DECISION-START comment line itself
+    return "\n".join(line.strip() for line in lines)
+
+
 def _boundary(pwd: str, target: str) -> subprocess.CompletedProcess:
-    """Run just the resolved-link boundary decision the check applies against $PWD, with $PWD set
+    """Run the real resolved-link boundary decision against a chosen $PWD and $t, with $PWD set
     to the value under test rather than a real cwd: both the Docker build and the smoke test run
     the check with root "/", which cd normalizes to no trailing slash, same as any other root."""
-    script = r"""
-PWD="$1"; t="$2"
-case "$PWD" in
-    /) case "$t" in
-           /*) rest=${t#/} ;;
-           *) exit 9 ;;
-       esac ;;
-    *) case "$t" in
-           "$PWD") rest="" ;;
-           "$PWD"/*) rest=${t#"$PWD"/} ;;
-           *) exit 9 ;;
-       esac ;;
-esac
-printf '%s' "$rest"
-"""
+    script = 'PWD="$1"; t="$2"\n' + _extracted_boundary_decision() + '\nprintf "%s" "$rest"\n'
     return subprocess.run(  # noqa: S603
         [shutil.which("sh") or "sh", "-c", script, "boundary", pwd, target],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
 
@@ -245,8 +256,8 @@ printf '%s' "$rest"
     [
         ("/", "/usr/share/doc/perl/changelog.gz", "usr/share/doc/perl/changelog.gz"),
         ("/", "/", ""),
-        ("/tmp/image", "/tmp/image/usr/share/doc/x/NOTICE", "usr/share/doc/x/NOTICE"),
-        ("/tmp/image", "/tmp/image", ""),
+        ("/srv/image", "/srv/image/usr/share/doc/x/NOTICE", "usr/share/doc/x/NOTICE"),
+        ("/srv/image", "/srv/image", ""),
     ],
 )
 def test_the_resolved_link_boundary_accepts_paths_inside_the_root(pwd, target, rest):
@@ -258,9 +269,9 @@ def test_the_resolved_link_boundary_accepts_paths_inside_the_root(pwd, target, r
 @pytest.mark.parametrize(
     ("pwd", "target"),
     [
-        ("/tmp/image", "/tmp/image-extra/NOTICE"),
-        ("/tmp/image", "/elsewhere/NOTICE"),
-        ("/tmp/image", "/tmp/imag"),
+        ("/srv/image", "/srv/image-extra/NOTICE"),
+        ("/srv/image", "/elsewhere/NOTICE"),
+        ("/srv/image", "/srv/imag"),
     ],
 )
 def test_the_resolved_link_boundary_rejects_paths_outside_the_root(pwd, target):
