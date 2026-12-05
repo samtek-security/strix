@@ -1265,6 +1265,14 @@ async def _run_scan(
                 _record_teardown_exception(exc)
                 return None
 
+        async def _guarded_coverage(awaitable: Awaitable[Any]) -> Any:
+            """Let cancellation stop coverage, then retain it while teardown settles."""
+            try:
+                return await awaitable
+            except BaseException as exc:  # noqa: BLE001 - re-raised after teardown
+                _record_teardown_exception(exc)
+                return None
+
         configure_spill_writer(None)
         # Settle descendants before closing sessions: on a clean finish a child
         # can still be mid-turn, and closing its session underneath it crashes it.
@@ -1297,7 +1305,7 @@ async def _run_scan(
             and scan_abnormal
             and not scan_cancelled
         ):
-            await _guarded_await(
+            await _guarded_coverage(
                 _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
             )
         # A refused start sends nothing further, the coverage probes included.
@@ -1331,7 +1339,7 @@ async def _run_scan(
                         scan_id,
                     )
 
-            await _guarded_await(
+            await _guarded_coverage(
                 _coverage_with_deadline()
             )
 

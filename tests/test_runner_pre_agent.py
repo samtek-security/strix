@@ -744,6 +744,49 @@ def test_cancellation_during_coverage_snapshots_then_cleans_up(
     assert order == ["snapshot", "cleanup"]
 
 
+def test_operator_cancellation_stops_coverage_before_snapshot_and_teardown(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def coverage(*_args: Any, **_kwargs: Any) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            order.append("coverage_cancelled")
+            raise
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("sandbox_cleanup")
+
+    original_heartbeat_stop = runner._SandboxHeartbeat.stop
+
+    async def heartbeat_stop(heartbeat: Any) -> None:
+        order.append("heartbeat_stop")
+        await original_heartbeat_stop(heartbeat)
+
+    monkeypatch.setattr(runner, "_run_coverage_on_exit", coverage)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "stop", heartbeat_stop)
+    with pytest.raises(asyncio.CancelledError):
+        _scan(
+            None,
+            run_coverage_worker_on_exit=True,
+            post_scan=lambda: order.append("snapshot"),
+        )
+
+    assert order == [
+        "coverage_cancelled",
+        "snapshot",
+        "sandbox_cleanup",
+        "heartbeat_stop",
+    ]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
 @pytest.mark.parametrize("cancel_at", ["mcp_close", "coordinator_snapshot"])
 def test_cancellation_before_coverage_still_snapshots_and_cleans_up(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cancel_at: str
