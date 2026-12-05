@@ -118,6 +118,7 @@ _MCP_PROMPT_WARMUP_TIMEOUT_SECONDS = 30.0
 StreamEventSink = Callable[[str, Any], None]
 # (sandbox session, whether it is new to the hook) -> text for the root's instructions
 PreAgentHook = Callable[[Any, bool], Awaitable[str | None]]
+PostScanHook = Callable[[], None]
 
 # Receives the run's MCP connection roster as a list of non-secret status dicts
 # ({"name", "provider", "tool_count", "dead", "state"}), once when the connections
@@ -548,6 +549,7 @@ async def _run_scan(
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
     pre_agent: PreAgentHook | None = None,
+    post_scan: PostScanHook | None = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -1277,6 +1279,15 @@ async def _run_scan(
                         scan_id,
                     )
         finally:
+            # Recon uses this last live-session boundary to retain verified capture membership.
+            # It must run before every cleanup path, including cancellation and scan failure.
+            if post_scan is not None:
+                try:
+                    post_scan()
+                except Exception:
+                    # Evidence retention is fail-closed in the caller; it must never strand the
+                    # sandbox if the snapshot sink itself is unavailable.
+                    logger.exception("Post-scan hook failed for scan %s", scan_id)
             if cleanup_on_exit:
                 logger.info("Tearing down sandbox session for scan %s", scan_id)
                 if audit_failed:
@@ -1555,6 +1566,7 @@ async def run_recon_scan(
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
     pre_agent: PreAgentHook | None = None,
+    post_scan: PostScanHook | None = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1591,6 +1603,8 @@ async def run_recon_scan(
     session and whether this sandbox is new to the hook. Text it returns joins the root's
     instructions. An exception ends the run, unchanged, with no model turn and no coverage worker.
     The hook must redact its own error.
+    ``post_scan`` runs after optional coverage and immediately before sandbox cleanup, including
+    cancellation and failure paths. It is synchronous so cancellation cannot interrupt it.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1629,4 +1643,5 @@ async def run_recon_scan(
         ask_timeout_seconds=ask_timeout_seconds,
         ask_deadline_at=ask_deadline_at,
         pre_agent=pre_agent,
+        post_scan=post_scan,
     )

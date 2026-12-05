@@ -686,6 +686,49 @@ def test_cancellation_during_passive_capture_preserves_audit_failure(
     assert not seen.get("coverage_ran")
 
 
+def test_post_scan_runs_before_cleanup_when_scan_fails(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise RuntimeError("scan failed")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(RuntimeError, match="scan failed"):
+        _scan(None, post_scan=lambda: order.append("snapshot"))
+    assert order == ["snapshot", "cleanup"]
+
+
+def test_cancellation_during_coverage_snapshots_then_cleans_up(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def cancel_coverage(*_args: Any, **_kwargs: Any) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(runner, "_run_coverage_on_exit", cancel_coverage)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(asyncio.CancelledError):
+        _scan(
+            None,
+            run_coverage_worker_on_exit=True,
+            post_scan=lambda: order.append("snapshot"),
+        )
+    assert order == ["snapshot", "cleanup"]
+
+
 @pytest.mark.parametrize("initial_status", ["running", "completed"])
 def test_audit_failure_persists_failed_status(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, initial_status: str
