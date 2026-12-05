@@ -490,3 +490,97 @@ def test_fixes_carry_the_repository_and_a_bad_repository_is_ignored(tmp_path: Pa
         "uri": "app/views.py"
     }
     assert list(run["originalUriBaseIds"]) == ["repo:acme/web"]
+
+
+def _strix_properties(result: dict[str, Any]) -> Any:
+    return result["properties"]["strix"]
+
+
+def test_a_discovery_gap_the_ledger_never_received_names_no_ledger_outcome(
+    tmp_path: Path,
+) -> None:
+    """The synthesized result exists because there is no row, so it reports no row's outcome.
+
+    ``list_coverage(outcome="needs_follow_up")`` is what the completion gate reads before
+    ``finish_scan``. A SARIF result claiming that outcome for a target the ledger never
+    received is invisible to that query, so the two records disagree about the one state
+    the gate acts on.
+    """
+    write_sarif(
+        tmp_path,
+        [],
+        coverage=_coverage(
+            discovery=[
+                {
+                    "target": "https://shop.example.com",
+                    "status": "incomplete",
+                    "detail": "the run stopped before discovery finished",
+                }
+            ],
+        ),
+    )
+    results = _read(tmp_path)["runs"][0]["results"]
+
+    assert len(results) == 1
+    properties = _strix_properties(results[0])
+    assert "ledger_outcome" not in properties
+    # The rest of the result still says what it is and where it came from.
+    assert properties["coverage_kind"] == "route_discovery"
+    assert properties["source"] == "runtime"
+    assert "Discovery incomplete" in results[0]["message"]["text"]
+
+
+def test_a_recorded_discovery_row_still_reports_its_ledger_outcome(tmp_path: Path) -> None:
+    """Only the synthesized result lacks a row. A real entry keeps the ledger's own enum."""
+    write_sarif(
+        tmp_path,
+        [],
+        coverage=_coverage(
+            _coverage_entry(
+                surface="route-space discovery: https://shop.example.com",
+                risk_area="discovery completeness",
+                outcome="needs_follow_up",
+                discovery={"target": "https://shop.example.com", "status": "incomplete"},
+            )
+        ),
+    )
+    results = _read(tmp_path)["runs"][0]["results"]
+
+    assert _strix_properties(results[0])["ledger_outcome"] == "needs_follow_up"
+
+
+def test_a_stored_null_target_is_not_a_target_named_none(tmp_path: Path) -> None:
+    """``str(None)`` is ``"None"``, a non-empty string that passes every missing-target guard.
+
+    A record whose target is stored as null would otherwise have the derived pass export a
+    discovery gap against a target called None, which no run ever probed.
+    """
+    write_sarif(
+        tmp_path,
+        [],
+        coverage=_coverage(
+            discovery=[{"target": None, "status": "incomplete", "detail": "no target stored"}],
+        ),
+    )
+
+    assert _read(tmp_path)["runs"][0]["results"] == []
+
+
+def test_a_validated_row_with_a_null_target_reads_as_naming_none(tmp_path: Path) -> None:
+    """The same coercion let a null-target row read as settled for a target it never named."""
+    write_sarif(
+        tmp_path,
+        [],
+        coverage=_coverage(
+            _coverage_entry(
+                surface="route-space discovery: unknown",
+                risk_area="discovery completeness",
+                outcome="no_issue_found",
+                discovery={"target": None, "status": "complete"},
+            )
+        ),
+    )
+    results = _read(tmp_path)["runs"][0]["results"]
+
+    assert len(results) == 1
+    assert "names no target" in results[0]["message"]["text"]
