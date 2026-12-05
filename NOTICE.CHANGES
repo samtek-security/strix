@@ -70,6 +70,8 @@ Material classes of change (not an exhaustive git path list):
   contained-egress, gateway-capture and Kubernetes source paths. Provider
   secrets are redacted from engine logs, request-log sinks, agent failure
   text and the engine's exit exception (strix/llm/redaction.py).
+- Ported upstream's query-language-injection skill from usestrix/strix PR
+  #1720 at commit cc28951c7f8e61ddd6e0e448cc452d251b307ee9 (Apache-2.0).
 - Sandbox image: Opengrep replaces Semgrep for the agent's SAST skill;
   trufflehog, trivy and the brotli decoder are pinned past known CVEs, each
   download checksummed.
