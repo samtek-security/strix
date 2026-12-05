@@ -652,6 +652,53 @@ def test_a_hook_error_the_scan_normally_absorbs_still_reaches_the_caller(
     assert "coverage_ran" not in seen
 
 
+@pytest.mark.parametrize("error", [BudgetExceededError("spent"), _rate_limited()])
+def test_an_interrupt_inside_a_stop_handler_stays_the_scans_outcome(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A budget or rate-limit stop absorbs its error, so an interrupt there is the outcome."""
+    order: list[str] = []
+    coordinator = AgentCoordinator()
+    original_set_status = coordinator.set_status
+
+    async def stop_loop(**_kwargs: Any) -> None:
+        raise error
+
+    async def set_status(agent_id: str, status: str) -> None:
+        if status != "stopped":
+            await original_set_status(agent_id, status)
+            return
+        # The operator cancels while the handler writes its final status.
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    def failing_snapshot() -> None:
+        order.append("snapshot")
+        raise OSError("cannot write the snapshot")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(runner, "run_agent_loop", stop_loop)
+    monkeypatch.setattr(coordinator, "set_status", set_status)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+
+    with pytest.raises(asyncio.CancelledError):
+        _scan(
+            None,
+            coordinator=coordinator,
+            cleanup_on_exit=False,
+            run_coverage_worker_on_exit=True,
+            post_scan=failing_snapshot,
+        )
+
+    assert order == ["snapshot", "cleanup"]
+    assert not seen.get("coverage_ran")
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
 @pytest.mark.parametrize("coverage_enabled", [False, True])
 def test_audit_failure_captures_passive_traffic_without_active_coverage(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, coverage_enabled: bool

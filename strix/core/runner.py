@@ -22,7 +22,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -795,7 +795,7 @@ async def _run_scan(
 
     sessions_to_close: list[SQLiteSession] = []
     mcp_registry: McpRegistry | None = None
-    # What the scan body itself propagates, recorded at each re-raise below so teardown knows
+    # What the scan body propagates, recorded by _record_scan_exit below so teardown knows
     # whether an exception is already on its way out. Teardown must not ask sys.exception():
     # awaited inside a caller's except block it answers with the caller's exception, and a
     # teardown failure or an operator cancellation would then be swallowed.
@@ -805,6 +805,28 @@ async def _run_scan(
     scan_abnormal = False
     pre_agent_error: Exception | None = None
     resume_ready = not is_resume
+
+    @contextlib.contextmanager
+    def _record_scan_exit() -> Iterator[None]:
+        """Record whatever leaves one of the scan body's exception handlers.
+
+        Every exit from the body itself passes through a handler below, so wrapping the
+        handlers records the scan's own outcome whole: an exception the handler re-raises, and
+        an interrupt that arrives inside the handler while it is writing a final status.
+        """
+        nonlocal scan_exc, scan_abnormal, scan_cancelled
+        try:
+            yield
+        except BaseException as exc:
+            if scan_exc is None:
+                scan_exc = exc
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
+                # An interrupt inside a handler ends the scan abnormally too: the coverage
+                # probes must not run, and the sandbox must not be kept for the next phase.
+                scan_cancelled = True
+                scan_abnormal = True
+            raise
+
     try:
         if pre_agent is not None:
             # Marked before the call: a sandbox gets one new-sandbox call, even if it is cut off,
@@ -1162,60 +1184,60 @@ async def _run_scan(
                 )
         return result  # noqa: TRY300
     except BudgetExceededError as exc:
-        if exc is pre_agent_error:
-            scan_exc = exc
-            scan_abnormal = True
-            raise
-        logger.info("Scan %s stopped: %s", scan_id, exc)
-        _note_exit_reason(_budget_stop_exit_reason(coordinator))
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "stopped")
+        with _record_scan_exit():
+            if exc is pre_agent_error:
+                scan_abnormal = True
+                raise
+            logger.info("Scan %s stopped: %s", scan_id, exc)
+            _note_exit_reason(_budget_stop_exit_reason(coordinator))
+            if root_id is not None:
+                with contextlib.suppress(Exception):
+                    await coordinator.set_status(root_id, "stopped")
         return None
     except RateLimitError as exc:
-        if exc is pre_agent_error:
-            scan_exc = exc
-            scan_abnormal = True
-            raise
-        logger.warning(
-            "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'recon --resume %s' once the limit clears.",
-            scan_id,
-            exc,
-            scan_id,
-        )
-        _note_exit_reason("rate_limited")
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "stopped")
-        return None
-    except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-        scan_exc = exc
-        logger.info("Scan %s interrupted by the user", scan_id)
-        scan_cancelled = True
-        scan_abnormal = True
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "running")
-        raise
-    except BaseException as exc:
-        scan_exc = exc
-        audit_failed = isinstance(exc, AuditUnavailableError)
-        logger.exception("Strix scan %s failed", scan_id)
-        scan_abnormal = True
-        if root_id is not None and exc is not pre_agent_error:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "failed")
-        if audit_failed:
-            report_state = get_global_report_state()
-            if report_state is not None:
+        with _record_scan_exit():
+            if exc is pre_agent_error:
+                scan_abnormal = True
+                raise
+            logger.warning(
+                "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
+                "Resume with 'recon --resume %s' once the limit clears.",
+                scan_id,
+                exc,
+                scan_id,
+            )
+            _note_exit_reason("rate_limited")
+            if root_id is not None:
                 with contextlib.suppress(Exception):
-                    report_state.record_audit_failure()
-        if exc is pre_agent_error:
-            raise  # the caller's own error: its type and details are what it acts on
-        # Scrub before the exception leaves the engine for the Temporal activity
-        # and control plane; drop the cause chain so no raw text rides along.
-        raise _sanitized_failure(exc) from None
+                    await coordinator.set_status(root_id, "stopped")
+        return None
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        with _record_scan_exit():
+            logger.info("Scan %s interrupted by the user", scan_id)
+            scan_cancelled = True
+            scan_abnormal = True
+            if root_id is not None:
+                with contextlib.suppress(Exception):
+                    await coordinator.set_status(root_id, "running")
+            raise
+    except BaseException as exc:
+        with _record_scan_exit():
+            audit_failed = isinstance(exc, AuditUnavailableError)
+            logger.exception("Strix scan %s failed", scan_id)
+            scan_abnormal = True
+            if root_id is not None and exc is not pre_agent_error:
+                with contextlib.suppress(Exception):
+                    await coordinator.set_status(root_id, "failed")
+            if audit_failed:
+                report_state = get_global_report_state()
+                if report_state is not None:
+                    with contextlib.suppress(Exception):
+                        report_state.record_audit_failure()
+            if exc is pre_agent_error:
+                raise  # the caller's own error: its type and details are what it acts on
+            # Scrub before the exception leaves the engine for the Temporal activity
+            # and control plane; drop the cause chain so no raw text rides along.
+            raise _sanitized_failure(exc) from None
     finally:
         # One guarded teardown boundary, taken on every exit path. Each step runs to completion
         # even when the operator cancels this scan or a step is interrupted: the snapshot hook
