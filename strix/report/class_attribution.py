@@ -1,4 +1,4 @@
-# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmmiSecure Inc.). See NOTICE.
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Class attribution shared by coverage reporting and the host class table."""
 
 import re
@@ -22,6 +22,7 @@ ROE_EXCLUSION_CLASS = {
     "SQLI": "sqli",
     "NOSQL_INJECTION": "nosqli",
     "NOSQLI": "nosqli",
+    "QUERY_LANGUAGE_INJECTION": "nosqli",
     "SSRF": "ssrf",
     "SERVER_SIDE_REQUEST_FORGERY": "ssrf",
     "OUTBOUND_SERVICE_REQUEST": "ssrf",
