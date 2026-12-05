@@ -32,8 +32,12 @@ DISCOVERY_COMPLETE = "complete"
 #: however much evidence a worker gathered before the restriction was known.
 #: The rest describe the run, and the more specific reason wins. ``unfinished``
 #: is the fallback and never displaces a reason somebody stated.
+#: ``invalid`` ranks just under an exclusion: a record that contradicts itself
+#: is a stronger statement about this run than any reason describing how far it
+#: got, and it must not be quietly replaced by one.
 DISCOVERY_GAP_PRECEDENCE: tuple[str, ...] = (
     "out_of_scope",
+    "invalid",
     "unavailable",
     "reserve_stopped",
     "unfinished",
@@ -41,6 +45,7 @@ DISCOVERY_GAP_PRECEDENCE: tuple[str, ...] = (
 
 DISCOVERY_GAP_REASONS: dict[str, str] = {
     "out_of_scope": "Route enumeration was outside the user-authorized scope.",
+    "invalid": "The stored discovery record claims completion but does not support it.",
     "unavailable": "The target was unavailable for route discovery.",
     "reserve_stopped": "Discovery remained incomplete when the reporting reserve began.",
     "unfinished": "Discovery evidence was incomplete when the report was finalized.",
@@ -79,21 +84,32 @@ def nonempty_strings(value: Any) -> list[str]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
-def http_targets(values: Any) -> list[str]:
-    """The targets route discovery can apply to, in the spelling it was given.
+#: The one target type with a route space of its own. ``build_scope_context``
+#: already expands an ``api_spec`` into one of these.
+WEB_APPLICATION = "web_application"
 
-    A repository or a local checkout has no route space, so a discovery claim
-    about one is meaningless. Every consumer that keys discovery state on a
-    target filters through here, so the finish tool and the coverage artifact
-    agree on which targets owe evidence.
+
+def web_target_names(authorized_targets: Any) -> list[str]:
+    """The targets route discovery can apply to, in the scan's own spelling.
+
+    Type decides, never the spelling. A repository authorized without a
+    workspace subdirectory is named by its remote URL, so a scheme check reads
+    it as a live web target and the run would publish a discovery gap against
+    the Git host, or accept enumeration evidence for it. Nobody authorized
+    either. Every consumer that keys discovery state on a target resolves it
+    here, so the finish tool and the coverage artifact owe evidence for the same
+    set.
     """
-    if not isinstance(values, list):
+    if not isinstance(authorized_targets, list):
         return []
-    return [
-        value.strip()
-        for value in values
-        if isinstance(value, str) and value.strip().lower().startswith(("http://", "https://"))
-    ]
+    names: list[str] = []
+    for target in authorized_targets:
+        if not isinstance(target, dict) or target.get("type") != WEB_APPLICATION:
+            continue
+        value = str(target.get("workspace_path") or target.get("value") or "").strip()
+        if value and value not in names:
+            names.append(value)
+    return names
 
 
 def parse_absent_artifacts(items: list[str] | None) -> tuple[dict[str, str], list[str]]:
@@ -192,6 +208,27 @@ def superseded_history(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [*history, superseded] if isinstance(history, list) else [superseded]
 
 
+def recorded_enumeration(row: dict[str, Any]) -> bool:
+    """Whether *row* documents route enumeration, now or before it was reopened.
+
+    Reopening a checklist leaves ``unfinished`` on the row and moves the
+    checklist into history. An exclusion arriving afterwards still has to be
+    flagged: the ledger documents enumeration the user had forbidden, and after
+    a reopen it is the history that proves it.
+    """
+    if discovery_payload(row).get("status") == DISCOVERY_COMPLETE:
+        return True
+    history = row.get("history")
+    if not isinstance(history, list):
+        return False
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("discovery"), dict)
+        and item["discovery"].get("status") == DISCOVERY_COMPLETE
+        for item in history
+    )
+
+
 def row_for_target(entries: list[dict[str, Any]], target: str) -> dict[str, Any] | None:
     """The row holding discovery state for exactly *target*.
 
@@ -222,16 +259,23 @@ def state_from_entries(entries: list[dict[str, Any]], target: str) -> dict[str, 
         }
     discovery = discovery_payload(entry)
     status = str(discovery.get("status") or "")
-    complete = (
-        status == DISCOVERY_COMPLETE
-        and entry.get("outcome") == "no_issue_found"
-        and not checklist_errors(discovery)
-    )
+    claims_complete = status == DISCOVERY_COMPLETE
+    errors = checklist_errors(discovery) if claims_complete else []
+    valid = claims_complete and entry.get("outcome") == "no_issue_found" and not errors
     state: dict[str, Any] = {
         "target": key,
-        "status": DISCOVERY_COMPLETE if complete else (status or "unfinished"),
+        "status": status or "unfinished",
         "detail": str(entry.get("evidence") or DISCOVERY_GAP_REASONS["unfinished"]),
     }
+    if claims_complete and not valid:
+        # Returning the row's own ``complete`` here would suppress the target's
+        # gap in reconciliation and in the report, which is the one outcome a
+        # ledger this damaged must not produce. Say what is wrong instead.
+        state["status"] = "invalid"
+        state["detail"] = (
+            f"The stored discovery record for {key} claims completion but does not "
+            f"support it: {'; '.join(errors) if errors else 'its outcome is not no_issue_found'}."
+        )
     if discovery.get("conflict"):
         state["conflict"] = str(discovery["conflict"])
     return state

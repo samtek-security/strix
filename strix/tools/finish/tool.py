@@ -21,40 +21,63 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _http_targets(inner: dict[str, Any]) -> list[str]:
-    from strix.tools.coverage.discovery import http_targets
+def _web_targets(inner: dict[str, Any]) -> list[str]:
+    """The authorized targets with a route space, as the scan spells them."""
+    from strix.tools.coverage.discovery import nonempty_strings
 
-    return http_targets(inner.get("scan_targets"))
-
-
-def _documented_discovery_gaps(targets: list[str], items: list[str] | None) -> dict[str, str]:
-    """Match ``"<target>: <reason>"`` lines to exact authorized targets."""
-    gaps: dict[str, str] = {}
-    known = set(targets)
-    for item in items or []:
-        text = str(item).strip()
-        for target in sorted(known, key=len, reverse=True):
-            prefix = f"{target}:"
-            reason = text.removeprefix(prefix).strip() if text.startswith(prefix) else ""
-            if reason:
-                gaps[target] = reason
-                break
-    return gaps
+    return nonempty_strings(inner.get("scan_web_targets"))
 
 
-def _unmatched(items: list[str] | None, matched: set[str]) -> list[str]:
-    """Entries the root supplied that name no authorized target they could apply to.
+_GAP_DELIMITER = ": "
 
-    A typo in a target is silent otherwise: the root believes it documented a
-    gap, the ledger never receives it, and the report carries the generic reason
-    instead of the one the root meant to publish.
+
+def _documented_discovery_gaps(
+    targets: list[str], items: list[str] | None
+) -> tuple[dict[str, str], list[str]]:
+    """Split ``"<target>: <reason>"`` entries against exact authorized targets.
+
+    The delimiter includes the space. On a bare colon,
+    ``https://example.test:8443: offline`` splits at the port, so a gap stated
+    for the ported target would be published against the unported one. Returns
+    the gaps and the entries that matched nothing, tracked per entry: a mistyped
+    target has to be reported, not inferred from another entry's prefix.
     """
-    unmatched: list[str] = []
+    gaps: dict[str, str] = {}
+    ignored: list[str] = []
     for item in items or []:
         text = str(item).strip()
-        if text and not any(text.startswith(target) for target in matched):
-            unmatched.append(text)
-    return unmatched
+        if not text:
+            continue
+        match: tuple[str, str] | None = None
+        for target in sorted(targets, key=len, reverse=True):
+            prefix = f"{target}{_GAP_DELIMITER}"
+            reason = text[len(prefix) :].strip() if text.startswith(prefix) else ""
+            if reason:
+                match = (target, reason)
+                break
+        if match is None:
+            ignored.append(text)
+        else:
+            gaps[match[0]] = match[1]
+    return gaps, ignored
+
+
+def _declared_out_of_scope(
+    targets: list[str], items: list[str] | None
+) -> tuple[set[str], list[str]]:
+    """An exclusion names one authorized target exactly, and nothing else."""
+    known = set(targets)
+    declared: set[str] = set()
+    ignored: list[str] = []
+    for item in items or []:
+        text = str(item).strip()
+        if not text:
+            continue
+        if text in known:
+            declared.add(text)
+        else:
+            ignored.append(text)
+    return declared, ignored
 
 
 def _reconcile_discovery(
@@ -71,16 +94,14 @@ def _reconcile_discovery(
     customer loses nothing by reading "discovery incomplete on this target" and
     loses the whole engagement's findings if the report is refused instead.
     """
-    targets = _http_targets(inner)
+    targets = _web_targets(inner)
     if inner.get("coverage_tools") is not True or not targets:
         return None
 
     from strix.tools.coverage.tools import reconcile_discovery
 
-    authorized = set(targets)
-    documented = _documented_discovery_gaps(targets, discovery_gaps)
-    declared = (str(item).strip() for item in discovery_out_of_scope or [])
-    out_of_scope = {target for target in declared if target in authorized}
+    documented, ignored_gaps = _documented_discovery_gaps(targets, discovery_gaps)
+    out_of_scope, ignored_exclusions = _declared_out_of_scope(targets, discovery_out_of_scope)
     summary = reconcile_discovery(
         targets=targets,
         documented_gaps=documented,
@@ -90,14 +111,13 @@ def _reconcile_discovery(
         agent_name="Root Agent",
     )
 
-    ignored = _unmatched(discovery_gaps, set(documented)) + _unmatched(
-        discovery_out_of_scope, out_of_scope
-    )
+    ignored = ignored_gaps + ignored_exclusions
     if ignored:
         summary["ignored_entries"] = ignored
         summary["ignored_warning"] = (
             f"{len(ignored)} discovery entr(ies) named no authorized target and were not "
-            "applied. Each entry must begin with a target exactly as it was authorized."
+            "applied. A gap reads '<target>: <reason>' and an exclusion names the target "
+            "alone, each spelled exactly as it was authorized."
         )
     return summary
 
@@ -120,9 +140,9 @@ def _discovery_limitations(discovery: dict[str, Any] | None) -> str:
         "",
         "## Route discovery limitations",
         "",
-        "Route discovery did not complete for the in-scope targets below. Nothing in "
-        "this report establishes the extent of their route coverage, and each route "
-        "space should be read as only partly enumerated.",
+        "Route discovery did not complete for the in-scope targets below, so this "
+        "report does not establish how much of any of their route spaces was "
+        "examined. The recorded reason follows each target.",
         "",
     ]
     for state in incomplete:

@@ -48,6 +48,7 @@ from strix.tools.coverage.discovery import (
     is_discovery_entry,
     nonempty_strings,
     parse_absent_artifacts,
+    recorded_enumeration,
     state_from_entries,
     superseded_history,
 )
@@ -541,15 +542,16 @@ def _write_discovery_gap_locked(
         return result
 
     entry_id, row = found
-    previous = discovery_payload(row)
-    previous_status = str(previous.get("status", ""))
+    # The validated state, not the row's own claim: a record that says
+    # ``complete`` without the evidence to support it must not be treated as a
+    # checklist here either.
+    previous_state = state_from_entries([row], target)
+    previous_status = str(previous_state["status"])
     previous_reason = str(row.get("evidence", ""))
-    # A completed checklist is only ever reached by an exclusion, because
-    # ``_gap_status`` returns None for a complete target otherwise.
     conflict = (
         SCOPE_CONFLICT
-        if previous_status == DISCOVERY_COMPLETE
-        else str(previous.get("conflict", ""))
+        if status == "out_of_scope" and recorded_enumeration(row)
+        else str(discovery_payload(row).get("conflict", ""))
     )
 
     if not _supersedes(
@@ -1027,22 +1029,13 @@ async def record_discovery(
     """
     agent_id, agent_name = _caller_identity(ctx)
     inner = ctx.context if isinstance(ctx.context, dict) else {}
-    scan_targets = inner.get("scan_targets")
-    authorized = (
-        {
-            item.strip()
-            for item in scan_targets
-            if isinstance(item, str) and item.strip().lower().startswith(("http://", "https://"))
-        }
-        if isinstance(scan_targets, list)
-        else set()
-    )
+    authorized = set(nonempty_strings(inner.get("scan_web_targets")))
     if target.strip() not in authorized:
         return json.dumps(
             {
                 "success": False,
-                "error": "target must exactly match an authorized HTTP scan target",
-                "authorized_http_targets": sorted(authorized),
+                "error": "target must exactly match an authorized web application target",
+                "authorized_web_targets": sorted(authorized),
             },
             ensure_ascii=False,
         )

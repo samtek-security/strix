@@ -14,6 +14,7 @@ import pytest
 from agents.tool_context import ToolContext
 
 from strix.core.agents import AgentCoordinator
+from strix.core.inputs import build_scan_targets, build_web_scan_targets
 from strix.report.coverage import build_coverage_document
 from strix.report.sarif import write_sarif
 from strix.report.state import ReportState, set_global_report_state
@@ -24,6 +25,7 @@ from strix.tools.coverage.tools import (
     discovery_state,
     get_coverage_entries,
     hydrate_coverage_from_disk,
+    record_discovery,
     security_outcome_counts,
 )
 from strix.tools.finish.tool import finish_scan
@@ -81,16 +83,19 @@ def _document(*targets: str) -> dict[str, Any]:
 
 async def _finish(
     *,
+    web_targets: list[str] | None = None,
     scan_targets: list[str] | None = None,
     coordinator: AgentCoordinator | None = None,
     sections: dict[str, str] | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
+    web = web_targets if web_targets is not None else [_TARGET]
     context: dict[str, Any] = {
         "agent_id": "root",
         "parent_id": None,
         "coverage_tools": True,
-        "scan_targets": scan_targets if scan_targets is not None else [_TARGET],
+        "scan_targets": scan_targets if scan_targets is not None else list(web),
+        "scan_web_targets": web,
     }
     if coordinator is not None:
         context["coordinator"] = coordinator
@@ -239,7 +244,7 @@ async def test_a_case_variant_target_still_gets_its_own_gap() -> None:
     lower = f"{_TARGET}/api"
     assert _record_discovery_impl(**_complete(upper))["success"] is True
 
-    result = await _finish(scan_targets=[upper, lower])
+    result = await _finish(web_targets=[upper, lower])
 
     assert result["success"] is True
     assert result["discovery"]["incomplete_targets"] == [lower]
@@ -252,7 +257,7 @@ async def test_a_case_variant_target_still_gets_its_own_gap() -> None:
 async def test_each_http_target_needs_its_own_checklist() -> None:
     assert _record_discovery_impl(**_complete())["success"] is True
 
-    result = await _finish(scan_targets=[_TARGET, _OTHER])
+    result = await _finish(web_targets=[_TARGET, _OTHER])
 
     assert result["success"] is True
     assert result["discovery"]["incomplete_targets"] == [_OTHER]
@@ -335,9 +340,82 @@ async def test_finish_accepts_a_complete_checklist_without_recording_a_gap() -> 
     assert _rows()[0]["outcome"] == "no_issue_found"
 
 
+def test_a_repository_without_a_workspace_subdir_is_not_a_web_target() -> None:
+    """Its canonical name is the remote URL, which is not a route space."""
+    config = {
+        "targets": [
+            {
+                "type": "repository",
+                "details": {"target_repo": "https://github.example.test/org/repo"},
+                "original": "https://github.example.test/org/repo",
+            }
+        ]
+    }
+
+    assert build_scan_targets(config) == ["https://github.example.test/org/repo"]
+    assert build_web_scan_targets(config) == []
+
+
+def test_an_api_spec_contributes_its_base_url_as_a_web_target() -> None:
+    config = {
+        "targets": [
+            {
+                "type": "api_spec",
+                "details": {
+                    "target_spec": "https://api.example.test/openapi.json",
+                    "base_urls": ["https://api.example.test"],
+                },
+                "original": "https://api.example.test/openapi.json",
+            }
+        ]
+    }
+
+    assert build_web_scan_targets(config) == ["https://api.example.test"]
+
+
+@pytest.mark.asyncio
+async def test_a_repository_named_by_its_remote_url_owes_no_discovery_evidence() -> None:
+    remote = "https://github.example.test/org/repo"
+    run_record = {
+        "targets_info": [
+            {"type": "repository", "details": {"target_repo": remote}, "original": remote}
+        ]
+    }
+
+    result = await _finish(web_targets=[], scan_targets=[remote])
+    document = build_coverage_document(
+        run_record=run_record,
+        entries=get_coverage_entries(),
+        agent_graph={},
+        vulnerability_reports=[],
+    )
+
+    assert result["success"] is True
+    assert "discovery" not in result
+    assert document["discovery"] == []
+    assert not [gap for gap in document["gaps"] if "discovery" in gap["kind"]]
+
+
+@pytest.mark.asyncio
+async def test_a_repositorys_remote_url_cannot_receive_discovery_evidence() -> None:
+    remote = "https://github.example.test/org/repo"
+    ctx = ToolContext(
+        context={"agent_id": "root", "scan_targets": [remote], "scan_web_targets": []},
+        tool_name="record_discovery",
+        tool_call_id="call-1",
+        tool_arguments="{}",
+    )
+
+    result = json.loads(await record_discovery.on_invoke_tool(ctx, json.dumps(_complete(remote))))
+
+    assert result["success"] is False
+    assert result["error"] == "target must exactly match an authorized web application target"
+    assert result["authorized_web_targets"] == []
+
+
 @pytest.mark.asyncio
 async def test_a_source_only_scan_owes_no_route_discovery() -> None:
-    result = await _finish(scan_targets=["/workspace/source"])
+    result = await _finish(web_targets=[], scan_targets=["/workspace/source"])
 
     assert result["success"] is True
     assert result["scan_completed"] is True
@@ -458,7 +536,7 @@ async def test_an_excluded_target_does_not_reopen_into_an_open_item() -> None:
 async def test_a_scope_exclusion_leaves_another_target_evidence_untouched() -> None:
     assert _record_discovery_impl(**_complete(_OTHER))["success"] is True
 
-    result = await _finish(scan_targets=[_TARGET, _OTHER], discovery_out_of_scope=[_TARGET])
+    result = await _finish(web_targets=[_TARGET, _OTHER], discovery_out_of_scope=[_TARGET])
 
     assert result["success"] is True
     assert result["discovery"]["incomplete_targets"] == [_TARGET]
@@ -688,6 +766,97 @@ def test_sarif_never_reports_a_discovery_row_as_a_security_pass(tmp_path: Path) 
     assert "pass" not in set(kinds.values())
 
 
+# --- a stored record that contradicts itself -----------------------------
+
+
+def _hydrate(tmp_path: Path, entry: dict[str, Any]) -> None:
+    (tmp_path / "coverage.json").write_text(json.dumps({"cov-1": entry}), encoding="utf-8")
+    hydrate_coverage_from_disk(tmp_path)
+
+
+def _stored_checklist(**overrides: Any) -> dict[str, Any]:
+    discovery = {
+        "target": _TARGET,
+        "status": "complete",
+        "wordlist_entries": 50,
+        "gateway_evidence": ["gw-query: wordlist-run-1"],
+        "nested_paths": ["/api/users/1/profile"],
+        "parameters_tested": ["GET /search?q"],
+        "method_matrix": ["/api/users: GET, POST, OPTIONS"],
+        "static_documents": ["/robots.txt"],
+        "static_scripts": ["/assets/app.js"],
+    }
+    discovery.update(overrides)
+    return {
+        "surface": f"route-space discovery: {_TARGET}",
+        "risk_area": "discovery completeness",
+        "outcome": "no_issue_found",
+        "evidence": "Discovery checklist completed.",
+        "discovery": discovery,
+    }
+
+
+@pytest.mark.parametrize(
+    ("overrides", "outcome", "expected_detail"),
+    [
+        ({"wordlist_entries": 3}, "no_issue_found", "wordlist_entries must be at least 50"),
+        ({"method_matrix": []}, "no_issue_found", "the discovered-route method matrix is missing"),
+        ({}, "needs_follow_up", "its outcome is not no_issue_found"),
+    ],
+)
+def test_a_stored_record_claiming_completion_without_support_is_not_complete(
+    tmp_path: Path,
+    overrides: dict[str, Any],
+    outcome: str,
+    expected_detail: str,
+) -> None:
+    entry = _stored_checklist(**overrides)
+    entry["outcome"] = outcome
+    _hydrate(tmp_path, entry)
+
+    state = discovery_state(_TARGET)
+
+    assert state["status"] == "invalid"
+    assert expected_detail in state["detail"]
+    assert "claims completion but does not support it" in state["detail"]
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_stored_record_becomes_a_reported_gap(tmp_path: Path) -> None:
+    _hydrate(tmp_path, _stored_checklist(wordlist_entries=3))
+
+    result = await _finish()
+    document = _document(_TARGET)
+
+    assert result["success"] is True
+    assert result["discovery"]["incomplete_targets"] == [_TARGET]
+    # The generic reason must not displace the one that says what is wrong.
+    assert discovery_state(_TARGET)["status"] == "invalid"
+    assert [state["status"] for state in document["discovery"]] == ["invalid"]
+    assert [gap["kind"] for gap in document["gaps"]] == ["discovery_incomplete"]
+
+
+@pytest.mark.asyncio
+async def test_an_exclusion_flags_a_conflict_against_a_reopened_checklist() -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+    reopened = _update_impl(
+        entry_id=_rows()[0]["entry_id"],
+        outcome="needs_follow_up",
+        evidence="A newly observed route invalidated the method matrix.",
+        agent_id="worker",
+        agent_name="Worker",
+    )
+    assert reopened["success"] is True
+    assert discovery_state(_TARGET)["status"] == "unfinished"
+
+    result = await _finish(discovery_out_of_scope=[_TARGET])
+
+    # The checklist now sits in history, and the history is what proves the
+    # enumeration happened before the restriction was declared.
+    assert result["discovery"]["scope_conflicts"] == [_TARGET]
+    assert "kept in history" in discovery_state(_TARGET)["conflict"]
+
+
 # --- the gap reaches the customer-facing report --------------------------
 
 
@@ -697,7 +866,7 @@ async def test_the_persisted_report_names_every_target_without_discovery_evidenc
     tmp_path: Path,
 ) -> None:
     result = await _finish(
-        scan_targets=[_TARGET, _OTHER],
+        web_targets=[_TARGET, _OTHER],
         discovery_gaps=[f"{_OTHER}: the host refused every connection"],
     )
 
@@ -706,7 +875,10 @@ async def test_the_persisted_report_names_every_target_without_discovery_evidenc
     assert "## Route discovery limitations" in report
     assert f"- `{_TARGET}` - Discovery evidence was incomplete" in report
     assert f"- `{_OTHER}` - the host refused every connection" in report
-    assert "only partly enumerated" in report
+    # It states that coverage is unknown. Calling an excluded or unreachable
+    # target "partly enumerated" would claim work the evidence does not show.
+    assert "does not establish how much of any of their route spaces was examined" in report
+    assert "partly enumerated" not in report
     assert report.index("Method.") < report.index("## Route discovery limitations")
 
 
@@ -733,6 +905,90 @@ async def test_a_complete_checklist_adds_no_limitations_block(tmp_path: Path) ->
     assert result["success"] is True
     report = next(tmp_path.rglob("penetration_test_report.md")).read_text(encoding="utf-8")
     assert "Route discovery limitations" not in report
+
+
+# --- bookkeeping never reads as a security conclusion --------------------
+
+
+def _coverage_results(tmp_path: Path, document: dict[str, Any]) -> list[dict[str, Any]]:
+    write_sarif(tmp_path, [], coverage=document)
+    sarif = json.loads((tmp_path / "findings.sarif").read_text(encoding="utf-8"))
+    return [
+        result
+        for result in sarif["runs"][0]["results"]
+        if result["ruleId"].startswith("strix-coverage")
+    ]
+
+
+def test_a_recorded_checklist_is_labelled_as_discovery_not_a_clean_surface(
+    tmp_path: Path,
+) -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+    document = _document(_TARGET)
+
+    entry = next(entry for entry in document["entries"] if "discovery" in entry)
+    result = next(
+        result
+        for result in _coverage_results(tmp_path, document)
+        if result["properties"]["strix"]["surface"].endswith(_TARGET)
+    )
+    properties = result["properties"]["strix"]
+
+    assert entry["outcome_label"] == "Discovery checklist recorded"
+    assert "No issue identified" not in json.dumps(document)
+    assert "No issue identified" not in result["message"]["text"]
+    assert properties["coverage_kind"] == "route_discovery"
+    assert properties["coverage_outcome"] == "discovery_checklist_recorded"
+    assert properties["ledger_outcome"] == "no_issue_found"
+
+
+def test_a_security_surface_keeps_its_own_outcome_label(tmp_path: Path) -> None:
+    assert (
+        _record_impl(
+            surface="POST /login",
+            risk_area="authentication",
+            outcome="no_issue_found",
+            evidence="Credential stuffing was rate limited after 5 attempts.",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+    document = _document()
+
+    entry = next(entry for entry in document["entries"] if entry["surface"] == "POST /login")
+    result = next(
+        result
+        for result in _coverage_results(tmp_path, document)
+        if result["properties"]["strix"]["surface"] == "POST /login"
+    )
+
+    assert entry["outcome_label"] == "No issue identified"
+    assert result["properties"]["strix"]["coverage_outcome"] == "no_issue_found"
+    assert "coverage_kind" not in result["properties"]["strix"]
+
+
+def test_an_unresolved_class_skip_still_counts_in_the_outcome_histogram() -> None:
+    assert (
+        _record_impl(
+            surface="class-skip",
+            risk_area="server-side request forgery",
+            outcome="needs_follow_up",
+            evidence="No outbound fetch reached an attacker-controlled host.",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+    assert _record_discovery_impl(**_complete())["success"] is True
+
+    summary = _document(_TARGET)["summary"]
+
+    # The histogram counts assessed surfaces, class skips included; only
+    # discovery bookkeeping leaves it, and finish_scan agrees.
+    assert summary["outcomes"] == {"needs_follow_up": 1}
+    assert security_outcome_counts() == {"needs_follow_up": 1}
+    assert summary["surfaces_reviewed"] == 0
 
 
 # --- a run that stops before finish_scan ---------------------------------

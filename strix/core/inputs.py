@@ -22,6 +22,7 @@ from strix.config.models import (
     routes_through_litellm,
 )
 from strix.core.sessions import scrub_images_from_items
+from strix.tools.coverage.discovery import web_target_names
 
 
 if TYPE_CHECKING:
@@ -266,6 +267,16 @@ def build_scan_targets(scan_config: dict[str, Any]) -> list[str]:
         if value and value not in targets:
             targets.append(value)
     return targets
+
+
+def build_web_scan_targets(scan_config: dict[str, Any]) -> list[str]:
+    """The canonical name of each authorized target that has a route space.
+
+    Kept beside :func:`build_scan_targets` so both spell a target the same way,
+    and typed there rather than sniffed from the string, because that list names
+    a repository by its remote URL when no workspace subdirectory was given.
+    """
+    return web_target_names(build_scope_context(scan_config)["authorized_targets"])
 
 
 def make_model_settings(

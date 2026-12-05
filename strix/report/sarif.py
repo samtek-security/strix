@@ -58,7 +58,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from strix.report.proof import is_lead
-from strix.tools.coverage.discovery import DISCOVERY_RISK_AREA, is_discovery_entry
+from strix.tools.coverage.discovery import (
+    DISCOVERY_COMPLETE,
+    DISCOVERY_RISK_AREA,
+    DISCOVERY_SURFACE,
+    is_discovery_entry,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -678,6 +683,13 @@ _OUTCOME_TO_KIND = {
 # SARIF ``pass`` results as cleared surfaces would read a run that recorded
 # discovery and nothing else as a clean assessment. A completed checklist is
 # ``informational``; an incomplete one stays ``open`` so the gap still shows.
+#: How a discovery outcome is published, so no consumer reads a checklist as a
+#: clean security surface.
+_DISCOVERY_OUTCOME_TO_PROPERTY = {
+    "no_issue_found": "discovery_checklist_recorded",
+    "needs_follow_up": "discovery_incomplete",
+}
+
 _DISCOVERY_OUTCOME_TO_KIND = {
     "no_issue_found": "informational",
     "needs_follow_up": "open",
@@ -741,6 +753,16 @@ def _build_coverage_result(
             }
         },
     }
+    if is_discovery_entry(entry):
+        # A consumer that aggregates ``coverage_outcome`` would otherwise count a
+        # recorded checklist as a security surface that came back clean. The
+        # ledger's own enum stays available under its own name.
+        properties = result["properties"]["strix"]
+        properties["coverage_kind"] = "route_discovery"
+        properties["ledger_outcome"] = properties["coverage_outcome"]
+        properties["coverage_outcome"] = _DISCOVERY_OUTCOME_TO_PROPERTY.get(
+            str(entry.get("outcome", "")), "discovery_bookkeeping"
+        )
     return result
 
 
@@ -778,13 +800,74 @@ def _append_coverage(
         )
         if kind is None:
             continue
-        rule_id = _coverage_rule_id(str(entry.get("risk_area", "")))
-        if rule_id not in rules_by_id:
-            rule_index_by_id[rule_id] = len(rules_by_id)
-            rules_by_id[rule_id] = _build_coverage_rule(
-                rule_id, _string_value(entry.get("risk_area")) or "unspecified risk"
+        rule_id, rule_index = _ensure_coverage_rule(
+            str(entry.get("risk_area", "")), rules_by_id, rule_index_by_id
+        )
+        results.append(_build_coverage_result(rule_id, rule_index, kind, entry))
+    _append_derived_discovery(coverage, rules_by_id, rule_index_by_id, results)
+
+
+def _ensure_coverage_rule(
+    risk_area: str,
+    rules_by_id: dict[str, dict[str, Any]],
+    rule_index_by_id: dict[str, int],
+) -> tuple[str, int]:
+    rule_id = _coverage_rule_id(risk_area)
+    if rule_id not in rules_by_id:
+        rule_index_by_id[rule_id] = len(rules_by_id)
+        rules_by_id[rule_id] = _build_coverage_rule(
+            rule_id, _string_value(risk_area) or "unspecified risk"
+        )
+    return rule_id, rule_index_by_id[rule_id]
+
+
+def _append_derived_discovery(
+    coverage: dict[str, Any],
+    rules_by_id: dict[str, dict[str, Any]],
+    rule_index_by_id: dict[str, int],
+    results: list[dict[str, Any]],
+) -> None:
+    """Export a discovery gap the ledger never received.
+
+    A run that stops before ``finish_scan`` never reconciles, so the coverage
+    document names the target from the authorized scope while the ledger holds
+    no row for it. Iterating entries alone would then publish a SARIF file that
+    says nothing at all about a target nobody enumerated.
+    """
+    states = coverage.get("discovery")
+    entries = coverage.get("entries")
+    if not isinstance(states, list):
+        return
+    recorded = {
+        str(entry["discovery"].get("target", ""))
+        for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("discovery"), dict)
+    }
+    for state in states:
+        if not isinstance(state, dict):
+            continue
+        target = str(state.get("target", "")).strip()
+        if not target or target in recorded or state.get("status") == DISCOVERY_COMPLETE:
+            continue
+        rule_id, rule_index = _ensure_coverage_rule(
+            DISCOVERY_RISK_AREA, rules_by_id, rule_index_by_id
+        )
+        results.append(
+            _build_coverage_result(
+                rule_id,
+                rule_index,
+                "open",
+                {
+                    "surface": f"{DISCOVERY_SURFACE}: {target}",
+                    "risk_area": DISCOVERY_RISK_AREA,
+                    "outcome": "needs_follow_up",
+                    "outcome_label": "Discovery incomplete",
+                    "evidence": str(state.get("detail", "")),
+                    "discovery": state,
+                    "source": "runtime",
+                },
             )
-        results.append(_build_coverage_result(rule_id, rule_index_by_id[rule_id], kind, entry))
+        )
 
 
 def _coverage_invocation(coverage: dict[str, Any]) -> dict[str, Any]:
