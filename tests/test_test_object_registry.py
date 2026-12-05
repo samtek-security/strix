@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import csv
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
+import pytest
 from agents import RunConfig
 from agents.tool_context import ToolContext
 
@@ -37,6 +41,7 @@ async def test_registration_and_lookup_are_scoped_to_owner(tmp_path: Path) -> No
             {
                 "identifiers": ["upload-4102"],
                 "kind": "upload",
+                "target": "https://shop.example",
                 "cleanup_hint": "DELETE /api/uploads/4102",
             }
         ),
@@ -46,23 +51,46 @@ async def test_registration_and_lookup_are_scoped_to_owner(tmp_path: Path) -> No
     assert registry.lookup_test_objects("a2") == []
     owned = registry.lookup_test_objects("a1")
     assert owned[0]["agent_name"] == "Uploader"
+    assert owned[0]["target"] == "https://shop.example"
     assert owned[0]["cleanup_hint"] == "DELETE /api/uploads/4102"
     assert not registry.register(
-        "upload-4103", "upload", "agent", cleanup_hint="DELETE /api/uploads/4103"
+        "upload-4103",
+        "upload",
+        "agent",
+        target="https://shop.example",
+        cleanup_hint="DELETE /api/uploads/4103",
     )
 
 
 def test_kind_scopes_identifiers_and_short_alphabetic_ids_are_valid(tmp_path: Path) -> None:
     _fresh(tmp_path)
-    assert registry.register("42", "upload", "agent", "a1", cleanup_hint="delete upload")
-    assert registry.register("42", "record", "agent", "a1", cleanup_hint="delete record")
-    assert registry.register("alice", "account", "agent", "a1", cleanup_hint="delete alice")
-    assert not registry.register("42", "upload", "agent", "a2", cleanup_hint="other upload")
+    target = "https://one.example"
+    assert registry.register(
+        "42", "upload", "agent", "a1", target=target, cleanup_hint="delete upload"
+    )
+    assert registry.register(
+        "42", "record", "agent", "a1", target=target, cleanup_hint="delete record"
+    )
+    assert registry.register(
+        "alice", "account", "agent", "a1", target=target, cleanup_hint="delete alice"
+    )
+    assert registry.register(
+        "42",
+        "upload",
+        "agent",
+        "a1",
+        target="https://two.example",
+        cleanup_hint="delete other target upload",
+    )
+    assert not registry.register(
+        "42", "upload", "agent", "a2", target=target, cleanup_hint="other upload"
+    )
     assert {(item["kind"], item["identifier"]) for item in registry.lookup_test_objects("a1")} == {
         ("upload", "42"),
         ("record", "42"),
         ("account", "alice"),
     }
+    assert len(registry.lookup_test_objects("a1")) == 4
 
 
 def test_provisioned_account_is_exclusive_until_release(tmp_path: Path) -> None:
@@ -96,11 +124,12 @@ async def test_agent_loop_releases_account_on_exit(tmp_path: Path, monkeypatch: 
     )
     assert registry.claim_provisioned_account("a1") == "qa-one@example.com"
 
-    async def finished(**_kwargs: Any) -> None:
-        return None
+    async def finished(**kwargs: Any) -> None:
+        await kwargs["coordinator"].set_status(kwargs["agent_id"], "completed")
 
     monkeypatch.setattr(execution, "_run_agent_loop", finished)
     coordinator = AgentCoordinator()
+    await coordinator.register("a1", "Specialist", "root")
     await execution.run_agent_loop(
         agent=SimpleNamespace(name="Specialist"),
         initial_input=[],
@@ -114,6 +143,58 @@ async def test_agent_loop_releases_account_on_exit(tmp_path: Path, monkeypatch: 
     assert registry.claim_provisioned_account("a2") == "qa-one@example.com"
 
 
+async def test_cancelled_resumable_agent_keeps_and_reclaims_lease(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _fresh(tmp_path)
+    registry.seed_provisioned_accounts(
+        "<credential><username>qa-one@example.com</username></credential>"
+    )
+    assert registry.claim_provisioned_account("child") == "qa-one@example.com"
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root", None)
+    await coordinator.register("child", "Child", "root", task="test")
+
+    async def cancelled(**_kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(execution, "_run_agent_loop", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await execution.run_agent_loop(
+            agent=SimpleNamespace(name="Child"),
+            initial_input=[],
+            run_config=RunConfig(model="test"),
+            context={},
+            max_turns=1,
+            coordinator=coordinator,
+            agent_id="child",
+            interactive=True,
+        )
+
+    _fresh(tmp_path)
+    start = AsyncMock()
+    monkeypatch.setattr(execution, "_start_child_runner", start)
+
+    def factory(**_kwargs: Any) -> object:
+        return object()
+
+    await execution.respawn_subagents(
+        coordinator=coordinator,
+        factory=factory,
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        parent_ctx={},
+        root_id="root",
+    )
+    call = start.await_args
+    assert call is not None
+    assert "qa-one@example.com" in call.kwargs["resume_instruction"]
+    assert registry.claim_provisioned_account("other") is None
+
+
 def test_concurrent_registration_has_one_owner(tmp_path: Path) -> None:
     _fresh(tmp_path)
 
@@ -123,6 +204,7 @@ def test_concurrent_registration_has_one_owner(tmp_path: Path) -> None:
             "record",
             "agent",
             agent_id,
+            target="https://shop.example",
             cleanup_hint="DELETE /records/7319",
         )
 
@@ -150,10 +232,83 @@ def test_persistence_failure_rolls_back_and_allows_retry(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(Path, "write_text", write_text)
     arguments = ("alice", "account", "agent", "a1")
-    assert not registry.register(*arguments, cleanup_hint="DELETE /users/alice")
+    assert not registry.register(
+        *arguments, target="https://shop.example", cleanup_hint="DELETE /users/alice"
+    )
     assert registry.lookup_test_objects("a1") == []
     failing = False
-    assert registry.register(*arguments, cleanup_hint="DELETE /users/alice")
+    assert registry.register(
+        *arguments, target="https://shop.example", cleanup_hint="DELETE /users/alice"
+    )
+
+
+def test_failed_hydration_disables_writes_and_preserves_file(tmp_path: Path) -> None:
+    state = tmp_path / ".state"
+    state.mkdir()
+    path = state / "test_objects.json"
+    path.write_text("{broken", encoding="utf-8")
+    registry.hydrate_test_objects_from_disk(state)
+
+    assert not registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="https://shop.example",
+        cleanup_hint="DELETE /records/42",
+    )
+    assert (
+        registry.seed_provisioned_accounts(
+            "<credential><username>qa@example.com</username></credential>"
+        )
+        == 0
+    )
+    assert path.read_text(encoding="utf-8") == "{broken"
+
+
+def test_hydration_rebuilds_missing_cleanup_export(tmp_path: Path) -> None:
+    _fresh(tmp_path)
+    assert registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="https://shop.example",
+        cleanup_hint="DELETE /records/42",
+    )
+    export = tmp_path / "test_objects.csv"
+    export.unlink()
+
+    _fresh(tmp_path)
+
+    with export.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(row["target"], row["identifier"]) for row in rows] == [("https://shop.example", "42")]
+
+
+def test_duplicate_retry_repairs_failed_cleanup_export(tmp_path: Path, monkeypatch: Any) -> None:
+    _fresh(tmp_path)
+    original = Path.open
+    failing = True
+
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if failing and path.name == ".test_objects.csv.tmp":
+            raise OSError("export unavailable")
+        return cast("Any", original(path, *args, **kwargs))
+
+    monkeypatch.setattr(Path, "open", open_file)
+    arguments = ("42", "record", "agent", "a1")
+    options = {
+        "target": "https://shop.example",
+        "cleanup_hint": "DELETE /records/42",
+    }
+    assert registry.register(*arguments, **options)
+    failing = False
+    assert not registry.register(*arguments, **options)
+
+    with (tmp_path / "test_objects.csv").open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(row["target"], row["identifier"]) for row in rows] == [("https://shop.example", "42")]
 
 
 def test_creation_reminder_requires_http_status_context() -> None:
