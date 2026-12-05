@@ -1247,27 +1247,48 @@ async def _run_scan(
         async def _guarded_await(
             awaitable: Awaitable[Any], *, suppress_exceptions: bool = False
         ) -> Any:
-            """Run one teardown step to completion, then record how it ended."""
+            """Run one teardown step to its deadline, then record how it ended."""
+            loop = asyncio.get_running_loop()
+            ends_at = loop.time() + _TEARDOWN_STEP_DEADLINE_S
             task = asyncio.ensure_future(_settled(awaitable))
             while not task.done():
+                remaining = ends_at - loop.time()
+                if remaining <= 0:
+                    break
                 try:
-                    await asyncio.shield(task)
+                    # asyncio.wait, not shield: cancelling this scan leaves the step running,
+                    # so the interruption is recorded and the step still gets its deadline.
+                    await asyncio.wait({task}, timeout=remaining)
                 except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-                    # Cancelling this scan must not abandon the step: record the interruption,
-                    # then keep waiting, so the rest of teardown runs behind a settled step.
                     _record_teardown_exception(exc)
-                except BaseException as exc:  # noqa: BLE001 - shield raises nothing else
+                except BaseException as exc:  # noqa: BLE001 - asyncio.wait raises nothing else
                     _record_teardown_exception(exc)
                     break
-            if not task.done():
-                return None
-            try:
-                value, failure = task.result()
-            except BaseException as exc:  # noqa: BLE001 - the step cancelled its own task
-                _record_teardown_exception(exc)
-                return None
-            if failure is None:
-                return value
+            failure: BaseException | None
+            if task.done():
+                try:
+                    value, failure = task.result()
+                except BaseException as exc:  # noqa: BLE001 - the step cancelled its own task
+                    _record_teardown_exception(exc)
+                    return None
+                if failure is None:
+                    return value
+            else:
+                task.cancel()
+                try:
+                    await asyncio.wait({task}, timeout=_TEARDOWN_ABANDON_GRACE_S)
+                except BaseException as exc:  # noqa: BLE001 - interrupted while it settles
+                    _record_teardown_exception(exc)
+                failure = TimeoutError(
+                    f"teardown step did not finish within {_TEARDOWN_STEP_DEADLINE_S:.0f}s"
+                )
+                if suppress_exceptions:
+                    logger.warning(
+                        "A best-effort teardown step for scan %s passed its %.0fs deadline; "
+                        "abandoning it and tearing down",
+                        scan_id,
+                        _TEARDOWN_STEP_DEADLINE_S,
+                    )
             if not (suppress_exceptions and isinstance(failure, Exception)):
                 _record_teardown_exception(failure)
             return None
@@ -1370,31 +1391,42 @@ async def _run_scan(
         if post_scan is not None:
             _guarded_call(post_scan, suppress_exceptions=False)
 
-        # An abnormal phase releases the sandbox even when the caller asked to retain it: the
-        # failed attempt's sandbox would otherwise stay cached for a retry in this worker that
-        # never goes near the reaper, with its heartbeat already gone.
-        release_sandbox = cleanup_on_exit or scan_abnormal
-        if release_sandbox:
+        released = False
+
+        async def _release_sandbox() -> None:
+            """Drop this scan's sandbox from the session cache. Runs at most once."""
+            nonlocal released
+            if released:
+                return
+            released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
-            cleanup = (
+            await _guarded_await(
                 _cleanup_after_audit_failure(scan_id)
                 if audit_failed
                 else session_manager.cleanup(scan_id)
             )
-            await _guarded_await(cleanup)
+
+        # Report artifacts first: they need nothing from the sandbox, and writing them before
+        # the release keeps the release and the heartbeat as the last decisions teardown makes.
         if not scan_cancelled:
-            # Guarded like the rest: an interrupt here would otherwise skip the heartbeat stop
-            # below and leave the sandbox looking live to the reaper.
             _guarded_call(_save_stop_artifacts)
-        # Last, so the sandbox looks live to the reaper through coverage and teardown. Read
-        # scan_abnormal again here: a step interrupted after the release decision above also
-        # leaves nothing owning the sandbox, and the reaper takes it once the heartbeat stops.
+        # An abnormal phase releases the sandbox even when the caller asked to retain it: the
+        # failed attempt's sandbox would otherwise stay cached for a retry in this worker that
+        # never goes near the reaper, with its heartbeat already gone. scan_abnormal is read
+        # here rather than earlier, so a step interrupted anywhere above still releases it.
         if cleanup_on_exit or scan_abnormal:
+            await _release_sandbox()
+            # Last, so the sandbox looks live to the reaper through coverage and teardown.
             await _guarded_await(heartbeat.stop())
         else:
             heartbeat.alive = None
         logger.info("Strix scan %s done", scan_id)
         _guarded_call(teardown_logging)
+        if scan_abnormal and not released:
+            # Only the two callbacks above can get here: one of them was interrupted after the
+            # decision, and a failed phase's sandbox must not stay cached for a retry.
+            await _release_sandbox()
+            await _guarded_await(heartbeat.stop())
 
         # The scan body's own exception is already unwinding and stays primary. A
         # teardown-originated one is raised here instead, scrubbed like a scan failure when it
@@ -1455,6 +1487,15 @@ _COVERAGE_PROGRESS_INTERVAL_S = 60.0
 # and the sandbox is torn down, so the engine completes the run (its finalizer
 # records the missing/partial coverage) instead of the activity hanging.
 _COVERAGE_DEADLINE_S = 1800.0
+
+# Per-step bound on the scan's teardown. Each step is waited on even while this scan is being
+# cancelled, so that an interrupt cannot skip the evidence snapshot or the sandbox release; this
+# deadline is what stops a step that never finishes (a child that ignores cancellation, a hung
+# container delete) from holding the whole scan open instead. Generous: a child mid-turn and a
+# container delete both settle in seconds. Past it the step is cancelled and abandoned, and
+# teardown goes on to the snapshot and the release.
+_TEARDOWN_STEP_DEADLINE_S = 300.0
+_TEARDOWN_ABANDON_GRACE_S = 5.0
 
 
 async def _capture_gateway_coverage(

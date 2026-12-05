@@ -1103,6 +1103,84 @@ def test_audit_failure_stays_primary_over_post_scan_cancellation(
     assert seen["bundle"]["_heartbeat"].stopped
 
 
+@pytest.fixture
+def quick_teardown_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "_TEARDOWN_STEP_DEADLINE_S", 0.05)
+    monkeypatch.setattr(runner, "_TEARDOWN_ABANDON_GRACE_S", 0.05)
+
+
+@pytest.mark.usefixtures("quick_teardown_deadline")
+def test_a_hung_best_effort_step_is_abandoned_at_its_deadline(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that never finishes must not hold the scan open past the snapshot."""
+    order: list[str] = []
+
+    async def never_closes(_registry: McpRegistry) -> None:
+        order.append("mcp_close_started")
+        await asyncio.Event().wait()
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(McpRegistry, "close", never_closes)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+
+    _scan(None, post_scan=lambda: order.append("snapshot"))
+
+    assert order == ["mcp_close_started", "snapshot", "cleanup"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+@pytest.mark.usefixtures("quick_teardown_deadline")
+def test_a_hung_sandbox_release_is_reported_after_its_deadline(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def never_cleans(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup_started")
+        await asyncio.Event().wait()
+
+    original_heartbeat_stop = runner._SandboxHeartbeat.stop
+
+    async def heartbeat_stop(heartbeat: Any) -> None:
+        order.append("heartbeat")
+        await original_heartbeat_stop(heartbeat)
+
+    monkeypatch.setattr(session_manager, "cleanup", never_cleans)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "stop", heartbeat_stop)
+
+    with pytest.raises(TimeoutError, match="did not finish within"):
+        _scan(None, post_scan=lambda: order.append("snapshot"))
+
+    assert order == ["snapshot", "cleanup_started", "heartbeat"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+def test_an_interrupt_in_the_last_callback_releases_a_retained_sandbox(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The phase failed after the release decision, so the sandbox cannot stay cached."""
+    order: list[str] = []
+
+    def teardown_logging() -> None:
+        order.append("logging_teardown")
+        raise SystemExit(1)
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(runner, "setup_scan_logging", lambda _run_dir: teardown_logging)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+
+    with pytest.raises(SystemExit):
+        _scan(None, cleanup_on_exit=False, post_scan=lambda: order.append("snapshot"))
+
+    assert order == ["snapshot", "logging_teardown", "cleanup"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
 @pytest.mark.parametrize("initial_status", ["running", "completed"])
 def test_audit_failure_persists_failed_status(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Any, initial_status: str
