@@ -82,6 +82,21 @@ def test_a_python_distribution_with_another_file_name_fails_the_check(tree):
     assert "Python distributions" in result.stderr
 
 
+def test_an_unreadable_python_metadata_file_fails_the_audit_rather_than_passing_silently(tree):
+    meta = tree / "app/lib/site-packages/renamed-1.0.dist-info/METADATA"
+    meta.parent.mkdir(parents=True)
+    meta.write_text("Metadata-Version: 2.1\nName: caido-sdk-client\nVersion: 0.3.2\n")
+    meta.chmod(0)
+    try:
+        if os.access(meta, os.R_OK):
+            pytest.skip("running as a user that can still read a chmod 0 file (e.g. root)")
+        result = _run(tree)
+        assert result.returncode == 2
+        assert "could not read" in result.stderr
+    finally:
+        meta.chmod(0o644)
+
+
 def test_a_notice_that_names_caido_fails_but_this_forks_own_history_may_name_it(tree):
     own = tree / "usr/share/doc/samtek-strix/NOTICE.CHANGES"
     own.parent.mkdir(parents=True)
@@ -136,6 +151,17 @@ def test_a_gzip_compressed_notice_that_names_caido_fails(tree):
     assert "usr/share/doc/trivy/changelog.gz" in result.stderr
 
 
+def test_a_gzip_compressed_binary_notice_is_skipped_not_a_failure(tree):
+    """trufflehog ships its own source as a gzip-wrapped tarball under the audited doc directory;
+    the binary exclusion that protects a plain file must apply to decompressed bytes too, or a
+    coincidental byte sequence in that archive would fail the build."""
+    docs = tree / "usr/share/doc/trufflehog"
+    docs.mkdir(parents=True, exist_ok=True)
+    with (docs / "source.tar.gz.wrapped").open("wb") as fh:
+        fh.write(gzip.compress(b"\x00binary with the word caido inside\xff"))
+    assert _run(tree).returncode == 0
+
+
 def test_a_latin1_notice_that_names_caido_fails(tree):
     """Old copyright files are Latin-1 with accented names; the audit still reads them."""
     docs = tree / "usr/share/doc/trivy"
@@ -187,6 +213,58 @@ def test_a_notice_symlink_out_of_the_root_fails_the_audit(tree):
     result = _run(tree)
     assert result.returncode == 2
     assert "could not read" in result.stderr
+
+
+def _boundary(pwd: str, target: str) -> subprocess.CompletedProcess:
+    """Run just the resolved-link boundary decision the check applies against $PWD, with $PWD set
+    to the value under test rather than a real cwd: both the Docker build and the smoke test run
+    the check with root "/", which cd normalizes to no trailing slash, same as any other root."""
+    script = r"""
+PWD="$1"; t="$2"
+case "$PWD" in
+    /) case "$t" in
+           /*) rest=${t#/} ;;
+           *) exit 9 ;;
+       esac ;;
+    *) case "$t" in
+           "$PWD") rest="" ;;
+           "$PWD"/*) rest=${t#"$PWD"/} ;;
+           *) exit 9 ;;
+       esac ;;
+esac
+printf '%s' "$rest"
+"""
+    return subprocess.run(  # noqa: S603
+        [shutil.which("sh") or "sh", "-c", script, "boundary", pwd, target],
+        capture_output=True, text=True, check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("pwd", "target", "rest"),
+    [
+        ("/", "/usr/share/doc/perl/changelog.gz", "usr/share/doc/perl/changelog.gz"),
+        ("/", "/", ""),
+        ("/tmp/image", "/tmp/image/usr/share/doc/x/NOTICE", "usr/share/doc/x/NOTICE"),
+        ("/tmp/image", "/tmp/image", ""),
+    ],
+)
+def test_the_resolved_link_boundary_accepts_paths_inside_the_root(pwd, target, rest):
+    result = _boundary(pwd, target)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == rest
+
+
+@pytest.mark.parametrize(
+    ("pwd", "target"),
+    [
+        ("/tmp/image", "/tmp/image-extra/NOTICE"),
+        ("/tmp/image", "/elsewhere/NOTICE"),
+        ("/tmp/image", "/tmp/imag"),
+    ],
+)
+def test_the_resolved_link_boundary_rejects_paths_outside_the_root(pwd, target):
+    assert _boundary(pwd, target).returncode == 9
 
 
 def test_a_notice_symlink_into_a_sibling_directory_sharing_the_roots_name_fails(tree):

@@ -33,9 +33,16 @@ if [ -r var/lib/dpkg/status ]; then
 fi
 meta="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
     -o \( -name METADATA -o -name PKG-INFO \) -print 2>/dev/null | while read -r f; do
-        # The header runs to the first blank line; the description after it is not a name.
-        if awk '/^\r?$/ { exit } tolower($0) ~ /^name:.*caido/ { found = 1 } END { exit !found }' "$f"; then echo "$f"; fi
-    done)"
+        # The header runs to the first blank line; the description after it is not a name. A
+        # read error must fail the audit, not be treated as a clean, unrelated distribution.
+        if awk '/^\r?$/ { exit } tolower($0) ~ /^name:.*caido/ { found = 1 } END { exit !found }' "$f" 2>/dev/null; then
+            echo "$f"
+        elif [ $? -ne 1 ]; then
+            exit 9
+        fi
+    done)" || status=$?
+status="${status:-0}"
+[ "$status" -eq 0 ] || { echo "check-no-caido: could not read Python package metadata (status $status)" >&2; exit 2; }
 [ -z "$meta" ] || add "Python distributions: $meta"
 
 # Notices and documentation, wherever they sit: every file and symlink under the installed docs,
@@ -53,24 +60,43 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
         # and the gzip branch below must test the target's bytes, not the link's.
         if [ -L "$p" ]; then
             t=$(readlink -f "$p" 2>/dev/null) || { printf '%s\n' ""; continue; }
-            # A prefix test, not a case glob: with root "/" the pattern "$PWD"/* would
-            # double the slash and never match. The stripped remainder must be empty (the
-            # root itself) or start with a slash, or a sibling directory sharing the root's
-            # name as a prefix (/tmp/image-backup for root /tmp/image) would pass too.
-            rest=${t#"$PWD"}
-            case "$rest" in
-                "$t") exit 9 ;;  # $PWD was not a prefix of $t at all
-                ""|/*) ;;
-                *) exit 9 ;;
+            # Inside the root means equal to it, or sharing it as a directory prefix: a glob
+            # case against "$PWD"* would also accept a same-prefix sibling (/tmp/image-backup
+            # for root /tmp/image). Root "/" needs its own branch: "$PWD/" would be "//", which
+            # no real absolute path starts with, and stripping "/" itself leaves no leading
+            # slash to require.
+            case "$PWD" in
+                /) case "$t" in
+                       /*) rest=${t#/} ;;
+                       *) exit 9 ;;
+                   esac ;;
+                *) case "$t" in
+                       "$PWD") rest="" ;;
+                       "$PWD"/*) rest=${t#"$PWD"/} ;;
+                       *) exit 9 ;;
+                   esac ;;
             esac
-            p=${rest#/}
+            p="$rest"
             [ -f "$p" ] || { printf '%s\n' ""; continue; }
         fi
         case "$p" in
             *.gz)
+                # The same binary exclusion as a plain file applies to the decompressed bytes:
+                # the image ships trufflehog's own source as a gzipped archive under the audited
+                # doc directory, and a coincidental byte sequence inside it must not fail the build.
                 gzip -t "$p" 2>/dev/null || exit 9
-                if gzip -cd "$p" 2>/dev/null | grep -aiq caido; then printf '%s\n' "$p"
-                else [ $? -eq 1 ] || exit 9; fi
+                decompressed="$(gzip -cd "$p" 2>/dev/null | awk '{ if (index($0, "\000") > 0) bad = 1 }
+                    END { exit bad ? 9 : 0 }'; echo x)" || exit 9
+                dask=$?
+                if [ "$dask" -eq 0 ]; then
+                    if gzip -cd "$p" 2>/dev/null | grep -aiq caido; then printf '%s\n' "$p"
+                    elif [ $? -eq 1 ]; then printf '%s\n' ""
+                    else exit 9; fi
+                elif [ "$dask" -eq 9 ]; then
+                    printf '%s\n' ""
+                else
+                    exit 9
+                fi
                 ;;
             *)
                 # Text whatever its encoding: UTF-8, or Latin-1, which old copyright files use.
