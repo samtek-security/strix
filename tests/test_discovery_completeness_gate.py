@@ -1216,6 +1216,38 @@ def test_an_invalid_checklist_is_validated_without_target_metadata(tmp_path: Pat
     assert "wordlist_entries must be at least 50" in result["message"]["text"]
 
 
+@pytest.mark.parametrize("target", ["", "   ", None])
+def test_a_discovery_row_naming_no_target_is_incomplete(tmp_path: Path, target: str | None) -> None:
+    entry = _stored_checklist()
+    if target is None:
+        del entry["discovery"]["target"]
+    else:
+        entry["discovery"]["target"] = target
+    _hydrate(tmp_path, entry)
+    document = build_coverage_document(
+        run_record=_run_record(_TARGET),
+        entries=get_coverage_entries(),
+        agent_graph={},
+        vulnerability_reports=[],
+    )
+
+    row = next(
+        item
+        for item in _coverage_results(tmp_path, document)
+        if item["properties"]["strix"]["risk_area"] == "discovery completeness"
+        and item["properties"]["strix"]["source"] != "runtime"
+    )
+    properties = row["properties"]["strix"]
+
+    # Its checklist is otherwise complete, so only the missing target makes it
+    # incomplete. The row's own claim survives as the ledger outcome.
+    assert row["kind"] == "open"
+    assert properties["coverage_outcome"] == "discovery_incomplete"
+    assert properties["ledger_outcome"] == "no_issue_found"
+    assert "names no target" in row["message"]["text"]
+    assert "Discovery checklist recorded" not in row["message"]["text"]
+
+
 def test_a_valid_checklist_without_target_metadata_stays_informational(tmp_path: Path) -> None:
     _hydrate(tmp_path, _stored_checklist())
 
