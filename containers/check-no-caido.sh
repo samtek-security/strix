@@ -85,17 +85,15 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
                 # the image ships trufflehog's own source as a gzipped archive under the audited
                 # doc directory, and a coincidental byte sequence inside it must not fail the build.
                 gzip -t "$p" 2>/dev/null || exit 9
-                decompressed="$(gzip -cd "$p" 2>/dev/null | awk '{ if (index($0, "\000") > 0) bad = 1 }
-                    END { exit bad ? 9 : 0 }'; echo x)" || exit 9
-                dask=$?
-                if [ "$dask" -eq 0 ]; then
+                if gzip -cd "$p" 2>/dev/null | awk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }'; then
                     if gzip -cd "$p" 2>/dev/null | grep -aiq caido; then printf '%s\n' "$p"
                     elif [ $? -eq 1 ]; then printf '%s\n' ""
                     else exit 9; fi
-                elif [ "$dask" -eq 9 ]; then
-                    printf '%s\n' ""
                 else
-                    exit 9
+                    dask=$?
+                    if [ "$dask" -eq 9 ]; then printf '%s\n' ""
+                    else exit 9
+                    fi
                 fi
                 ;;
             *)

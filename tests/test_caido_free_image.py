@@ -157,7 +157,7 @@ def test_a_gzip_compressed_binary_notice_is_skipped_not_a_failure(tree):
     coincidental byte sequence in that archive would fail the build."""
     docs = tree / "usr/share/doc/trufflehog"
     docs.mkdir(parents=True, exist_ok=True)
-    with (docs / "source.tar.gz.wrapped").open("wb") as fh:
+    with (docs / "source.tar.gz").open("wb") as fh:
         fh.write(gzip.compress(b"\x00binary with the word caido inside\xff"))
     assert _run(tree).returncode == 0
 
