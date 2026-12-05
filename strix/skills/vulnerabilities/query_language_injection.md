@@ -115,7 +115,7 @@ An empty result can mean either a false predicate or a swallowed parser exceptio
 
 Treat query injection as an authorization issue when the vulnerable predicate enforces tenant, owner, role, classification, or visibility boundaries. Prove that the injected request returns an object the same principal cannot obtain through the normal selector. Record the object identity and protected property so intended broad search behavior is not mistaken for a bypass.
 
-Do not stop after showing that the result count changed. Determine whether the injected expression can read protected data, influence an export, modify a selected object, or reach a more privileged downstream operation.
+Do not stop after showing that the result count changed. Work out what the injected expression reaches: protected data, an export, a selected object, or a more privileged downstream operation. Establish that by reading the source, and by testing only against approved fixtures. Never by influencing an export or modifying an object on the target itself.
 
 ## Validation
 
