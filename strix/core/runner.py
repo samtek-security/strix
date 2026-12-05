@@ -1288,6 +1288,12 @@ async def _run_scan(
                 if post_scan is not None:
                     try:
                         post_scan()
+                    except asyncio.CancelledError:
+                        # A retained phase must not leave its sandbox or heartbeat live when
+                        # cancellation lands in the synchronous evidence snapshot hook.
+                        scan_cancelled = True
+                        scan_abnormal = True
+                        raise
                     except Exception:
                         logger.exception("Post-scan hook failed for scan %s", scan_id)
             finally:

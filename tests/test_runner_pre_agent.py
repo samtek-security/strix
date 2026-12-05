@@ -775,8 +775,9 @@ def test_post_scan_cancellation_still_cleans_up(
 
     monkeypatch.setattr(session_manager, "cleanup", cleanup)
     with pytest.raises(asyncio.CancelledError):
-        _scan(None, post_scan=cancel_snapshot)
+        _scan(None, cleanup_on_exit=False, post_scan=cancel_snapshot)
     assert order == ["snapshot", "cleanup"]
+    assert seen["bundle"]["_heartbeat"].stopped
 
 
 @pytest.mark.parametrize("initial_status", ["running", "completed"])
