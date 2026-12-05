@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import os
+import sys
 import threading
 import time
 import uuid
@@ -1208,20 +1209,75 @@ async def _run_scan(
         # and control plane; drop the cause chain so no raw text rides along.
         raise _sanitized_failure(exc) from None
     finally:
+        # One guarded teardown boundary. An exception already propagating out of the scan (most
+        # importantly AuditUnavailableError) remains primary; otherwise the first teardown
+        # interruption is re-raised after every cleanup step has had a chance to settle.
+        incoming_exc = sys.exception()
+        primary_exc: BaseException | None = incoming_exc
+
+        def _record_teardown_exception(exc: BaseException) -> None:
+            nonlocal primary_exc, scan_abnormal, scan_cancelled
+            if primary_exc is None:
+                primary_exc = exc
+            scan_abnormal = True
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
+                scan_cancelled = True
+
+        async def _guarded_await(  # noqa: PLR0911 - distinct task lifecycle exits
+            awaitable: Awaitable[Any], *, suppress_exceptions: bool = False
+        ) -> Any:
+            task = asyncio.ensure_future(awaitable)
+            while not task.done():
+                try:
+                    return await asyncio.shield(task)
+                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                    _record_teardown_exception(exc)
+                    # Cancellation of this outer scan must not cancel the teardown operation.
+                    # If the operation cancelled itself, it is done and the remaining teardown
+                    # still runs; otherwise join it despite the interruption.
+                    if task.done():
+                        return None
+                except Exception as exc:  # noqa: BLE001 - record after settling all teardown
+                    if not suppress_exceptions:
+                        _record_teardown_exception(exc)
+                    return None
+                except BaseException as exc:  # noqa: BLE001 - cancellation/interrupt
+                    _record_teardown_exception(exc)
+                    return None
+            try:
+                return task.result()
+            except Exception as exc:  # noqa: BLE001 - record after settling all teardown
+                if not suppress_exceptions:
+                    _record_teardown_exception(exc)
+                return None
+            except BaseException as exc:  # noqa: BLE001 - cancellation/interrupt
+                _record_teardown_exception(exc)
+                return None
+
+        def _guarded_call(call: Callable[[], Any]) -> Any:
+            try:
+                return call()
+            except Exception:  # noqa: BLE001 - historically best-effort callbacks
+                # Session-close, audit-recording and telemetry callbacks were historically
+                # best-effort. Preserve that contract; only an interruption changes lifecycle.
+                return None
+            except BaseException as exc:  # noqa: BLE001 - cancellation/interrupt
+                _record_teardown_exception(exc)
+                return None
+
         configure_spill_writer(None)
         # Settle descendants before closing sessions: on a clean finish a child
         # can still be mid-turn, and closing its session underneath it crashes it.
         if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.cancel_descendants(root_id)
+            await _guarded_await(
+                coordinator.cancel_descendants(root_id), suppress_exceptions=True
+            )
         for s in sessions_to_close:
-            with contextlib.suppress(Exception):
-                s.close()
+            _guarded_call(lambda s=s: s.close())
         if audit_failed:
             report_state = get_global_report_state()
             if report_state is not None:
-                with contextlib.suppress(Exception):
-                    report_state.record_audit_failure()
+                _guarded_call(report_state.record_audit_failure)
         # Recon: capture the gateway's observed traffic and run the engine's
         # deterministic coverage worker while the sandbox session + gateway
         # client are still live in the session cache — they exec through the
@@ -1233,35 +1289,28 @@ async def _run_scan(
         # torn down, not finished, and the worker's probe budget could run long.
         # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
         # for run_strix_scan.
-        try:
-            # These may be interrupted by task cancellation. Keep them inside the teardown
-            # boundary so a cancelled close or state flush cannot skip evidence retention and
-            # sandbox cleanup below.
-            if mcp_registry is not None:
-                with contextlib.suppress(Exception):
-                    await mcp_registry.close()
-            with contextlib.suppress(Exception):
-                await coordinator._maybe_snapshot()
-            if (
-                (audit_failed or (run_coverage_worker_on_exit and is_resume))
-                and scan_abnormal
-                and not scan_cancelled
-            ):
-                try:
-                    await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
-                except asyncio.CancelledError:
-                    if not audit_failed:
-                        raise
-            # A refused start sends nothing further, the coverage probes included.
-            if (
-                run_coverage_worker_on_exit
-                and not scan_cancelled
-                and not audit_failed
-                and pre_agent_error is None
-                and resume_ready
-                and not coordinator.operator_paused
-                and not (is_resume and scan_abnormal)
-            ):
+        if mcp_registry is not None:
+            await _guarded_await(mcp_registry.close(), suppress_exceptions=True)
+        await _guarded_await(coordinator._maybe_snapshot(), suppress_exceptions=True)
+        if (
+            (audit_failed or (run_coverage_worker_on_exit and is_resume))
+            and scan_abnormal
+            and not scan_cancelled
+        ):
+            await _guarded_await(
+                _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
+            )
+        # A refused start sends nothing further, the coverage probes included.
+        if (
+            run_coverage_worker_on_exit
+            and not scan_cancelled
+            and not audit_failed
+            and pre_agent_error is None
+            and resume_ready
+            and not coordinator.operator_paused
+            and not (is_resume and scan_abnormal)
+        ):
+            async def _coverage_with_deadline() -> None:
                 try:
                     await asyncio.wait_for(
                         _run_coverage_on_exit(
@@ -1281,50 +1330,39 @@ async def _run_scan(
                         _COVERAGE_DEADLINE_S,
                         scan_id,
                     )
-        finally:
-            # Recon uses this last live-session boundary to retain verified capture membership.
-            # It must run before every cleanup path, including cancellation and scan failure.
-            try:
-                if post_scan is not None:
-                    try:
-                        post_scan()
-                    except asyncio.CancelledError:
-                        # A retained phase must not leave its sandbox or heartbeat live when
-                        # cancellation lands in the synchronous evidence snapshot hook.
-                        scan_cancelled = True
-                        scan_abnormal = True
-                        raise
-                    except Exception:
-                        logger.exception("Post-scan hook failed for scan %s", scan_id)
-            finally:
-                # BaseException subclasses from post_scan (notably cancellation or an interrupt)
-                # still must tear down the final sandbox before they propagate.
-                if cleanup_on_exit:
-                    logger.info("Tearing down sandbox session for scan %s", scan_id)
-                    if audit_failed:
-                        await _cleanup_after_audit_failure(scan_id)
-                    else:
-                        await session_manager.cleanup(scan_id)
-                if not scan_cancelled:
-                    _save_stop_artifacts()
-                # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase
-                # that retains the sandbox keeps the heartbeat for the gap before the next phase, unless
-                # it ended abnormally: then nothing owns the sandbox and the reaper may take it.
-                if cleanup_on_exit:
-                    await heartbeat.stop()
-                elif scan_abnormal:
-                    # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
-                    # would reuse it without going near the reaper, and its heartbeat is gone.
-                    if audit_failed:
-                        await _cleanup_after_audit_failure(scan_id)
-                    else:
-                        with contextlib.suppress(Exception):
-                            await session_manager.cleanup(scan_id)
-                    await heartbeat.stop()
-                else:
-                    heartbeat.alive = None
-                logger.info("Strix scan %s done", scan_id)
-                teardown_logging()
+
+            await _guarded_await(
+                _coverage_with_deadline()
+            )
+
+        # Synchronous and guarded: a pending cancellation cannot prevent the live capture-client
+        # snapshot, and a hook failure cannot skip sandbox release.
+        if post_scan is not None:
+            _guarded_call(post_scan)
+
+        release_sandbox = cleanup_on_exit or scan_abnormal
+        if release_sandbox:
+            logger.info("Tearing down sandbox session for scan %s", scan_id)
+            cleanup = (
+                _cleanup_after_audit_failure(scan_id)
+                if audit_failed
+                else session_manager.cleanup(scan_id)
+            )
+            await _guarded_await(cleanup)
+        if not scan_cancelled:
+            _save_stop_artifacts()
+        # Last, so the sandbox looks live to the reaper through coverage and teardown.
+        if release_sandbox:
+            await _guarded_await(heartbeat.stop())
+        else:
+            heartbeat.alive = None
+        logger.info("Strix scan %s done", scan_id)
+        _guarded_call(teardown_logging)
+
+        # An incoming scan/audit exception is already being unwound and remains primary. Only a
+        # teardown-originated first exception needs to be raised explicitly here.
+        if incoming_exc is None and primary_exc is not None:
+            raise primary_exc
 
 
 def _ensure_engine_on_path() -> None:

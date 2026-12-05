@@ -19,6 +19,7 @@ from strix.core.hooks import BudgetExceededError
 from strix.core.interception import AuditUnavailableError
 from strix.report.state import ReportState
 from strix.runtime import session_manager
+from strix.tools.mcp import McpRegistry
 
 
 _wiring: Any = importlib.import_module("tests.test_runner_mcp")
@@ -667,28 +668,41 @@ def test_audit_failure_captures_passive_traffic_without_active_coverage(
 def test_cancellation_during_passive_capture_preserves_audit_failure(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    order: list[str] = []
+
     async def fail_loop(**_kwargs: Any) -> None:
         raise AuditUnavailableError("audit unavailable")
 
     async def cancel_capture(*_args: Any, **_kwargs: Any) -> None:
         seen["traffic_captured"] = True
+        order.append("passive_capture")
         task = asyncio.current_task()
         assert task is not None
         task.cancel()
         await asyncio.sleep(0)
 
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
     monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
     monkeypatch.setattr(runner, "_capture_gateway_coverage", cancel_capture)
-    monkeypatch.setattr(runner._SandboxHeartbeat, "start", lambda *_args: None)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
     with pytest.raises(AuditUnavailableError, match="audit unavailable"):
-        _scan(None, run_coverage_worker_on_exit=True)
+        _scan(
+            None,
+            run_coverage_worker_on_exit=True,
+            post_scan=lambda: order.append("snapshot"),
+        )
     assert seen["traffic_captured"]
     assert not seen.get("coverage_ran")
+    assert order == ["passive_capture", "snapshot", "cleanup"]
+    assert seen["bundle"]["_heartbeat"].stopped
 
 
 def test_post_scan_runs_before_cleanup_when_scan_fails(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert seen["bundle"]
     order: list[str] = []
 
     async def fail_loop(**_kwargs: Any) -> None:
@@ -707,6 +721,7 @@ def test_post_scan_runs_before_cleanup_when_scan_fails(
 def test_cancellation_during_coverage_snapshots_then_cleans_up(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert seen["bundle"]
     order: list[str] = []
 
     async def cancel_coverage(*_args: Any, **_kwargs: Any) -> None:
@@ -733,7 +748,7 @@ def test_cancellation_during_coverage_snapshots_then_cleans_up(
 def test_cancellation_before_coverage_still_snapshots_and_cleans_up(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cancel_at: str
 ) -> None:
-    from strix.tools.mcp import McpRegistry
+    assert seen["bundle"]
 
     order: list[str] = []
 
@@ -777,6 +792,89 @@ def test_post_scan_cancellation_still_cleans_up(
     with pytest.raises(asyncio.CancelledError):
         _scan(None, cleanup_on_exit=False, post_scan=cancel_snapshot)
     assert order == ["snapshot", "cleanup"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+@pytest.mark.parametrize(
+    "cancel_at",
+    ["cancel_descendants", "mcp_close", "coordinator_snapshot", "coverage", "cleanup", "heartbeat"],
+)
+def test_every_teardown_await_settles_after_cancellation(  # noqa: PLR0915 - await matrix
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch, cancel_at: str
+) -> None:
+
+    order: list[str] = []
+    coordinator = AgentCoordinator()
+
+    async def cancel(name: str) -> None:
+        order.append(name)
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await asyncio.sleep(0)
+
+    original_cancel_descendants = coordinator.cancel_descendants
+    descendant_calls = 0
+
+    async def cancel_descendants(agent_id: str) -> None:
+        nonlocal descendant_calls
+        descendant_calls += 1
+        if cancel_at == "cancel_descendants" and descendant_calls == 3:
+            await cancel("cancel_descendants")
+            return
+        await original_cancel_descendants(agent_id)
+
+    original_close = McpRegistry.close
+
+    async def close(registry: McpRegistry) -> None:
+        if cancel_at == "mcp_close":
+            await cancel("mcp_close")
+            return
+        await original_close(registry)
+
+    original_snapshot = coordinator._maybe_snapshot
+
+    async def snapshot() -> None:
+        if cancel_at == "coordinator_snapshot":
+            await cancel("coordinator_snapshot")
+            return
+        await original_snapshot()
+
+    async def coverage(*_args: Any, **_kwargs: Any) -> None:
+        if cancel_at == "coverage":
+            await cancel("coverage")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+        if cancel_at == "cleanup":
+            await cancel("cleanup_cancel")
+
+    original_heartbeat_stop = runner._SandboxHeartbeat.stop
+
+    async def heartbeat_stop(heartbeat: Any) -> None:
+        order.append("heartbeat")
+        await original_heartbeat_stop(heartbeat)
+        if cancel_at == "heartbeat":
+            await cancel("heartbeat_cancel")
+
+    monkeypatch.setattr(coordinator, "cancel_descendants", cancel_descendants)
+    monkeypatch.setattr(McpRegistry, "close", close)
+    monkeypatch.setattr(coordinator, "_maybe_snapshot", snapshot)
+    monkeypatch.setattr(runner, "_run_coverage_on_exit", coverage)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "stop", heartbeat_stop)
+
+    with pytest.raises(asyncio.CancelledError):
+        _scan(
+            None,
+            coordinator=coordinator,
+            run_coverage_worker_on_exit=True,
+            post_scan=lambda: order.append("snapshot"),
+        )
+
+    assert "snapshot" in order
+    assert "cleanup" in order
+    assert "heartbeat" in order
     assert seen["bundle"]["_heartbeat"].stopped
 
 
