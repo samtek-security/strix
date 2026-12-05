@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.core.agents import AgentCoordinator
 from strix.report.coverage import build_coverage_document
 from strix.report.state import set_global_report_state
 from strix.tools.coverage.tools import (
@@ -118,17 +119,15 @@ async def _finish(*, scan_targets: list[str] | None = None) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_finish_refuses_missing_record_and_keeps_worker_running() -> None:
+async def test_unfinished_discovery_becomes_gap_and_finish_succeeds() -> None:
     result = await _finish()
 
-    assert result["success"] is False
-    assert result["scan_completed"] is False
-    assert result["missing_discovery"] == {
-        "https://app.example.test": [
-            "discovery record is missing for https://app.example.test"
-        ]
-    }
-    assert "Continue discovery" in result["error"]
+    assert result["success"] is True
+    assert result["scan_completed"] is True
+    entry = get_coverage_entries()[0]
+    assert entry["surface"] == "route-space discovery: https://app.example.test"
+    assert entry["outcome"] == "needs_follow_up"
+    assert entry["evidence"] == "Discovery evidence was incomplete when the report was finalized."
 
 
 @pytest.mark.asyncio
@@ -150,7 +149,7 @@ async def test_source_only_scan_does_not_require_route_discovery() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reopened_discovery_record_blocks_finish() -> None:
+async def test_reopened_discovery_record_remains_a_gap_while_finish_succeeds() -> None:
     recorded = _record_discovery_impl(**_complete())
     assert recorded["success"] is True
     updated = _update_impl(
@@ -164,13 +163,9 @@ async def test_reopened_discovery_record_blocks_finish() -> None:
 
     result = await _finish()
 
-    assert result["success"] is False
-    assert result["scan_completed"] is False
-    assert result["missing_discovery"] == {
-        "https://app.example.test": [
-            "discovery completeness is still marked needs_follow_up"
-        ]
-    }
+    assert result["success"] is True
+    assert result["scan_completed"] is True
+    assert get_coverage_entries()[0]["outcome"] == "needs_follow_up"
 
 
 @pytest.mark.asyncio
@@ -223,7 +218,7 @@ async def test_scope_limited_review_finishes_without_exhaustion_claim() -> None:
 
     assert result["success"] is True
     entry = get_coverage_entries()[0]
-    assert entry["outcome"] == "not_applicable"
+    assert entry["outcome"] == "needs_follow_up"
     assert entry["evidence"] == "Route enumeration was outside the user-authorized scope."
     assert "discovery" not in entry
 
@@ -236,8 +231,38 @@ async def test_each_http_target_requires_its_own_discovery_record() -> None:
         scan_targets=["https://app.example.test", "https://admin.example.test"]
     )
 
-    assert result["success"] is False
-    assert list(result["missing_discovery"]) == ["https://admin.example.test"]
+    assert result["success"] is True
+    gaps = [entry for entry in get_coverage_entries() if entry["outcome"] == "needs_follow_up"]
+    assert [entry["surface"] for entry in gaps] == [
+        "route-space discovery: https://admin.example.test"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reserve_stopped_discovery_becomes_gap_and_finish_succeeds() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root Agent", parent_id=None)
+    await coordinator.claim_reserve_notification()
+    ctx = ToolContext(
+        context={
+            "agent_id": "root",
+            "parent_id": None,
+            "coordinator": coordinator,
+            "coverage_tools": True,
+            "scan_targets": ["https://app.example.test"],
+        },
+        tool_name="finish_scan",
+        tool_call_id="call-reserve",
+        tool_arguments=_FINISH_ARGS,
+    )
+
+    result = json.loads(await finish_scan.on_invoke_tool(ctx, _FINISH_ARGS))
+
+    assert result["success"] is True
+    assert result["scan_completed"] is True
+    entry = get_coverage_entries()[0]
+    assert entry["outcome"] == "needs_follow_up"
+    assert entry["evidence"] == "Discovery remained incomplete when the reporting reserve began."
 
 
 def test_reopened_record_accepts_corrected_discovery_and_keeps_history() -> None:

@@ -45,4 +45,4 @@ def test_live_discovery_instruction_only_appears_for_http_scope() -> None:
     assert _SCOPE_LIMITED not in source_only
     assert _SCOPE_LIMITED in http
     assert http.index(_SCOPE_LIMITED) < http.index(_DISCOVERY)
-    assert "`discovery_out_of_scope`" in http
+    assert "discovery_out_of_scope" in http

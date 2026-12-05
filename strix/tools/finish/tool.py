@@ -48,6 +48,51 @@ def _documented_discovery_gaps(
     return gaps
 
 
+def _record_incomplete_discovery(
+    *,
+    inner: dict[str, Any],
+    coordinator: AgentCoordinator | None,
+    agent_id: Any,
+    discovery_gaps: list[str] | None,
+    discovery_out_of_scope: list[str] | None,
+) -> None:
+    """Publish one gap for each HTTP target without complete discovery evidence."""
+    targets = _http_targets(inner)
+    if inner.get("coverage_tools") is not True or not targets:
+        return
+
+    from strix.tools.coverage.tools import _record_impl, discovery_completeness_errors
+
+    missing = {
+        target: discovery_completeness_errors(target)
+        for target in targets
+        if discovery_completeness_errors(target)
+    }
+    gaps = _documented_discovery_gaps(missing, discovery_gaps)
+    out_of_scope = {
+        target.strip()
+        for target in discovery_out_of_scope or []
+        if target.strip() in missing
+    }
+    for target in missing:
+        if target in out_of_scope:
+            evidence = "Route enumeration was outside the user-authorized scope."
+        elif target in gaps:
+            evidence = gaps[target]
+        elif coordinator is not None and coordinator.reserve_stopped:
+            evidence = "Discovery remained incomplete when the reporting reserve began."
+        else:
+            evidence = "Discovery evidence was incomplete when the report was finalized."
+        _record_impl(
+            surface=f"route-space discovery: {target}",
+            risk_area="discovery completeness",
+            outcome="needs_follow_up",
+            evidence=evidence,
+            agent_id=str(agent_id) if agent_id is not None else None,
+            agent_name="Root Agent",
+        )
+
+
 def _do_finish(
     *,
     parent_id: str | None,
@@ -373,7 +418,7 @@ async def finish_scan(
             remained unavailable; each entry is published as an unresolved gap and does not
             support a route-space exhaustion claim.
         discovery_out_of_scope: Exact authorized HTTP targets for which the user's scope forbids
-            route enumeration. Each is published as not applicable and does not support a
+            route enumeration. Each is published as an unresolved gap and does not support a
             route-space exhaustion claim.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
@@ -402,58 +447,14 @@ async def finish_scan(
             default=str,
         )
 
-    if inner.get("coverage_tools") is True and parent_id is None and _http_targets(inner):
-        from strix.tools.coverage.tools import discovery_completeness_errors
-
-        missing = {
-            target: discovery_completeness_errors(target)
-            for target in _http_targets(inner)
-            if discovery_completeness_errors(target)
-        }
-        gaps = _documented_discovery_gaps(missing, discovery_gaps)
-        out_of_scope = {
-            target.strip()
-            for target in discovery_out_of_scope or []
-            if target.strip() in missing
-        }
-        undocumented = {
-            target: errors
-            for target, errors in missing.items()
-            if target not in gaps and target not in out_of_scope
-        }
-        if undocumented:
-            return json.dumps(
-                {
-                    "success": False,
-                    "scan_completed": False,
-                    "error": (
-                        "Cannot declare the route space exhausted until discovery completeness "
-                        "is recorded. Continue discovery within the remaining budget, then call "
-                        "record_discovery."
-                    ),
-                    "missing_discovery": undocumented,
-                },
-                ensure_ascii=False,
-                default=str,
-            )
-        if missing:
-            from strix.tools.coverage.tools import _record_impl
-
-            for target in missing:
-                if target in out_of_scope:
-                    outcome = "not_applicable"
-                    evidence = "Route enumeration was outside the user-authorized scope."
-                else:
-                    outcome = "needs_follow_up"
-                    evidence = gaps[target]
-                _record_impl(
-                    surface=f"route-space discovery: {target}",
-                    risk_area="discovery completeness",
-                    outcome=outcome,
-                    evidence=evidence,
-                    agent_id=str(me) if me is not None else None,
-                    agent_name="Root Agent",
-                )
+    if parent_id is None:
+        _record_incomplete_discovery(
+            inner=inner,
+            coordinator=coordinator,
+            agent_id=me,
+            discovery_gaps=discovery_gaps,
+            discovery_out_of_scope=discovery_out_of_scope,
+        )
 
     result = await asyncio.to_thread(
         _do_finish,
