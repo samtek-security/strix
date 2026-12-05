@@ -29,10 +29,13 @@ logger = logging.getLogger(__name__)
 
 _MAX_IDENTIFIER_CHARS = 200
 _MAX_HINT_CHARS = 500
-_CREDENTIAL_BLOCK_RE = re.compile(r"<credential\b[^>]*>(.*?)</credential\s*>", re.I | re.S)
+_CREDENTIAL_BLOCK_RE = re.compile(
+    r"<credential\b(?![^>]*?/\s*>)[^>]*>(.*?)</credential\s*>", re.I | re.S
+)
 _USERNAME_RE = re.compile(r"<username>\s*([^<\s][^<]*?)\s*</username>", re.I)
 _CREATED_RE = re.compile(
-    r"\bHTTP(?:/\d+(?:\.\d+)?|\s+status(?:\s+code)?\s*[:=]?|\s+)\s*201\b",
+    r"(?:\bHTTP(?:/\d+(?:\.\d+)?|\s+status(?:\s+code)?\s*[:=]?|\s+)\s*201\b"
+    r"|(?m:^[ \t]*201[ \t]+Created[ \t]*$))",
     re.I,
 )
 _REGISTRATION_REMINDER = (
