@@ -1043,6 +1043,97 @@ def test_a_stopped_run_exports_the_unrecorded_target_to_sarif(tmp_path: Path) ->
     assert f"No discovery evidence was recorded for {_OTHER}." in derived["message"]["text"]
 
 
+# --- an invalid record reads the same in every artifact -------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_the_report_gives_the_validation_error_not_the_stale_claim(
+    tmp_path: Path,
+) -> None:
+    _hydrate(tmp_path, _stored_checklist(wordlist_entries=3))
+
+    result = await _finish()
+
+    assert result["success"] is True
+    report = next(tmp_path.rglob("penetration_test_report.md")).read_text(encoding="utf-8")
+    assert "claims completion but does not support it" in report
+    assert "wordlist_entries must be at least 50" in report
+    # Its stored evidence said the checklist was completed, which is the one
+    # line that must not appear under the limitations.
+    limitations = report.split("## Route discovery limitations", 1)[1]
+    assert "Discovery checklist completed" not in limitations
+
+
+def test_an_invalid_record_is_exported_to_sarif_as_an_open_result(tmp_path: Path) -> None:
+    _hydrate(tmp_path, _stored_checklist(method_matrix=[]))
+    document = _document(_TARGET)
+
+    results = _coverage_results(tmp_path, document)
+    result = next(
+        item for item in results if item["properties"]["strix"]["surface"].endswith(_TARGET)
+    )
+    properties = result["properties"]["strix"]
+
+    # One result, not an informational row beside a derived open one.
+    assert len(results) == 1
+    assert result["kind"] == "open"
+    assert properties["coverage_outcome"] == "discovery_incomplete"
+    assert properties["ledger_outcome"] == "no_issue_found"
+    assert "claims completion but does not support it" in result["message"]["text"]
+
+
+def test_a_class_skip_a_later_review_covered_leaves_the_histogram() -> None:
+    assert (
+        _record_impl(
+            surface="class-skip",
+            risk_area="sqli",
+            outcome="needs_follow_up",
+            evidence="self_reported_budget_exhausted",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+    assert (
+        _record_impl(
+            surface="GET /search?q",
+            risk_area="sqli",
+            outcome="no_issue_found",
+            evidence="Parameterized queries on every reachable path.",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+
+    document = _document()
+
+    # The follow-up is gone from the open items, so counting it here would make
+    # the summary disagree with the report.
+    assert document["gaps"] == []
+    assert document["summary"]["outcomes"] == {"no_issue_found": 1}
+
+
+def test_an_unresolved_class_skip_stays_in_the_histogram() -> None:
+    assert (
+        _record_impl(
+            surface="class-skip",
+            risk_area="sqli",
+            outcome="needs_follow_up",
+            evidence="self_reported_budget_exhausted",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+
+    document = _document()
+
+    assert [gap["kind"] for gap in document["gaps"]] == ["needs_follow_up"]
+    assert document["summary"]["outcomes"] == {"needs_follow_up": 1}
+
+
 # --- declarations are matched exactly ------------------------------------
 
 

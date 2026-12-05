@@ -340,31 +340,57 @@ def _silent_agent_gaps(
     return gaps
 
 
+def _superseded_class_skip(
+    entry: dict[str, Any], entries: list[dict[str, Any]], reports: list[dict[str, Any]]
+) -> bool:
+    """Whether a later review, or a filed finding, already covered this skipped class."""
+    key = entry.get("risk_area")
+    reason = entry.get("evidence")
+    if not isinstance(key, str) or not isinstance(reason, str):
+        return False
+    if key not in CLASS_CATALOG or reason not in {
+        "self_reported_budget_exhausted",
+        "self_reported_agent_not_reached",
+        "self_reported_offline_advisory_unavailable",
+    }:
+        return False
+    if reason == "self_reported_offline_advisory_unavailable" and key != "dependency":
+        return False
+    if key in {catalog_class_key(report.get("class_key")) for report in reports}:
+        return True
+    reviewed = [
+        review
+        for review in entries
+        if not _is_class_skip(review) and not is_discovery_entry(review)
+    ]
+    return any(key in classes_for_row(review) for review in reviewed)
+
+
+def _assessed_entries(
+    entries: list[dict[str, Any]], reports: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The security surfaces the outcome histogram counts.
+
+    Discovery bookkeeping leaves it, because it assesses no security surface.
+    A class skip that a later review covered leaves it too: the unresolved-gap
+    list drops that follow-up and SARIF omits its open result, so counting it
+    here would make the summary disagree with the report's own open items.
+    """
+    return [
+        entry
+        for entry in entries
+        if not is_discovery_entry(entry)
+        and not (_is_class_skip(entry) and _superseded_class_skip(entry, entries, reports))
+    ]
+
+
 def _unresolved_gaps(
     entries: list[dict[str, Any]], reports: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Ledger rows the agents themselves left open."""
-    reviewed = [
-        entry for entry in entries if not _is_class_skip(entry) and not is_discovery_entry(entry)
-    ]
-    report_classes = {catalog_class_key(report.get("class_key")) for report in reports}
 
     def superseded(entry: dict[str, Any]) -> bool:
-        key = entry.get("risk_area")
-        reason = entry.get("evidence")
-        if not isinstance(key, str) or not isinstance(reason, str):
-            return False
-        if key not in CLASS_CATALOG or reason not in {
-            "self_reported_budget_exhausted",
-            "self_reported_agent_not_reached",
-            "self_reported_offline_advisory_unavailable",
-        }:
-            return False
-        if reason == "self_reported_offline_advisory_unavailable" and key != "dependency":
-            return False
-        if key in report_classes:
-            return True
-        return any(key in classes_for_row(review) for review in reviewed)
+        return _superseded_class_skip(entry, entries, reports)
 
     return [
         {
@@ -534,10 +560,7 @@ def build_coverage_document(
     reviewed = [
         entry for entry in entries if not _is_class_skip(entry) and not is_discovery_entry(entry)
     ]
-    # The histogram keeps counting class skips, which are a real outcome a reader
-    # has to see. Only discovery bookkeeping leaves it, because it assesses no
-    # security surface and ``finish_scan`` does not count it either.
-    assessed = [entry for entry in entries if not is_discovery_entry(entry)]
+    assessed = _assessed_entries(entries, list(vulnerability_reports))
     discovery = [
         state_from_entries(entries, target) for target in _authorized_http_targets(run_record)
     ]

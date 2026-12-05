@@ -547,7 +547,11 @@ def _write_discovery_gap_locked(
     # checklist here either.
     previous_state = state_from_entries([row], target)
     previous_status = str(previous_state["status"])
-    previous_reason = str(row.get("evidence", ""))
+    # The validated detail, for the same reason as the status. A record that
+    # claims completion without supporting it still carries "Discovery
+    # checklist completed" as its evidence, and keeping that would publish it
+    # under the report's route discovery limitations.
+    previous_reason = str(previous_state["detail"])
     conflict = (
         SCOPE_CONFLICT
         if status == "out_of_scope" and recorded_enumeration(row)
