@@ -72,8 +72,14 @@ For every candidate field:
 1. Record a known-match value and a known-no-match value.
 2. Keep method, authentication, sibling fields, pagination, and ordering fixed.
 3. Compare returned object identities and authorization boundaries, not only status or response length.
-4. Repeat requests when data, timing, or ordering can vary.
-5. Preserve the raw request. High-level serializers may quote, normalize, or collapse the representation being tested.
+4. Repeat requests only where the operation is read-only, or against a disposable fixture the
+   user approved for it. An export, a saved search, a background job, or anything else that
+   enqueues or changes work can do real work on every replay, so establish variance for
+   those by reading the source instead.
+5. Preserve the tested field's wire representation, because high-level serializers may quote,
+   normalize, or collapse what is being tested. Redact credentials and unrelated personal
+   data first: on an authenticated endpoint a whole raw request copies the bearer token or
+   session cookie into the evidence.
 
 Test the field itself. A payload in a sibling field does not clear the original sink. Standalone quotes or metacharacters are discovery signals, not sufficient negative tests.
 
@@ -117,7 +123,11 @@ A confirmed finding should include:
 
 1. A normal known-match baseline.
 2. A normal known-no-match baseline.
-3. A broadening expression with a stable unauthorized result.
+3. A broadening expression with a stable differential. Source evidence that the input is built
+   into the expression is enough on its own: an independent authorization check can still
+   restrict every record returned, and requiring an unauthorized result would either
+   suppress a real finding or invite reaching past the approved scope. Assess authorization
+   impact separately, and only against approved fixtures.
 4. A paired narrowing or contradictory expression.
 5. Repetition showing the differential is deterministic.
 6. Evidence of the affected objects, boundary, and business impact.
