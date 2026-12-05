@@ -68,9 +68,10 @@ def test_kind_scopes_identifiers_and_short_alphabetic_ids_are_valid(tmp_path: Pa
 def test_provisioned_account_is_exclusive_until_release(tmp_path: Path) -> None:
     _fresh(tmp_path)
     instructions = """
+    <credential/>
+    <username>not-granted@example.com</username>
     <credential><username>qa-one@example.com</username></credential>
     <credential><username>qa-two@example.com</username></credential>
-    Example request: <username>not-granted@example.com</username>
     """
     assert registry.seed_provisioned_accounts(instructions) == 2
     first = registry.claim_provisioned_account("a1")
@@ -156,7 +157,7 @@ def test_persistence_failure_rolls_back_and_allows_retry(tmp_path: Path, monkeyp
 
 
 def test_creation_reminder_requires_http_status_context() -> None:
-    for output in ("HTTP/1.1 201 Created", "HTTP status: 201"):
+    for output in ("HTTP/1.1 201 Created", "HTTP status: 201", "201 Created"):
         assert "register_test_object" in registry.with_registration_reminder(output)
     for output in ("201 files", "job status 201", "host 10.0.2.201 up"):
         assert registry.with_registration_reminder(output) == output
