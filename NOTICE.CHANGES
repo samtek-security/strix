@@ -38,6 +38,9 @@ Material classes of change (not an exhaustive git path list):
   get one changed retry and then fail: llm/turn_retry.py. A stream that stalls
   after partial output fails the turn, counted, and is not sent again. A reply
   whose stream stays open after its terminal event is logged as the reply.
+- Test-object ownership registry and provisioned-account seeding, derived from
+  upstream Strix's Apache-2.0 implementation and extended with per-specialist
+  account leases and cleanup hints.
 - Recon scan entrypoint: core/runner.py adds run_recon_scan, a superset of
   upstream's run_strix_scan that threads the trusted-egress gateway policy into
   the sandbox and runs the engine's deterministic coverage worker before

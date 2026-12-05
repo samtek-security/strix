@@ -346,6 +346,7 @@ def child_initial_input(
     parent_id: str,
     task: str,
     parent_history: list[Any],
+    provisioned_account: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build the initial input for a child agent as a single user message.
 
@@ -373,5 +374,11 @@ def child_initial_input(
         "Maintain your own identity. Call agent_finish when your task "
         "is complete.",
     )
+    if provisioned_account:
+        parts.append(
+            "Provisioned account assigned exclusively to this specialist: "
+            f"{provisioned_account}. Use only this provisioned login; do not create or "
+            "reuse another specialist's account."
+        )
     parts.append(task)
     return [{"role": "user", "content": "\n\n".join(parts)}]
