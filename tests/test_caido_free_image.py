@@ -4,6 +4,7 @@ anything of it is left."""
 from __future__ import annotations
 
 import gzip
+import os
 import re
 import shutil
 import subprocess
@@ -186,6 +187,45 @@ def test_a_notice_symlink_out_of_the_root_fails_the_audit(tree):
     result = _run(tree)
     assert result.returncode == 2
     assert "could not read" in result.stderr
+
+
+def test_a_notice_symlink_into_a_sibling_directory_sharing_the_roots_name_fails(tree):
+    """A target like /tmp/x/image-extra/NOTICE shares the literal string prefix of root
+    /tmp/x/image without being inside it; the boundary check must require a following slash."""
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    sibling = tree.parent / (tree.name + "-extra")
+    sibling.mkdir()
+    (sibling / "NOTICE").write_text("Terms include Caido marks.\n")
+    (docs / "NOTICE").symlink_to(sibling / "NOTICE")
+    result = _run(tree)
+    assert result.returncode == 2
+    assert "could not read" in result.stderr
+
+
+def test_an_unreadable_notice_fails_the_audit_rather_than_passing_silently(tree):
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    notice = docs / "LICENSE"
+    notice.write_text("Terms include Caido marks.\n")
+    notice.chmod(0)
+    try:
+        if os.access(notice, os.R_OK):
+            pytest.skip("running as a user that can still read a chmod 0 file (e.g. root)")
+        result = _run(tree)
+        assert result.returncode == 2
+        assert "could not read" in result.stderr
+    finally:
+        notice.chmod(0o644)
+
+
+def test_a_newline_in_a_notice_path_fails_the_audit(tree):
+    docs = tree / "usr/share/doc/trivy"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "LICENSE\nEXTRA").write_text("Terms include Caido marks.\n")
+    result = _run(tree)
+    assert result.returncode == 2
+    assert "newline" in result.stderr
 
 
 def test_a_dangling_notice_symlink_is_skipped_not_a_failure(tree):

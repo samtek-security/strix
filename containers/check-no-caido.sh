@@ -19,6 +19,13 @@ hits="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mn
 [ -z "$hits" ] || add "paths named for Caido:
 $hits"
 
+# A newline in a path name would split one entry into two in every loop below, so neither half
+# identifies the real file; reject it up front, as check-notices.sh does.
+bad="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
+    -o -name "*
+*" -print -quit 2>/dev/null)"
+[ -z "$bad" ] || { echo "check-no-caido: a path has a newline in its name" >&2; exit 2; }
+
 # Debian packages and pip distributions, by their own metadata.
 if [ -r var/lib/dpkg/status ]; then
     pkgs="$(awk 'tolower($1) == "package:" && tolower($2) ~ /caido/ { print $2 }' var/lib/dpkg/status)"
@@ -47,10 +54,16 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
         if [ -L "$p" ]; then
             t=$(readlink -f "$p" 2>/dev/null) || { printf '%s\n' ""; continue; }
             # A prefix test, not a case glob: with root "/" the pattern "$PWD"/* would
-            # double the slash and never match.
-            [ "$t" != "${t#"$PWD"}" ] || exit 9
-            p=${t#"$PWD"}
-            p=${p#/}
+            # double the slash and never match. The stripped remainder must be empty (the
+            # root itself) or start with a slash, or a sibling directory sharing the root's
+            # name as a prefix (/tmp/image-backup for root /tmp/image) would pass too.
+            rest=${t#"$PWD"}
+            case "$rest" in
+                "$t") exit 9 ;;  # $PWD was not a prefix of $t at all
+                ""|/*) ;;
+                *) exit 9 ;;
+            esac
+            p=${rest#/}
             [ -f "$p" ] || { printf '%s\n' ""; continue; }
         fi
         case "$p" in
@@ -63,12 +76,16 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
                 # Text whatever its encoding: UTF-8, or Latin-1, which old copyright files use.
                 # grep -a reads bytes, so an accented Latin-1 notice naming Caido is found. A file
                 # with a NUL byte is binary and skipped. A read error is an audit failure.
-                if awk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null; then
+                awk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null
+                ask=$?
+                if [ "$ask" -eq 0 ]; then
                     if grep -aiq caido "$p" 2>/dev/null; then printf '%s\n' "$p"
                     elif [ $? -eq 1 ]; then printf '%s\n' ""
                     else exit 9; fi
-                else
+                elif [ "$ask" -eq 9 ]; then
                     printf '%s\n' ""
+                else
+                    exit 9
                 fi
                 ;;
         esac

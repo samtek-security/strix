@@ -195,6 +195,7 @@ if [ "$caido" = 0 ]; then
   # Run detached and poll: an entrypoint that keeps running would otherwise hang this check on the
   # very regression it exists to report.
   id="$(docker run -d "${limits[@]}" "$image")" || { echo "FAIL  entrypoint could not start"; status=1; exit $status; }
+  ids+=("$id")
   rc=""
   for _ in $(seq 1 30); do
     state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$id" 2>/dev/null)" || state=""
@@ -210,7 +211,6 @@ if [ "$caido" = 0 ]; then
   elif [ "$rc" = 2 ] && grep -qF "has no Caido" <<<"$out"; then echo "ok    entrypoint refuses without Caido"
   else echo "FAIL  entrypoint did not refuse cleanly (exit $rc): $(tail -n1 <<<"$out")"; status=1
   fi
-  docker rm -f "$id" >/dev/null 2>&1
   exit $status
 fi
 boot stock none || status=1
