@@ -199,6 +199,7 @@ async def finish_scan(
     technical_analysis: str,
     recommendations: str,
     discovery_gaps: list[str] | None = None,
+    discovery_out_of_scope: list[str] | None = None,
 ) -> str:
     """Finalize the scan — persist the customer-facing report.
 
@@ -371,6 +372,9 @@ async def finish_scan(
             exact authorized target followed by a colon and the reason. Use only when a target
             remained unavailable; each entry is published as an unresolved gap and does not
             support a route-space exhaustion claim.
+        discovery_out_of_scope: Exact authorized HTTP targets for which the user's scope forbids
+            route enumeration. Each is published as not applicable and does not support a
+            route-space exhaustion claim.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(inner)
@@ -407,7 +411,16 @@ async def finish_scan(
             if discovery_completeness_errors(target)
         }
         gaps = _documented_discovery_gaps(missing, discovery_gaps)
-        undocumented = {target: errors for target, errors in missing.items() if target not in gaps}
+        out_of_scope = {
+            target.strip()
+            for target in discovery_out_of_scope or []
+            if target.strip() in missing
+        }
+        undocumented = {
+            target: errors
+            for target, errors in missing.items()
+            if target not in gaps and target not in out_of_scope
+        }
         if undocumented:
             return json.dumps(
                 {
@@ -427,11 +440,17 @@ async def finish_scan(
             from strix.tools.coverage.tools import _record_impl
 
             for target in missing:
+                if target in out_of_scope:
+                    outcome = "not_applicable"
+                    evidence = "Route enumeration was outside the user-authorized scope."
+                else:
+                    outcome = "needs_follow_up"
+                    evidence = gaps[target]
                 _record_impl(
                     surface=f"route-space discovery: {target}",
                     risk_area="discovery completeness",
-                    outcome="needs_follow_up",
-                    evidence=gaps[target],
+                    outcome=outcome,
+                    evidence=evidence,
                     agent_id=str(me) if me is not None else None,
                     agent_name="Root Agent",
                 )

@@ -204,6 +204,31 @@ async def _finish_with_gaps(discovery_gaps: list[str]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_scope_limited_review_finishes_without_exhaustion_claim() -> None:
+    ctx = ToolContext(
+        context={
+            "agent_id": "root",
+            "parent_id": None,
+            "coverage_tools": True,
+            "scan_targets": ["https://app.example.test/authorized-endpoint"],
+        },
+        tool_name="finish_scan",
+        tool_call_id="call-scope-limited",
+        tool_arguments=_FINISH_ARGS,
+    )
+    args = json.loads(_FINISH_ARGS)
+    args["discovery_out_of_scope"] = ["https://app.example.test/authorized-endpoint"]
+
+    result = json.loads(await finish_scan.on_invoke_tool(ctx, json.dumps(args)))
+
+    assert result["success"] is True
+    entry = get_coverage_entries()[0]
+    assert entry["outcome"] == "not_applicable"
+    assert entry["evidence"] == "Route enumeration was outside the user-authorized scope."
+    assert "discovery" not in entry
+
+
+@pytest.mark.asyncio
 async def test_each_http_target_requires_its_own_discovery_record() -> None:
     assert _record_discovery_impl(**_complete())["success"] is True
 
