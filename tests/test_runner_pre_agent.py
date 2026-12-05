@@ -1110,10 +1110,10 @@ def quick_teardown_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("quick_teardown_deadline")
-def test_a_hung_best_effort_step_is_abandoned_at_its_deadline(
+def test_a_hung_step_before_the_snapshot_is_abandoned_and_fails_the_phase(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A step that never finishes must not hold the scan open past the snapshot."""
+    """A step that never finishes must not cost the snapshot, or keep the sandbox."""
     order: list[str] = []
 
     async def never_closes(_registry: McpRegistry) -> None:
@@ -1126,21 +1126,26 @@ def test_a_hung_best_effort_step_is_abandoned_at_its_deadline(
     monkeypatch.setattr(McpRegistry, "close", never_closes)
     monkeypatch.setattr(session_manager, "cleanup", cleanup)
 
-    _scan(None, post_scan=lambda: order.append("snapshot"))
+    # cleanup_on_exit=False: the abandoned step may still be working inside the sandbox, so
+    # the phase is abnormal and the sandbox is released rather than kept for the next phase.
+    with pytest.raises(TimeoutError, match="did not finish within"):
+        _scan(None, cleanup_on_exit=False, post_scan=lambda: order.append("snapshot"))
 
     assert order == ["mcp_close_started", "snapshot", "cleanup"]
     assert seen["bundle"]["_heartbeat"].stopped
 
 
 @pytest.mark.usefixtures("quick_teardown_deadline")
-def test_a_hung_sandbox_release_is_reported_after_its_deadline(
+def test_the_sandbox_release_is_waited_out_rather_than_abandoned(
     seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A deadline on the release would hand a half-deleted sandbox back to the reaper."""
     order: list[str] = []
 
-    async def never_cleans(*_args: Any, **_kwargs: Any) -> None:
-        order.append("cleanup_started")
-        await asyncio.Event().wait()
+    async def slow_cleanup(*_args: Any, **_kwargs: Any) -> None:
+        # Far past the step deadline this fixture sets for the steps that have one.
+        await asyncio.sleep(0.2)
+        order.append("cleanup_finished")
 
     original_heartbeat_stop = runner._SandboxHeartbeat.stop
 
@@ -1148,13 +1153,12 @@ def test_a_hung_sandbox_release_is_reported_after_its_deadline(
         order.append("heartbeat")
         await original_heartbeat_stop(heartbeat)
 
-    monkeypatch.setattr(session_manager, "cleanup", never_cleans)
+    monkeypatch.setattr(session_manager, "cleanup", slow_cleanup)
     monkeypatch.setattr(runner._SandboxHeartbeat, "stop", heartbeat_stop)
 
-    with pytest.raises(TimeoutError, match="did not finish within"):
-        _scan(None, post_scan=lambda: order.append("snapshot"))
+    _scan(None, post_scan=lambda: order.append("snapshot"))
 
-    assert order == ["snapshot", "cleanup_started", "heartbeat"]
+    assert order == ["snapshot", "cleanup_finished", "heartbeat"]
     assert seen["bundle"]["_heartbeat"].stopped
 
 
