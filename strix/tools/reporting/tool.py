@@ -469,6 +469,18 @@ async def _revalidate_proof(  # noqa: PLR0911
     report = _stored_report(report_id)
     if report is None or report.get("proof_status") != "exploited":
         return {}
+    _, revised_cwe, cwe_errors = _validate_identifiers(None, fields.get("cwe"))
+    if not cwe_errors and revised_cwe == "CWE-79" and report.get("cwe") != "CWE-79":
+        return {
+            "proof_status": "lead",
+            "proof_status_reason": (
+                f"{PROOF_INVALIDATED_PREFIX} changing the weakness to CWE-79 requires a "
+                "new queued host-attested browser proof"
+            ),
+            "proof_source": None,
+            "capture_integrity_sha256": None,
+            "captured_at": None,
+        }
     if not _touches_proof(report, fields):
         return {}
 
@@ -2066,6 +2078,24 @@ async def create_vulnerability_report(
         )
 
     agent_id, agent_name = _caller_identity(ctx)
+    if proof_fields.get("proof_status") == "exploited":
+        from strix.report.state import get_global_report_state
+
+        state = get_global_report_state()
+        class_key = state.agent_class_keys.get(agent_id or "") if state is not None else None
+        _, normalized_cwe, _ = _validate_identifiers(None, cwe)
+        if class_key == "xss" or normalized_cwe == "CWE-79":
+            proof_fields = {
+                **proof_fields,
+                "proof_status": "lead",
+                "proof_status_reason": (
+                    "browser_proof_failed: XSS findings must be queued and promoted with a "
+                    "successful host-attested browser proof"
+                ),
+                "proof_source": None,
+                "capture_integrity_sha256": None,
+                "captured_at": None,
+            }
 
     result = await _do_create(
         **proof_fields,

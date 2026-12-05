@@ -174,6 +174,22 @@ async def test_an_untouched_update_leaves_the_status_alone(state: ReportState) -
     assert "proof_status_reason" not in report
 
 
+async def test_changing_to_descriptive_cwe79_requires_new_browser_proof(
+    state: ReportState,
+) -> None:
+    state.vulnerability_reports[0]["cwe"] = "CWE-89"
+
+    result = await _update(
+        {_GOOD}, cwe="CWE-79 (Improper Neutralization of Input During Web Page Generation)"
+    )
+
+    assert result["success"] is True
+    report = state.vulnerability_reports[0]
+    assert report["cwe"] == "CWE-79"
+    assert report["proof_status"] == "lead"
+    assert "host-attested browser proof" in report["proof_status_reason"]
+
+
 async def test_evidence_text_cannot_smuggle_in_ids(state: ReportState) -> None:
     state.vulnerability_reports[0]["http_exchange_ids"] = []
     result = await _update({_OTHER}, evidence=f"Proven by exchange {_OTHER} in the proxy.")

@@ -69,6 +69,7 @@ def safe_fence(content: str) -> str:
 
 
 _EVIDENCE_RESPONSE = "\n\nResponse:\n"
+_EVIDENCE_BROWSER = "\n\nBrowser execution proof:\n"
 _EVIDENCE_SHOTS = re.compile(r"\n\nScreenshots:\n((?:- [^\n]+\n?)+)\Z")
 
 
@@ -88,10 +89,14 @@ def render_evidence_lines(evidence: str) -> list[str]:
     if m:
         shots, text = m.group(1).strip(), text[: m.start()]
     request, _, response = text[len("Request:\n") :].partition(_EVIDENCE_RESPONSE)
+    browser = ""
+    if _EVIDENCE_BROWSER in response:
+        response, _, browser = response.partition(_EVIDENCE_BROWSER)
     lines: list[str] = []
     parts = (
         ("Request", request, "http"),
         ("Response", response, "http"),
+        ("Browser execution proof", browser, "text"),
         ("Screenshots", shots, "text"),
     )
     for label, body, lang in parts:
