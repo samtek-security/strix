@@ -384,6 +384,19 @@ def _assessed_entries(
     ]
 
 
+def security_outcome_counts(
+    entries: list[dict[str, Any]], reports: list[dict[str, Any]] | None = None
+) -> dict[str, int]:
+    """The outcome histogram that both the finish response and coverage.json publish.
+
+    One function, because two counters drifted: the artifact dropped a class
+    skip a later review had covered while the finish response still counted it,
+    so the scan's last word to the agent disagreed with the file the customer
+    receives.
+    """
+    return _outcome_counts(_assessed_entries(entries, list(reports or [])))
+
+
 def _unresolved_gaps(
     entries: list[dict[str, Any]], reports: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -585,7 +598,7 @@ def build_coverage_document(
         },
         "summary": {
             "surfaces_reviewed": len(reviewed),
-            "outcomes": _outcome_counts(assessed),
+            "outcomes": _outcome_counts(assessed),  # same rule as the finish response
             "findings_filed": len(vulnerability_reports),
             "gaps": len(gaps),
         },

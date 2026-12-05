@@ -280,8 +280,13 @@ def _coverage_summary(
     can still dispatch work or record the class as unresolved instead of
     letting the report imply it was clean.
     """
-    from strix.report.coverage import _unresolved_gaps, agents_from_graph, skill_coverage_gaps
-    from strix.tools.coverage.tools import assessed_entries, security_outcome_counts
+    from strix.report.coverage import (
+        _unresolved_gaps,
+        agents_from_graph,
+        security_outcome_counts,
+        skill_coverage_gaps,
+    )
+    from strix.tools.coverage.tools import assessed_entries
 
     entries = assessed_entries()
     if not entries:
@@ -294,11 +299,11 @@ def _coverage_summary(
             ),
         }
 
+    reports = reports or []
     summary: dict[str, Any] = {
         "coverage_recorded": len(entries),
-        "coverage_outcomes": security_outcome_counts(),
+        "coverage_outcomes": security_outcome_counts(entries, reports),
     }
-    reports = reports or []
     unresolved = _unresolved_gaps(entries, reports)
     if unresolved:
         summary["coverage_warning"] = (

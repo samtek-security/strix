@@ -194,26 +194,11 @@ def outcome_counts() -> dict[str, int]:
 
     This is the agents' own view of the ledger, so it counts the discovery rows
     that ``list_coverage`` lists. Report and finish consumers want
-    :func:`security_outcome_counts` instead.
+    ``strix.report.coverage.security_outcome_counts``, which also drops a class
+    skip a later review covered, so their two summaries cannot disagree.
     """
     counts: dict[str, int] = {}
     for entry in get_coverage_entries():
-        outcome = str(entry.get("outcome", "")).lower()
-        counts[outcome] = counts.get(outcome, 0) + 1
-    return {o: counts[o] for o in VALID_OUTCOMES if o in counts}
-
-
-def security_outcome_counts() -> dict[str, int]:
-    """Count the assessed security surfaces per outcome, discovery rows excluded.
-
-    A discovery row says which routes were looked for, never whether anything
-    reachable was tested. Counting one as ``no_issue_found`` would let a run that
-    recorded discovery and nothing else publish a clean security result.
-    """
-    counts: dict[str, int] = {}
-    for entry in get_coverage_entries():
-        if is_discovery_entry(entry):
-            continue
         outcome = str(entry.get("outcome", "")).lower()
         counts[outcome] = counts.get(outcome, 0) + 1
     return {o: counts[o] for o in VALID_OUTCOMES if o in counts}
