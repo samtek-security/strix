@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
+from strix.tools.coverage.discovery import DISCOVERY_COMPLETE
 
 
 if TYPE_CHECKING:
@@ -101,6 +102,38 @@ def _reconcile_discovery(
     return summary
 
 
+def _discovery_limitations(discovery: dict[str, Any] | None) -> str:
+    """The limitations block appended to the methodology that gets persisted.
+
+    The tool response's warning reaches an agent that has already written its
+    prose and is about to stop, so it cannot change the report. Only text passed
+    through ``update_scan_final_fields`` reaches the customer's report, which is
+    where a target without route-discovery evidence has to be named: whether the
+    agent happened to mention it is not a sound basis for the reader's trust.
+    """
+    states = (discovery or {}).get("targets") or []
+    incomplete = [state for state in states if state.get("status") != DISCOVERY_COMPLETE]
+    if not incomplete:
+        return ""
+    lines = [
+        "",
+        "",
+        "## Route discovery limitations",
+        "",
+        "Route discovery did not complete for the in-scope targets below. Nothing in "
+        "this report establishes the extent of their route coverage, and each route "
+        "space should be read as only partly enumerated.",
+        "",
+    ]
+    for state in incomplete:
+        detail = str(state.get("detail", "")).strip()
+        conflict = str(state.get("conflict", "")).strip()
+        if conflict:
+            detail = f"{detail} {conflict}".strip()
+        lines.append(f"- `{state.get('target', '')}` - {detail}")
+    return "\n".join(lines)
+
+
 def _report_section_errors(
     *,
     executive_summary: str,
@@ -129,6 +162,7 @@ def _do_finish(
     technical_analysis: str,
     recommendations: str,
     agent_graph: dict[str, Any],
+    discovery_limitations: str = "",
 ) -> dict[str, Any]:
     if parent_id is not None:
         return {
@@ -162,7 +196,9 @@ def _do_finish(
             }
         report_state.update_scan_final_fields(
             executive_summary=executive_summary.strip(),
-            methodology=methodology.strip(),
+            # Appended after validation, so the limitations can never stand in for
+            # a methodology the agent did not write.
+            methodology=methodology.strip() + discovery_limitations,
             technical_analysis=technical_analysis.strip(),
             recommendations=recommendations.strip(),
         )
@@ -524,6 +560,7 @@ async def finish_scan(
         technical_analysis=technical_analysis,
         recommendations=recommendations,
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
+        discovery_limitations=_discovery_limitations(discovery),
     )
     if discovery is not None:
         result["discovery"] = discovery

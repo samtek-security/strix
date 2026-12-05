@@ -36,6 +36,7 @@ from agents import RunContextWrapper, function_tool
 
 from strix.tools.coverage.discovery import (
     DISCOVERY_COMPLETE,
+    DISCOVERY_GAP_PRECEDENCE,
     DISCOVERY_GAP_REASONS,
     DISCOVERY_RISK_AREA,
     DISCOVERY_SURFACE,
@@ -465,6 +466,14 @@ def _recorded_message(target: str) -> str:
     )
 
 
+def _gap_rank(status: str) -> int:
+    """How strong a gap claim is; lower is stronger. An unknown status is weakest."""
+    try:
+        return DISCOVERY_GAP_PRECEDENCE.index(status)
+    except ValueError:
+        return len(DISCOVERY_GAP_PRECEDENCE)
+
+
 def _gap_status(
     target: str,
     *,
@@ -482,6 +491,25 @@ def _gap_status(
     return "reserve_stopped" if reserve_stopped else "unfinished"
 
 
+def _supersedes(*, status: str, reason: str, previous_status: str, previous_reason: str) -> bool:
+    """Whether this pass may replace the reason already on *target*'s row.
+
+    Two one-way rules. A weaker claim never displaces a stronger one, or a second
+    reconciliation would turn the user's authorization boundary back into an
+    ordinary unfinished item and let a checklist be recorded against an excluded
+    target. And the generic fallback for a status never displaces a reason
+    somebody actually stated at that same status, or "a newly observed route
+    invalidated the method matrix" would become boilerplate.
+    """
+    if not previous_status or previous_status == DISCOVERY_COMPLETE:
+        return True
+    if _gap_rank(status) < _gap_rank(previous_status):
+        return True
+    if status != previous_status:
+        return False
+    return reason != previous_reason and reason != DISCOVERY_GAP_REASONS.get(status)
+
+
 def _write_discovery_gap_locked(
     *,
     target: str,
@@ -490,24 +518,87 @@ def _write_discovery_gap_locked(
     agent_id: str | None,
     agent_name: str | None,
 ) -> dict[str, Any]:
-    """Put *target*'s row into *status*, unless the row already says something better.
-
-    Only ``out_of_scope`` displaces a recorded checklist, and only ``unfinished``
-    defers to a reason already on the row.
-    """
-    discovery: dict[str, Any] = {"target": target, "status": status}
+    """Put *target*'s row into *status*, unless the row already says something stronger."""
     found = _discovery_row_locked(target)
     result: dict[str, Any] = {"target": target, "status": status, "detail": reason}
 
-    displaces_checklist = (
-        status == "out_of_scope"
-        and found is not None
-        and discovery_payload(found[1]).get("status") == DISCOVERY_COMPLETE
-    )
-    if displaces_checklist:
-        discovery["conflict"] = SCOPE_CONFLICT
-        result["conflict"] = SCOPE_CONFLICT
+    if found is None:
+        entry_id = _generate_entry_id()
+        if entry_id is None:
+            result["recorded"] = False
+            result["error"] = f"could not allocate a discovery entry id for {target}"
+            return result
+        _coverage_storage[entry_id] = _discovery_gap_entry(
+            target=target,
+            status=status,
+            reason=reason,
+            conflict="",
+            agent_id=agent_id,
+            agent_name=agent_name,
+        )
+        result["recorded"] = True
+        result["entry_id"] = entry_id
+        return result
 
+    entry_id, row = found
+    previous = discovery_payload(row)
+    previous_status = str(previous.get("status", ""))
+    previous_reason = str(row.get("evidence", ""))
+    # A completed checklist is only ever reached by an exclusion, because
+    # ``_gap_status`` returns None for a complete target otherwise.
+    conflict = (
+        SCOPE_CONFLICT
+        if previous_status == DISCOVERY_COMPLETE
+        else str(previous.get("conflict", ""))
+    )
+
+    if not _supersedes(
+        status=status,
+        reason=reason,
+        previous_status=previous_status,
+        previous_reason=previous_reason,
+    ):
+        result["status"] = previous_status
+        result["detail"] = previous_reason or reason
+        if conflict:
+            result["conflict"] = conflict
+        result["recorded"] = True
+        result["entry_id"] = entry_id
+        result["unchanged"] = True
+        return result
+
+    entry = _discovery_gap_entry(
+        target=target,
+        status=status,
+        reason=reason,
+        conflict=conflict,
+        agent_id=agent_id,
+        agent_name=agent_name,
+    )
+    entry["history"] = superseded_history(row)
+    entry["created_at"] = row.get("created_at", entry["created_at"])
+    entry["updated_at"] = _now()
+    _coverage_storage[entry_id] = entry
+    if conflict:
+        result["conflict"] = conflict
+    result["recorded"] = True
+    result["entry_id"] = entry_id
+    result["superseded_status"] = previous_status
+    return result
+
+
+def _discovery_gap_entry(
+    *,
+    target: str,
+    status: str,
+    reason: str,
+    conflict: str,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> dict[str, Any]:
+    discovery: dict[str, Any] = {"target": target, "status": status}
+    if conflict:
+        discovery["conflict"] = conflict
     entry: dict[str, Any] = {
         "surface": f"{DISCOVERY_SURFACE}: {target}",
         "risk_area": DISCOVERY_RISK_AREA,
@@ -520,47 +611,7 @@ def _write_discovery_gap_locked(
         entry["agent_id"] = agent_id
     if agent_name:
         entry["agent_name"] = agent_name
-
-    if found is None:
-        entry_id = _generate_entry_id()
-        if entry_id is None:
-            result["recorded"] = False
-            result["error"] = f"could not allocate a discovery entry id for {target}"
-            return result
-        _coverage_storage[entry_id] = entry
-        result["recorded"] = True
-        result["entry_id"] = entry_id
-        return result
-
-    entry_id, row = found
-    previous = discovery_payload(row)
-    previous_status = str(previous.get("status", ""))
-    already_open = previous_status not in {"", DISCOVERY_COMPLETE}
-    # ``unfinished`` is the fallback: it means nobody said anything more precise.
-    # Letting it overwrite a reason an agent did state would replace "a newly
-    # observed route invalidated the method matrix" with boilerplate, and the
-    # customer would lose the one line that said what is actually missing.
-    if status == "unfinished" and already_open:
-        result["status"] = previous_status
-        result["detail"] = str(row.get("evidence", "")) or reason
-        result["recorded"] = True
-        result["entry_id"] = entry_id
-        result["unchanged"] = True
-        return result
-    if previous_status == status and str(row.get("evidence", "")) == reason:
-        result["recorded"] = True
-        result["entry_id"] = entry_id
-        result["unchanged"] = True
-        return result
-
-    entry["history"] = superseded_history(row)
-    entry["created_at"] = row.get("created_at", entry["created_at"])
-    entry["updated_at"] = _now()
-    _coverage_storage[entry_id] = entry
-    result["recorded"] = True
-    result["entry_id"] = entry_id
-    result["superseded_status"] = previous_status
-    return result
+    return entry
 
 
 def reconcile_discovery(

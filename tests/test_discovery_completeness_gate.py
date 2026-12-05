@@ -393,6 +393,50 @@ async def test_an_excluded_target_cannot_accept_a_checklist_afterwards() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second_pass",
+    [
+        {},
+        {"discovery_gaps": [f"{_TARGET}: the host stopped answering"]},
+    ],
+)
+async def test_a_scope_exclusion_survives_a_later_reconciliation(
+    second_pass: dict[str, Any],
+) -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+    assert (await _finish(discovery_out_of_scope=[_TARGET]))["success"] is True
+
+    result = await _finish(**second_pass)
+
+    assert result["success"] is True
+    state = discovery_state(_TARGET)
+    assert state["status"] == "out_of_scope"
+    assert state["detail"] == "Route enumeration was outside the user-authorized scope."
+    assert "kept in history" in state["conflict"]
+    assert result["discovery"]["scope_conflicts"] == [_TARGET]
+    refused = _record_discovery_impl(**_complete())
+    assert refused["success"] is False
+    assert "outside the user-authorized scope" in refused["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_reserve_stop_does_not_relax_a_documented_unavailability() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root Agent", parent_id=None)
+    await coordinator.claim_reserve_notification()
+    assert (await _finish(discovery_gaps=[f"{_TARGET}: the host refused every connection"]))[
+        "success"
+    ] is True
+
+    result = await _finish(coordinator=coordinator)
+
+    assert result["success"] is True
+    state = discovery_state(_TARGET)
+    assert state["status"] == "unavailable"
+    assert state["detail"] == "the host refused every connection"
+
+
+@pytest.mark.asyncio
 async def test_an_excluded_target_does_not_reopen_into_an_open_item() -> None:
     assert (await _finish(discovery_out_of_scope=[_TARGET]))["success"] is True
     entry_id = _rows()[0]["entry_id"]
@@ -642,6 +686,53 @@ def test_sarif_never_reports_a_discovery_row_as_a_security_pass(tmp_path: Path) 
         f"route-space discovery: {_OTHER}": "open",
     }
     assert "pass" not in set(kinds.values())
+
+
+# --- the gap reaches the customer-facing report --------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_the_persisted_report_names_every_target_without_discovery_evidence(
+    tmp_path: Path,
+) -> None:
+    result = await _finish(
+        scan_targets=[_TARGET, _OTHER],
+        discovery_gaps=[f"{_OTHER}: the host refused every connection"],
+    )
+
+    assert result["success"] is True
+    report = next(tmp_path.rglob("penetration_test_report.md")).read_text(encoding="utf-8")
+    assert "## Route discovery limitations" in report
+    assert f"- `{_TARGET}` - Discovery evidence was incomplete" in report
+    assert f"- `{_OTHER}` - the host refused every connection" in report
+    assert "only partly enumerated" in report
+    assert report.index("Method.") < report.index("## Route discovery limitations")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_the_persisted_report_carries_the_scope_conflict(tmp_path: Path) -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+
+    result = await _finish(discovery_out_of_scope=[_TARGET])
+
+    assert result["success"] is True
+    report = next(tmp_path.rglob("penetration_test_report.md")).read_text(encoding="utf-8")
+    assert "outside the user-authorized scope" in report
+    assert "kept in history" in report
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_a_complete_checklist_adds_no_limitations_block(tmp_path: Path) -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+
+    result = await _finish()
+
+    assert result["success"] is True
+    report = next(tmp_path.rglob("penetration_test_report.md")).read_text(encoding="utf-8")
+    assert "Route discovery limitations" not in report
 
 
 # --- a run that stops before finish_scan ---------------------------------
