@@ -32,9 +32,9 @@ def test_the_shipped_notices_pass(notices):
 
 def test_the_image_runs_the_check_before_it_copies():
     dockerfile = (CONTAINERS / "Dockerfile").read_text()
-    assert "COPY containers/check-notices.sh" in dockerfile
+    assert "source=containers/check-notices.sh" in dockerfile
     assert dockerfile.index("check-notices.sh /tmp/standalone-notices") < dockerfile.index(
-        "cp -R caido-cli"
+        "cp -R $tools /usr/share/doc/"
     )
 
 

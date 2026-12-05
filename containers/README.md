@@ -3,6 +3,18 @@
 `notices/` holds the licence and notice files the image installs under `/usr/share/doc`, with
 `SHA256SUMS` pinning each file. `tool-smoke.sh` checks them in the built image.
 
+## Caido-free image (contained path)
+
+`docker build --build-arg SANDBOX_CAIDO=0 -f containers/Dockerfile .` builds the image the contained
+Kubernetes path runs, which never starts Caido. The argument defaults to `1`, which is the Docker and
+local image. With `0`, the Caido CLI is not downloaded, `caido-sdk-client` is not installed, `caido_api.py`
+and the `caido-cli` notice are not installed, and the Docker entrypoint is replaced by one that refuses to
+start. Every step is skipped inside its own `RUN`, and the notice and script inputs arrive through bind
+mounts, so no layer holds any of it. The last build step runs `check-no-caido.sh` over the finished
+filesystem and fails the build on a file or directory named for Caido, a Debian or pip package, or a
+notice that mentions it (this fork's own `NOTICE.CHANGES` may). `tool-smoke.sh --no-caido <image>` checks
+the built image the same way and that its entrypoint refuses.
+
 ## Opengrep source bundle
 
 The image redistributes the Opengrep binary under LGPL-2.1. `opengrep-source-bundle.sh` builds and

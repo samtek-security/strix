@@ -63,7 +63,8 @@ docker() {
         unknown-state) echo "dead 1"; return ;;
         inspect-error) touch "$work/exited"; echo "exited 1"; return 1 ;;
         zero-exit) echo "exited 0"; return ;;
-        marker-then-stopped|partial-then-stopped|token-then-stopped) if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
+        marker-then-stopped|partial-then-stopped|token-then-stopped)
+          if [ -e "$work/exited" ]; then echo "exited 1"; return; fi ;;
         token-then-stopping*|partial-then-stopping|token-then-running)
           if [ -e "$work/exec-failed" ]; then
             n=$(($(cat "$work/lag" 2>/dev/null || echo 0) + 1)); echo "$n" >"$work/lag"
@@ -94,7 +95,8 @@ docker() {
         stopped-during-probe-late-marker) touch "$work/exited" "$work/late"; return 1 ;;
         stopped-during-probe*|zero-exit-during-probe) touch "$work/exited"; return 1 ;;
         token-then-stopped) echo "$8"; touch "$work/exited"; return 1 ;;
-        token-then-stopping*|token-then-running) echo "$8"; touch "$work/exec-failed" "$work/exited"; return 1 ;;
+        token-then-stopping*|token-then-running)
+          echo "$8"; touch "$work/exec-failed" "$work/exited"; return 1 ;;
         partial-then-stopping) printf abs; touch "$work/exec-failed" "$work/exited"; return 1 ;;
         partial-then-stopped) printf pres; touch "$work/exited"; return 1 ;;
         marker-then-stopped) echo present; touch "$work/exited"; return 1 ;;
@@ -105,7 +107,9 @@ docker() {
       [ "$2" = "fixture:/tmp/." ] || return 1
       [ -e "$work/exited" ] || return 1
       echo cp >>"$work/reads"
-      if [ "$scenario" = copy-error ] || [ "$scenario" = stopped-during-probe-copy-error ]; then echo "daemon unavailable" >&2; return 1; fi
+      if [ "$scenario" = copy-error ] || [ "$scenario" = stopped-during-probe-copy-error ]; then
+        echo "daemon unavailable" >&2; return 1
+      fi
       if [ -e "$work/late" ]; then touch "$3/recon-agent-ready"; fi
       if [ "$scenario" = dangling-marker ]; then ln -s missing "$3/recon-agent-ready"; fi ;;
     logs)
