@@ -66,6 +66,7 @@ from strix.report.state import get_global_report_state
 from strix.skills import skill_turn_limit
 from strix.tools.test_objects.tools import (
     claim_provisioned_account,
+    provisioned_account_for_agent,
     release_provisioned_accounts,
 )
 
@@ -1028,7 +1029,11 @@ async def respawn_subagents(
                 )
 
             child_skills = list(md.get("skills") or [])
-            provisioned_account = claim_provisioned_account(child_id)
+            provisioned_account = (
+                provisioned_account_for_agent(child_id)
+                if restored_status in TERMINAL_STATUSES
+                else claim_provisioned_account(child_id)
+            )
             account_instruction = (
                 "Provisioned account assigned exclusively to this resumed specialist: "
                 f"{provisioned_account}. Continue using only this login."
@@ -1074,6 +1079,8 @@ async def respawn_subagents(
             logger.exception("respawn %s failed; marking crashed", child_id)
             with contextlib.suppress(Exception):
                 await coordinator.set_status(child_id, "crashed")
+            if coordinator.statuses.get(child_id) in TERMINAL_STATUSES:
+                release_provisioned_accounts(child_id)
 
 
 _INTERACTIVE_TOOL_RECOVERY_LIMIT = 3
@@ -1897,6 +1904,7 @@ async def _start_child_runner(
             logger.info("child %s stopped at the sub-agent budget reserve", child_id)
         except Exception as exc:
             if await coordinator.fail_active(child_id, error=request_log.failure_text(exc)):
+                release_provisioned_accounts(child_id)
                 logger.exception("child %s loop failed before reaching a terminal state", child_id)
             else:
                 await coordinator.mark_turn_settled(child_id)

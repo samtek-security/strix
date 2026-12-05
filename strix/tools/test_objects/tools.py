@@ -54,6 +54,10 @@ def _object_key(target: str, kind: str, identifier: str) -> str:
     return json.dumps([target, kind, identifier], ensure_ascii=False, separators=(",", ":"))
 
 
+def _export_path() -> Path | None:
+    return _path.parent.parent / "test_objects.csv" if _path is not None else None
+
+
 def hydrate_test_objects_from_disk(state_dir: Path) -> None:
     """Load this run's registry; an unreadable file disables every later write."""
     global _path, _writes_enabled  # noqa: PLW0603
@@ -62,6 +66,13 @@ def hydrate_test_objects_from_disk(state_dir: Path) -> None:
         _objects.clear()
         _writes_enabled = False
         if not _path.exists():
+            export_path = _export_path()
+            if export_path is not None and export_path.exists():
+                logger.error(
+                    "test_objects.json is missing while %s survives; registry is read-only",
+                    export_path,
+                )
+                return
             _writes_enabled = True
             _rebuild_csv()
             return
@@ -74,18 +85,40 @@ def hydrate_test_objects_from_disk(state_dir: Path) -> None:
             logger.error("test_objects.json at %s is not an object; registry is read-only", _path)
             return
         loaded: dict[str, dict[str, Any]] = {}
+        invalid = False
         for old_key, raw_entry in cast("dict[object, object]", data).items():
             if not isinstance(old_key, str) or not isinstance(raw_entry, dict):
+                invalid = True
                 continue
             entry = cast("dict[str, Any]", raw_entry)
             identifier = entry.get("identifier", old_key)
-            kind = entry.get("kind", "object")
+            kind = entry.get("kind")
             target = entry.get("target", "")
-            if isinstance(identifier, str) and isinstance(kind, str) and isinstance(target, str):
-                entry["identifier"] = identifier
-                entry["target"] = target
-                loaded[_object_key(target.casefold(), kind.casefold(), identifier)] = entry
+            source = entry.get("source")
+            created_at = entry.get("created_at")
+            if (
+                not isinstance(target, str)
+                or not isinstance(identifier, str)
+                or not identifier.strip()
+                or not isinstance(kind, str)
+                or not kind.strip()
+                or not isinstance(source, str)
+                or not source.strip()
+                or not isinstance(created_at, str)
+                or not created_at.strip()
+            ):
+                invalid = True
+                continue
+            entry["identifier"] = identifier
+            entry["target"] = target
+            loaded[_object_key(target, kind.casefold(), identifier)] = entry
         _objects.update(loaded)
+        if invalid:
+            logger.error(
+                "test_objects.json at %s has invalid cleanup records; registry is read-only",
+                _path,
+            )
+            return
         _writes_enabled = True
         _rebuild_csv()
 
@@ -109,7 +142,9 @@ def _rebuild_csv() -> bool:
     """Atomically regenerate the operator cleanup export from authoritative state."""
     if _path is None:
         return False
-    path = _path.parent.parent / "test_objects.csv"
+    path = _export_path()
+    if path is None:
+        return False
     temporary = path.with_name(f".{path.name}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,7 +203,7 @@ def register(
         )
     ):
         return False
-    key = _object_key(normalized_target.casefold(), normalized_kind.casefold(), identifier)
+    key = _object_key(normalized_target, normalized_kind.casefold(), identifier)
     with _lock:
         if key in _objects:
             _rebuild_csv()
@@ -214,6 +249,15 @@ def claim_provisioned_account(agent_id: str) -> str | None:
                     return str(entry["identifier"])
                 entry.pop("leased_to", None)
                 return None
+    return None
+
+
+def provisioned_account_for_agent(agent_id: str) -> str | None:
+    """Return an existing account lease without allocating a new one."""
+    with _lock:
+        for entry in _objects.values():
+            if entry.get("source") == "provisioned" and entry.get("leased_to") == agent_id:
+                return str(entry["identifier"])
     return None
 
 
