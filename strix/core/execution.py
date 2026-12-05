@@ -64,6 +64,10 @@ from strix.llm import request_log, turn_retry
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.report.state import get_global_report_state
 from strix.skills import skill_turn_limit
+from strix.tools.test_objects.tools import (
+    claim_provisioned_account,
+    release_provisioned_accounts,
+)
 
 
 if TYPE_CHECKING:
@@ -712,6 +716,7 @@ async def run_agent_loop(
             hooks=hooks,
         )
     finally:
+        release_provisioned_accounts(agent_id)
         turn_retry.reset(retry_token)
         request_log.reset_call_context(token)
 
@@ -916,6 +921,7 @@ async def spawn_child_agent(
     if error:
         return {"success": False, "agent_id": None, "error": error}
     granted = coordinator.metadata.get(child_id, {}).get("tier")
+    provisioned_account = claim_provisioned_account(child_id)
 
     try:
         await coordinator._maybe_snapshot()
@@ -943,11 +949,13 @@ async def spawn_child_agent(
                 parent_id=parent_id,
                 task=task,
                 parent_history=parent_history,
+                provisioned_account=provisioned_account,
             ),
             event_sink=event_sink,
             hooks=hooks,
         )
     except BaseException:
+        release_provisioned_accounts(child_id)
         await coordinator.attach_runtime(child_id, resumable=False)
         try:
             await coordinator.set_status(child_id, "failed")

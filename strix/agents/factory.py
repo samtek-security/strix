@@ -66,6 +66,7 @@ from strix.tools.reporting.tool import (
     list_reports,
     update_vulnerability_report,
 )
+from strix.tools.test_objects.tools import register_test_object, with_registration_reminder
 from strix.tools.thinking.tool import think
 from strix.tools.threat_model.tools import (
     amend_threat_model,
@@ -687,8 +688,8 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 f"Got: {rel!r}."
             )
         if isinstance(parsed, dict):
-            return _annotate_running_non_tty(parsed, result)
-        return result
+            result = _annotate_running_non_tty(parsed, result)
+        return with_registration_reminder(result)
 
     tool.on_invoke_tool = invoke
     return tool
@@ -708,7 +709,7 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
         try:
-            return await invoke_tool(ctx, raw_input)
+            return with_registration_reminder(await invoke_tool(ctx, raw_input))
         except ValidationError as exc:
             return _format_validation_error(tool.name, exc)
 
@@ -846,6 +847,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     get_note,
     update_note,
     delete_note,
+    register_test_object,
     record_coverage,
     update_coverage,
     list_coverage,
