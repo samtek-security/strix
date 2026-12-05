@@ -1010,3 +1010,100 @@ def test_a_stopped_run_still_names_the_targets_without_evidence() -> None:
     assert derived[0]["status"] == "missing"
     assert f"No discovery evidence was recorded for {_OTHER}." in derived[0]["detail"]
     assert [state["status"] for state in document["discovery"]] == ["complete", "missing"]
+
+
+def test_a_stopped_run_exports_the_unrecorded_target_to_sarif(tmp_path: Path) -> None:
+    assert _record_discovery_impl(**_complete())["success"] is True
+    document = build_coverage_document(
+        run_record={**_run_record(_TARGET, _OTHER), "status": "stopped"},
+        entries=get_coverage_entries(),
+        agent_graph={},
+        vulnerability_reports=[],
+        exit_reason="budget_exceeded",
+    )
+
+    kinds = {
+        result["properties"]["strix"]["surface"]: result["kind"]
+        for result in _coverage_results(tmp_path, document)
+    }
+
+    # The ledger holds no row for the second target, so iterating entries alone
+    # published a file that said nothing at all about it.
+    assert kinds == {
+        f"route-space discovery: {_TARGET}": "informational",
+        f"route-space discovery: {_OTHER}": "open",
+    }
+    derived = next(
+        result
+        for result in _coverage_results(tmp_path, document)
+        if result["properties"]["strix"]["surface"].endswith(_OTHER)
+    )
+    assert derived["properties"]["strix"]["source"] == "runtime"
+    assert derived["properties"]["strix"]["coverage_outcome"] == "discovery_incomplete"
+    assert f"No discovery evidence was recorded for {_OTHER}." in derived["message"]["text"]
+
+
+# --- declarations are matched exactly ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_ported_target_keeps_its_own_documented_gap() -> None:
+    ported = f"{_TARGET}:8443"
+
+    result = await _finish(
+        web_targets=[_TARGET, ported],
+        discovery_gaps=[f"{ported}: the listener refused every connection"],
+    )
+
+    # Splitting on a bare colon read :8443 as the reason and published it
+    # against the unported target, which was never the claim.
+    states = {state["target"]: state for state in result["discovery"]["targets"]}
+    assert states[ported]["status"] == "unavailable"
+    assert states[ported]["detail"] == "the listener refused every connection"
+    assert states[_TARGET]["status"] == "unfinished"
+    assert "ignored_entries" not in result["discovery"]
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_declaration_is_reported_even_beside_a_valid_one() -> None:
+    result = await _finish(
+        web_targets=[_TARGET],
+        discovery_gaps=[
+            f"{_TARGET}: the host refused every connection",
+            f"{_TARGET}/admin: typed a path that was never authorized",
+        ],
+    )
+
+    discovery = result["discovery"]
+    assert discovery["targets"][0]["detail"] == "the host refused every connection"
+    assert discovery["ignored_entries"] == [
+        f"{_TARGET}/admin: typed a path that was never authorized"
+    ]
+    assert "named no authorized target" in discovery["ignored_warning"]
+
+
+@pytest.mark.asyncio
+async def test_a_gap_entry_without_the_delimiter_is_not_applied() -> None:
+    result = await _finish(discovery_gaps=[f"{_TARGET} offline", f"{_TARGET}:no-space"])
+
+    assert result["discovery"]["targets"][0]["status"] == "unfinished"
+    assert result["discovery"]["ignored_entries"] == [
+        f"{_TARGET} offline",
+        f"{_TARGET}:no-space",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_exclusion_is_reported_beside_a_valid_one() -> None:
+    result = await _finish(
+        web_targets=[_TARGET, _OTHER],
+        discovery_out_of_scope=[_TARGET, f"{_OTHER}/admin"],
+    )
+
+    discovery = result["discovery"]
+    # No checklist existed to displace, so there is nothing to flag.
+    assert "scope_conflicts" not in discovery
+    states = {state["target"]: state["status"] for state in discovery["targets"]}
+    assert states[_TARGET] == "out_of_scope"
+    assert states[_OTHER] == "unfinished"
+    assert discovery["ignored_entries"] == [f"{_OTHER}/admin"]
