@@ -1176,9 +1176,16 @@ def test_a_hung_step_before_the_snapshot_is_abandoned_and_fails_the_phase(
     # cleanup_on_exit=False: the abandoned step may still be working inside the sandbox, so
     # the phase is abnormal and the sandbox is released rather than kept for the next phase.
     with pytest.raises(TimeoutError, match="did not finish within"):
-        _scan(None, cleanup_on_exit=False, post_scan=lambda: order.append("snapshot"))
+        _scan(
+            None,
+            cleanup_on_exit=False,
+            run_coverage_worker_on_exit=True,
+            post_scan=lambda: order.append("snapshot"),
+        )
 
     assert order == ["mcp_close_started", "snapshot", "cleanup"]
+    # The probes would mix their traffic into the evidence next to the abandoned step.
+    assert not seen.get("coverage_ran")
     assert seen["bundle"]["_heartbeat"].stopped
 
 

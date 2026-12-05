@@ -1246,14 +1246,19 @@ async def _run_scan(
         # AuditUnavailableError) stays primary; a teardown-originated one is raised at the end,
         # once every step has settled.
         primary_exc: BaseException | None = scan_exc
+        # Teardown's own trouble, tracked apart from the scan body's: a step that failed or was
+        # abandoned may still be working inside the sandbox, which decides whether this
+        # teardown may still start the coverage worker's probes.
+        teardown_failed = False
 
         def _record_teardown_exception(exc: BaseException) -> None:
-            nonlocal primary_exc, scan_abnormal, scan_cancelled
+            nonlocal primary_exc, scan_abnormal, scan_cancelled, teardown_failed
             logger.warning("Teardown of scan %s did not complete cleanly", scan_id, exc_info=exc)
             if primary_exc is None:
                 primary_exc = exc
             # An interrupted teardown leaves nothing owning the sandbox, so release it below.
             scan_abnormal = True
+            teardown_failed = True
             if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
                 scan_cancelled = True
 
@@ -1382,10 +1387,13 @@ async def _run_scan(
             await _guarded_coverage(
                 _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
             )
-        # A refused start sends nothing further, the coverage probes included.
+        # A refused start sends nothing further, the coverage probes included. Nor does a
+        # teardown that has already gone wrong: an abandoned step may still be acting inside
+        # the sandbox, and the worker's traffic would mix into this attempt's evidence.
         if (
             run_coverage_worker_on_exit
             and not scan_cancelled
+            and not teardown_failed
             and not audit_failed
             and pre_agent_error is None
             and resume_ready
