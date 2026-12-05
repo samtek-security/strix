@@ -13,15 +13,16 @@ add() { found="${found}${found:+
 }$1"; }
 
 # Names, anywhere in the tree: the build's temporary directories too, where the CLI archive is unpacked.
-# Only the virtual file systems and this script's own mount are skipped.
-hits="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
+# Only the virtual file systems are skipped; the build mounts this script under a neutral name so
+# its own path is never exempted and a real file at the old exempted path would still be caught.
+hits="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev \) -prune \
     -o -iname '*caido*' -print 2>/dev/null)" || { echo "check-no-caido: could not search $root" >&2; exit 2; }
 [ -z "$hits" ] || add "paths named for Caido:
 $hits"
 
 # A newline in a path name would split one entry into two in every loop below, so neither half
 # identifies the real file; reject it up front, as check-notices.sh does.
-bad="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
+bad="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev \) -prune \
     -o -name "*
 *" -print -quit 2>/dev/null)"
 [ -z "$bad" ] || { echo "check-no-caido: a path has a newline in its name" >&2; exit 2; }
@@ -33,11 +34,30 @@ if [ -f var/lib/dpkg/status ]; then
     pkgs="$(awk 'tolower($1) == "package:" && tolower($2) ~ /caido/ { print $2 }' var/lib/dpkg/status)"
     [ -z "$pkgs" ] || add "Debian packages: $pkgs"
 fi
-meta="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
-    -o \( -name METADATA -o -name PKG-INFO \) -print 2>/dev/null | while read -r f; do
+meta="$(find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev \) -prune \
+    -o \( -type f -o -type l \) \( -name METADATA -o -name PKG-INFO \) -print 2>/dev/null | while read -r f; do
+        p="${f#./}"
+        # A symlinked METADATA must stay inside the audited root, the same as a notice link: an
+        # absolute link elsewhere would make the result depend on bytes outside the image.
+        if [ -L "$p" ]; then
+            t=$(readlink -f "$p" 2>/dev/null) || { printf '%s\n' ""; continue; }
+            case "$PWD" in
+                /) case "$t" in
+                       /*) rest=${t#/} ;;
+                       *) exit 9 ;;
+                   esac ;;
+                *) case "$t" in
+                       "$PWD") rest="" ;;
+                       "$PWD"/*) rest=${t#"$PWD"/} ;;
+                       *) exit 9 ;;
+                   esac ;;
+            esac
+            p="$rest"
+            [ -f "$p" ] || { printf '%s\n' ""; continue; }
+        fi
         # The header runs to the first blank line; the description after it is not a name. A
         # read error must fail the audit, not be treated as a clean, unrelated distribution.
-        if awk '/^\r?$/ { exit } tolower($0) ~ /^name:.*caido/ { found = 1 } END { exit !found }' "$f" 2>/dev/null; then
+        if awk '/^\r?$/ { exit } tolower($0) ~ /^name:.*caido/ { found = 1 } END { exit !found }' "$p" 2>/dev/null; then
             echo "$f"
         elif [ $? -ne 1 ]; then
             exit 9
@@ -53,7 +73,7 @@ status="${status:-0}"
 # Only this fork's NOTICE.CHANGES may name Caido. A file that cannot be read or decompressed fails
 # the audit; a binary file (one with a NUL byte) is skipped, as are clean text files.
 docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \) -print
-    find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./mnt/check-no-caido.sh \) -prune \
+    find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev \) -prune \
         -o \( -type f -o -type l \) \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'NOTICE*' -o -iname 'COPYING*' \) \
         -print
     } | while IFS= read -r f; do

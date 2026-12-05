@@ -452,8 +452,8 @@ LABEL recon.sandbox.unprivileged="1"
 
 # The contained image fails its build if anything of Caido is left in it: a file or directory with its
 # name, a Python or Debian package, or a notice. Runs last, over the finished filesystem.
-RUN --mount=type=bind,source=containers/check-no-caido.sh,target=/mnt/check-no-caido.sh \
-    if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/check-no-caido.sh /; fi
+RUN --mount=type=bind,source=containers/check-no-caido.sh,target=/mnt/.recon-image-audit.sh \
+    if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/.recon-image-audit.sh /; fi
 
 USER pentester
 WORKDIR /workspace

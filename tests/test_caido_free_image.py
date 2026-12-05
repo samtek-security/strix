@@ -65,6 +65,17 @@ def test_a_caido_named_file_or_directory_fails_the_check(tree, path):
     assert "still carries Caido" in result.stderr
 
 
+def test_the_old_build_mount_path_is_no_longer_exempt(tree):
+    """The build now mounts the checker under a neutral name; a real file at its former exempted
+    path, mnt/check-no-caido.sh, must be caught like any other Caido-named path."""
+    target = tree / "mnt/check-no-caido.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("x\n")
+    result = _run(tree)
+    assert result.returncode == 1, result.stdout
+    assert "mnt/check-no-caido.sh" in result.stderr
+
+
 def test_a_debian_package_fails_the_check(tree):
     status = tree / "var/lib/dpkg/status"
     status.write_text(status.read_text() + "\nPackage: caido-desktop\nVersion: 1\n")
@@ -93,6 +104,22 @@ def test_a_python_distribution_with_another_file_name_fails_the_check(tree):
     result = _run(tree)
     assert result.returncode == 1
     assert "Python distributions" in result.stderr
+
+
+def test_a_metadata_symlink_outside_the_root_fails_rather_than_reading_the_host(tree):
+    """A METADATA symlink that escapes the audited root would make the result depend on bytes
+    outside the image; it must fail closed the same way an escaping notice symlink does."""
+    pkg = tree / "app/lib/site-packages/renamed-1.0.dist-info"
+    pkg.mkdir(parents=True)
+    outside = tree.parent / (tree.name + "-outside")
+    outside.mkdir()
+    (outside / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: caido-sdk-client\nVersion: 0.3.2\n"
+    )
+    (pkg / "METADATA").symlink_to(outside / "METADATA")
+    result = _run(tree)
+    assert result.returncode == 2
+    assert "could not read" in result.stderr
 
 
 def test_an_unreadable_python_metadata_file_fails_the_audit_rather_than_passing_silently(tree):
@@ -400,7 +427,7 @@ def test_no_layer_can_hold_a_caido_input_because_none_is_copied():
 def test_the_build_ends_with_the_check_for_the_caido_free_variant():
     last_run = DOCKERFILE.rindex("RUN --mount=type=bind,source=containers/check-no-caido.sh")
     assert (
-        'if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/check-no-caido.sh /; fi'
+        'if [ "$SANDBOX_CAIDO" != 1 ]; then sh /mnt/.recon-image-audit.sh /; fi'
         in DOCKERFILE[last_run:]
     )
     assert DOCKERFILE.index("USER pentester", last_run) > last_run
