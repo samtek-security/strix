@@ -27,11 +27,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_MIN_IDENTIFIER_CHARS = 3
 _MAX_IDENTIFIER_CHARS = 200
 _MAX_HINT_CHARS = 500
-_ISSUED_IDENTIFIER_RE = re.compile(r"[0-9@]")
-_CREATED_RE = re.compile(r"(?<![\w.,:/-])201(?![\w.,:/-])")
+_CREDENTIAL_BLOCK_RE = re.compile(r"<credential\b[^>]*>(.*?)</credential\s*>", re.I | re.S)
+_USERNAME_RE = re.compile(r"<username>\s*([^<\s][^<]*?)\s*</username>", re.I)
+_CREATED_RE = re.compile(
+    r"\bHTTP(?:/\d+(?:\.\d+)?|\s+status(?:\s+code)?\s*[:=]?|\s+)\s*201\b",
+    re.I,
+)
 _REGISTRATION_REMINDER = (
     "Note: this output shows HTTP 201 Created. If this test just created objects on the "
     "target, your next call must be register_test_object with every identifier returned "
@@ -41,6 +44,10 @@ _REGISTRATION_REMINDER = (
 _objects: dict[str, dict[str, Any]] = {}
 _lock = threading.RLock()
 _path: Path | None = None
+
+
+def _object_key(kind: str, identifier: str) -> str:
+    return json.dumps([kind, identifier], ensure_ascii=False, separators=(",", ":"))
 
 
 def hydrate_test_objects_from_disk(state_dir: Path) -> None:
@@ -58,18 +65,20 @@ def hydrate_test_objects_from_disk(state_dir: Path) -> None:
             return
         if isinstance(data, dict):
             entries = cast("dict[object, object]", data)
-            _objects.update(
-                {
-                    identifier: cast("dict[str, Any]", entry)
-                    for identifier, entry in entries.items()
-                    if isinstance(identifier, str) and isinstance(entry, dict)
-                }
-            )
+            for old_key, raw_entry in entries.items():
+                if not isinstance(old_key, str) or not isinstance(raw_entry, dict):
+                    continue
+                entry = cast("dict[str, Any]", raw_entry)
+                identifier = entry.get("identifier", old_key)
+                kind = entry.get("kind", "object")
+                if isinstance(identifier, str) and isinstance(kind, str):
+                    entry["identifier"] = identifier
+                    _objects[_object_key(kind.casefold(), identifier)] = entry
 
 
-def _persist() -> None:
+def _persist() -> bool:
     if _path is None:
-        return
+        return False
     try:
         _path.parent.mkdir(parents=True, exist_ok=True)
         temporary = _path.with_name(f".{_path.name}.tmp")
@@ -77,6 +86,9 @@ def _persist() -> None:
         temporary.replace(_path)
     except OSError:
         logger.exception("test objects persist to %s failed", _path)
+        return False
+    else:
+        return True
 
 
 def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
@@ -117,51 +129,58 @@ def register(
 ) -> bool:
     """Atomically register one issued identifier; the first owner wins."""
     identifier = identifier.strip()
-    if not _MIN_IDENTIFIER_CHARS <= len(identifier) <= _MAX_IDENTIFIER_CHARS:
+    if not identifier or len(identifier) > _MAX_IDENTIFIER_CHARS:
         return False
-    if source == "agent" and (
-        not isinstance(agent_id, str)
-        or not agent_id.strip()
-        or not _ISSUED_IDENTIFIER_RE.search(identifier)
-    ):
+    if source == "agent" and (not isinstance(agent_id, str) or not agent_id.strip()):
         return False
+    normalized_kind = kind.strip() or "object"
     hint = cleanup_hint.strip()[:_MAX_HINT_CHARS]
     if source == "agent" and not hint:
         return False
+    key = _object_key(normalized_kind.casefold(), identifier)
     with _lock:
-        if identifier in _objects:
+        if key in _objects:
             return False
         entry = {
-            "kind": kind.strip() or "object",
+            "identifier": identifier,
+            "kind": normalized_kind,
             "source": source,
             "agent_id": agent_id,
             "agent_name": agent_name,
             "cleanup_hint": hint,
             "created_at": datetime.now(UTC).isoformat(),
         }
-        _objects[identifier] = entry
-        _persist()
+        _objects[key] = entry
+        if not _persist():
+            del _objects[key]
+            return False
         _append_csv_row(identifier, entry)
     return True
 
 
 def seed_provisioned_accounts(instructions: str) -> int:
     """Register usernames from structured credential blocks as an account pool."""
-    names = re.findall(r"<username>\s*([^<\s][^<]*?)\s*</username>", instructions or "")
+    names = [
+        name
+        for block in _CREDENTIAL_BLOCK_RE.findall(instructions or "")
+        for name in _USERNAME_RE.findall(block)
+    ]
     return sum(register(name, "account", "provisioned") for name in names)
 
 
 def claim_provisioned_account(agent_id: str) -> str | None:
     """Atomically lease one seeded account, returning an existing lease on retry."""
     with _lock:
-        for identifier, entry in _objects.items():
+        for entry in _objects.values():
             if entry.get("source") == "provisioned" and entry.get("leased_to") == agent_id:
-                return identifier
-        for identifier, entry in _objects.items():
+                return str(entry["identifier"])
+        for entry in _objects.values():
             if entry.get("source") == "provisioned" and not entry.get("leased_to"):
                 entry["leased_to"] = agent_id
-                _persist()
-                return identifier
+                if _persist():
+                    return str(entry["identifier"])
+                entry.pop("leased_to", None)
+                return None
     return None
 
 
@@ -181,8 +200,8 @@ def lookup_test_objects(agent_id: str) -> list[dict[str, Any]]:
     """Return copies of objects owned by, or provisioned to, one agent."""
     with _lock:
         return [
-            {"identifier": identifier, **entry}
-            for identifier, entry in _objects.items()
+            dict(entry)
+            for entry in _objects.values()
             if entry.get("agent_id") == agent_id or entry.get("leased_to") == agent_id
         ]
 
