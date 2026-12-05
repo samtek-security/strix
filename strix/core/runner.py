@@ -22,7 +22,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -118,6 +118,7 @@ _MCP_PROMPT_WARMUP_TIMEOUT_SECONDS = 30.0
 StreamEventSink = Callable[[str, Any], None]
 # (sandbox session, whether it is new to the hook) -> text for the root's instructions
 PreAgentHook = Callable[[Any, bool], Awaitable[str | None]]
+PostScanHook = Callable[[], None]
 
 # Receives the run's MCP connection roster as a list of non-secret status dicts
 # ({"name", "provider", "tool_count", "dead", "state"}), once when the connections
@@ -548,6 +549,7 @@ async def _run_scan(
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
     pre_agent: PreAgentHook | None = None,
+    post_scan: PostScanHook | None = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -793,11 +795,38 @@ async def _run_scan(
 
     sessions_to_close: list[SQLiteSession] = []
     mcp_registry: McpRegistry | None = None
+    # What the scan body propagates, recorded by _record_scan_exit below so teardown knows
+    # whether an exception is already on its way out. Teardown must not ask sys.exception():
+    # awaited inside a caller's except block it answers with the caller's exception, and a
+    # teardown failure or an operator cancellation would then be swallowed.
+    scan_exc: BaseException | None = None
     scan_cancelled = False
     audit_failed = False
     scan_abnormal = False
     pre_agent_error: Exception | None = None
     resume_ready = not is_resume
+
+    @contextlib.contextmanager
+    def _record_scan_exit() -> Iterator[None]:
+        """Record whatever leaves one of the scan body's exception handlers.
+
+        Every exit from the body itself passes through a handler below, so wrapping the
+        handlers records the scan's own outcome whole: an exception the handler re-raises, and
+        an interrupt that arrives inside the handler while it is writing a final status.
+        """
+        nonlocal scan_exc, scan_abnormal, scan_cancelled
+        try:
+            yield
+        except BaseException as exc:
+            if scan_exc is None:
+                scan_exc = exc
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
+                # An interrupt inside a handler ends the scan abnormally too: the coverage
+                # probes must not run, and the sandbox must not be kept for the next phase.
+                scan_cancelled = True
+                scan_abnormal = True
+            raise
+
     try:
         if pre_agent is not None:
             # Marked before the call: a sandbox gets one new-sandbox call, even if it is cut off,
@@ -1155,108 +1184,224 @@ async def _run_scan(
                 )
         return result  # noqa: TRY300
     except BudgetExceededError as exc:
-        if exc is pre_agent_error:
-            scan_abnormal = True
-            raise
-        logger.info("Scan %s stopped: %s", scan_id, exc)
-        _note_exit_reason(_budget_stop_exit_reason(coordinator))
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "stopped")
+        with _record_scan_exit():
+            if exc is pre_agent_error:
+                scan_abnormal = True
+                raise
+            logger.info("Scan %s stopped: %s", scan_id, exc)
+            _note_exit_reason(_budget_stop_exit_reason(coordinator))
+            if root_id is not None:
+                with contextlib.suppress(Exception):
+                    await coordinator.set_status(root_id, "stopped")
         return None
     except RateLimitError as exc:
-        if exc is pre_agent_error:
-            scan_abnormal = True
-            raise
-        logger.warning(
-            "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'recon --resume %s' once the limit clears.",
-            scan_id,
-            exc,
-            scan_id,
-        )
-        _note_exit_reason("rate_limited")
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "stopped")
+        with _record_scan_exit():
+            if exc is pre_agent_error:
+                scan_abnormal = True
+                raise
+            logger.warning(
+                "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
+                "Resume with 'recon --resume %s' once the limit clears.",
+                scan_id,
+                exc,
+                scan_id,
+            )
+            _note_exit_reason("rate_limited")
+            if root_id is not None:
+                with contextlib.suppress(Exception):
+                    await coordinator.set_status(root_id, "stopped")
         return None
     except (asyncio.CancelledError, KeyboardInterrupt):
-        logger.info("Scan %s interrupted by the user", scan_id)
-        scan_cancelled = True
-        scan_abnormal = True
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "running")
-        raise
-    except BaseException as exc:
-        audit_failed = isinstance(exc, AuditUnavailableError)
-        logger.exception("Strix scan %s failed", scan_id)
-        scan_abnormal = True
-        if root_id is not None and exc is not pre_agent_error:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "failed")
-        if audit_failed:
-            report_state = get_global_report_state()
-            if report_state is not None:
+        with _record_scan_exit():
+            logger.info("Scan %s interrupted by the user", scan_id)
+            scan_cancelled = True
+            scan_abnormal = True
+            if root_id is not None:
                 with contextlib.suppress(Exception):
-                    report_state.record_audit_failure()
-        if exc is pre_agent_error:
-            raise  # the caller's own error: its type and details are what it acts on
-        # Scrub before the exception leaves the engine for the Temporal activity
-        # and control plane; drop the cause chain so no raw text rides along.
-        raise _sanitized_failure(exc) from None
+                    await coordinator.set_status(root_id, "running")
+            raise
+    except BaseException as exc:
+        with _record_scan_exit():
+            audit_failed = isinstance(exc, AuditUnavailableError)
+            logger.exception("Strix scan %s failed", scan_id)
+            scan_abnormal = True
+            if root_id is not None and exc is not pre_agent_error:
+                with contextlib.suppress(Exception):
+                    await coordinator.set_status(root_id, "failed")
+            if audit_failed:
+                report_state = get_global_report_state()
+                if report_state is not None:
+                    with contextlib.suppress(Exception):
+                        report_state.record_audit_failure()
+            if exc is pre_agent_error:
+                raise  # the caller's own error: its type and details are what it acts on
+            # Scrub before the exception leaves the engine for the Temporal activity
+            # and control plane; drop the cause chain so no raw text rides along.
+            raise _sanitized_failure(exc) from None
     finally:
+        # One guarded teardown boundary, taken on every exit path. Each step runs to completion
+        # even when the operator cancels this scan or a step is interrupted: the snapshot hook
+        # and the sandbox release are the engine's last chance to keep an attempt's evidence.
+        # An exception the scan body itself is unwinding (most importantly
+        # AuditUnavailableError) stays primary; a teardown-originated one is raised at the end,
+        # once every step has settled.
+        primary_exc: BaseException | None = scan_exc
+        # Teardown's own trouble, tracked apart from the scan body's: a step that failed or was
+        # abandoned may still be working inside the sandbox, which decides whether this
+        # teardown may still start the coverage worker's probes.
+        teardown_failed = False
+
+        def _record_teardown_exception(exc: BaseException) -> None:
+            nonlocal primary_exc, scan_abnormal, scan_cancelled, teardown_failed
+            logger.warning("Teardown of scan %s did not complete cleanly", scan_id, exc_info=exc)
+            if primary_exc is None:
+                primary_exc = exc
+            # An interrupted teardown leaves nothing owning the sandbox, so release it below.
+            scan_abnormal = True
+            teardown_failed = True
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
+                scan_cancelled = True
+
+        async def _settled(awaitable: Awaitable[Any]) -> tuple[Any, BaseException | None]:
+            # asyncio rethrows KeyboardInterrupt and SystemExit out of a task into the event
+            # loop before the waiter resumes, so catch everything inside the task and hand it
+            # back as a value, as _run_root_until_fatal does for the root agent loop.
+            try:
+                return await awaitable, None
+            except BaseException as exc:  # noqa: BLE001 - recorded once teardown settles
+                return None, exc
+
+        async def _guarded_await(
+            awaitable: Awaitable[Any],
+            *,
+            suppress_exceptions: bool = False,
+            bounded: bool = True,
+        ) -> Any:
+            """Run one teardown step, then record how it ended.
+
+            ``bounded`` steps run before the evidence snapshot, so one that never settles is
+            abandoned at its deadline rather than allowed to cost the snapshot. The sandbox
+            release and the heartbeat stop pass ``bounded=False``: nothing is left for a
+            deadline to protect there, and walking away from a half-finished container delete
+            while the reaper is free to recreate the sandbox is worse than waiting for it.
+            """
+            loop = asyncio.get_running_loop()
+            ends_at = loop.time() + _TEARDOWN_STEP_DEADLINE_S if bounded else None
+            task = asyncio.ensure_future(_settled(awaitable))
+            while not task.done():
+                remaining = None
+                if ends_at is not None:
+                    remaining = ends_at - loop.time()
+                    if remaining <= 0:
+                        break
+                try:
+                    # asyncio.wait, not shield: cancelling this scan leaves the step running,
+                    # so the interruption is recorded and the step still gets its deadline.
+                    await asyncio.wait({task}, timeout=remaining)
+                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                    _record_teardown_exception(exc)
+                except BaseException as exc:  # noqa: BLE001 - asyncio.wait raises nothing else
+                    _record_teardown_exception(exc)
+                    break
+            if not task.done():
+                task.cancel()
+                try:
+                    await asyncio.wait({task}, timeout=_TEARDOWN_ABANDON_GRACE_S)
+                except BaseException as exc:  # noqa: BLE001 - interrupted while it settles
+                    _record_teardown_exception(exc)
+                # Recorded even for a step whose ordinary failures are best-effort: one that
+                # will not settle may still be working inside the sandbox, so the phase fails
+                # and the sandbox is released instead of being handed to the next phase.
+                _record_teardown_exception(
+                    TimeoutError(
+                        f"teardown step did not finish within {_TEARDOWN_STEP_DEADLINE_S:.0f}s"
+                    )
+                )
+                return None
+            try:
+                value, failure = task.result()
+            except BaseException as exc:  # noqa: BLE001 - the step cancelled its own task
+                _record_teardown_exception(exc)
+                return None
+            if failure is None:
+                return value
+            if not (suppress_exceptions and isinstance(failure, Exception)):
+                _record_teardown_exception(failure)
+            return None
+
+        def _guarded_call(call: Callable[..., Any], *, suppress_exceptions: bool = True) -> Any:
+            try:
+                return call()
+            except Exception as exc:  # noqa: BLE001 - recorded or suppressed, never raised here
+                # Session-close, audit-recording and telemetry callbacks were historically
+                # best-effort. Preserve that contract; the snapshot hook is not one of them.
+                if not suppress_exceptions:
+                    _record_teardown_exception(exc)
+                return None
+            except BaseException as exc:  # noqa: BLE001 - cancellation/interrupt
+                _record_teardown_exception(exc)
+                return None
+
+        async def _guarded_coverage(awaitable: Awaitable[Any]) -> Any:
+            """Coverage is the one step the operator can cut short.
+
+            It is awaited unshielded, so cancelling the scan stops the worker's probes instead
+            of waiting out their deadline. Teardown then runs on to the snapshot and release.
+            """
+            try:
+                return await awaitable
+            except BaseException as exc:  # noqa: BLE001 - re-raised after teardown
+                _record_teardown_exception(exc)
+                return None
+
         configure_spill_writer(None)
         # Settle descendants before closing sessions: on a clean finish a child
         # can still be mid-turn, and closing its session underneath it crashes it.
         if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.cancel_descendants(root_id)
+            await _guarded_await(coordinator.cancel_descendants(root_id), suppress_exceptions=True)
         for s in sessions_to_close:
-            with contextlib.suppress(Exception):
-                s.close()
-        if mcp_registry is not None:
-            with contextlib.suppress(Exception):
-                await mcp_registry.close()
-        with contextlib.suppress(Exception):
-            await coordinator._maybe_snapshot()
+            # Bound in the lambda, so a session object without close() is the guarded call's
+            # problem and not this loop's: the runner tolerates a stub session.
+            _guarded_call(lambda s=s: s.close())
         if audit_failed:
             report_state = get_global_report_state()
             if report_state is not None:
-                with contextlib.suppress(Exception):
-                    report_state.record_audit_failure()
+                _guarded_call(report_state.record_audit_failure)
+        if mcp_registry is not None:
+            await _guarded_await(mcp_registry.close(), suppress_exceptions=True)
+        await _guarded_await(coordinator._maybe_snapshot(), suppress_exceptions=True)
         # Recon: capture the gateway's observed traffic and run the engine's
         # deterministic coverage worker while the sandbox session + gateway
         # client are still live in the session cache — they exec through the
         # gateway and write their revision-bound results to the run dir for the
         # engine to fold onto the coverage ledger after this returns. This must
-        # precede teardown (cleanup() evicts the session they need), so it is
-        # wrapped in its own try/finally: teardown below runs even if coverage is
-        # cancelled or raises. Skipped on an interrupt — a cancelled scan is being
-        # torn down, not finished, and the worker's probe budget could run long.
-        # Gated by the flag the Recon entrypoint sets on its final phase; a no-op
-        # for run_strix_scan.
-        try:
-            if (
-                (audit_failed or (run_coverage_worker_on_exit and is_resume))
-                and scan_abnormal
-                and not scan_cancelled
-            ):
-                try:
-                    await _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
-                except asyncio.CancelledError:
-                    if not audit_failed:
-                        raise
-            # A refused start sends nothing further, the coverage probes included.
-            if (
-                run_coverage_worker_on_exit
-                and not scan_cancelled
-                and not audit_failed
-                and pre_agent_error is None
-                and resume_ready
-                and not coordinator.operator_paused
-                and not (is_resume and scan_abnormal)
-            ):
+        # precede the release below, which evicts the session they need. Skipped on
+        # an interrupt — a cancelled scan is being torn down, not finished, and the
+        # worker's probe budget could run long. Gated by the flag the Recon
+        # entrypoint sets on its final phase; a no-op for run_strix_scan.
+        if (
+            (audit_failed or (run_coverage_worker_on_exit and is_resume))
+            and scan_abnormal
+            and not scan_cancelled
+        ):
+            await _guarded_coverage(
+                _capture_gateway_coverage(scan_id, run_dir, failed_attempt=True)
+            )
+        # A refused start sends nothing further, the coverage probes included. Nor does a
+        # teardown that has already gone wrong: an abandoned step may still be acting inside
+        # the sandbox, and the worker's traffic would mix into this attempt's evidence.
+        if (
+            run_coverage_worker_on_exit
+            and not scan_cancelled
+            and not teardown_failed
+            and not audit_failed
+            and pre_agent_error is None
+            and resume_ready
+            and not coordinator.operator_paused
+            and not (is_resume and scan_abnormal)
+        ):
+
+            async def _coverage_with_deadline() -> None:
                 try:
                     await asyncio.wait_for(
                         _run_coverage_on_exit(
@@ -1276,33 +1421,62 @@ async def _run_scan(
                         _COVERAGE_DEADLINE_S,
                         scan_id,
                     )
-        finally:
-            if cleanup_on_exit:
-                logger.info("Tearing down sandbox session for scan %s", scan_id)
-                if audit_failed:
-                    await _cleanup_after_audit_failure(scan_id)
-                else:
-                    await session_manager.cleanup(scan_id)
-            if not scan_cancelled:
-                _save_stop_artifacts()
-            # Last, so the sandbox looks live to the reaper through coverage and teardown. A phase
-            # that retains the sandbox keeps the heartbeat for the gap before the next phase, unless
-            # it ended abnormally: then nothing owns the sandbox and the reaper may take it.
-            if cleanup_on_exit:
-                await heartbeat.stop()
-            elif scan_abnormal:
-                # The failed attempt's sandbox would otherwise stay cached: a retry in this worker
-                # would reuse it without going near the reaper, and its heartbeat is gone.
-                if audit_failed:
-                    await _cleanup_after_audit_failure(scan_id)
-                else:
-                    with contextlib.suppress(Exception):
-                        await session_manager.cleanup(scan_id)
-                await heartbeat.stop()
-            else:
-                heartbeat.alive = None
-            logger.info("Strix scan %s done", scan_id)
-            teardown_logging()
+
+            await _guarded_coverage(_coverage_with_deadline())
+
+        # The snapshot hook reads the live capture client's verified role stamps, so it runs
+        # while the session cache still holds that client and before the release below evicts
+        # it. A pending cancellation cannot skip it, and a failing hook cannot skip the
+        # release: the failure is recorded and raised after teardown instead, because by then
+        # the sandbox it would have snapshotted is gone and the caller must not see success.
+        if post_scan is not None:
+            _guarded_call(post_scan, suppress_exceptions=False)
+
+        released = False
+
+        async def _release_sandbox() -> None:
+            """Drop this scan's sandbox from the session cache. Runs at most once."""
+            nonlocal released
+            if released:
+                return
+            released = True
+            logger.info("Tearing down sandbox session for scan %s", scan_id)
+            await _guarded_await(
+                _cleanup_after_audit_failure(scan_id)
+                if audit_failed
+                else session_manager.cleanup(scan_id),
+                bounded=False,
+            )
+
+        # Report artifacts first: they need nothing from the sandbox, and writing them before
+        # the release keeps the release and the heartbeat as the last decisions teardown makes.
+        if not scan_cancelled:
+            _guarded_call(_save_stop_artifacts)
+        # An abnormal phase releases the sandbox even when the caller asked to retain it: the
+        # failed attempt's sandbox would otherwise stay cached for a retry in this worker that
+        # never goes near the reaper, with its heartbeat already gone. scan_abnormal is read
+        # here rather than earlier, so a step interrupted anywhere above still releases it.
+        if cleanup_on_exit or scan_abnormal:
+            await _release_sandbox()
+            # Last, so the sandbox looks live to the reaper through coverage and teardown.
+            await _guarded_await(heartbeat.stop(), bounded=False)
+        else:
+            heartbeat.alive = None
+        logger.info("Strix scan %s done", scan_id)
+        _guarded_call(teardown_logging)
+        if scan_abnormal and not released:
+            # Only the two callbacks above can get here: one of them was interrupted after the
+            # decision, and a failed phase's sandbox must not stay cached for a retry.
+            await _release_sandbox()
+            await _guarded_await(heartbeat.stop(), bounded=False)
+
+        # The scan body's own exception is already unwinding and stays primary. A
+        # teardown-originated one is raised here instead, scrubbed like a scan failure when it
+        # is an ordinary exception, because it crosses into the Temporal activity too.
+        if scan_exc is None and primary_exc is not None:
+            if isinstance(primary_exc, Exception):
+                raise _sanitized_failure(primary_exc) from None
+            raise primary_exc
 
 
 def _ensure_engine_on_path() -> None:
@@ -1355,6 +1529,15 @@ _COVERAGE_PROGRESS_INTERVAL_S = 60.0
 # and the sandbox is torn down, so the engine completes the run (its finalizer
 # records the missing/partial coverage) instead of the activity hanging.
 _COVERAGE_DEADLINE_S = 1800.0
+
+# Bound on each teardown step that runs before the evidence snapshot. Those steps are waited on
+# even while this scan is being cancelled, so an interrupt cannot cost the snapshot; the deadline
+# is what stops one that never settles (a child that ignores cancellation, a stuck MCP server)
+# from holding the scan open instead. Generous: a child mid-turn settles in seconds. Past it the
+# step is cancelled, the phase is marked abnormal because the step may still be using the
+# sandbox, and teardown goes on to the snapshot and the release.
+_TEARDOWN_STEP_DEADLINE_S = 300.0
+_TEARDOWN_ABANDON_GRACE_S = 5.0
 
 
 async def _capture_gateway_coverage(
@@ -1555,6 +1738,7 @@ async def run_recon_scan(
     ask_timeout_seconds: float | None = None,
     ask_deadline_at: float | None = None,
     pre_agent: PreAgentHook | None = None,
+    post_scan: PostScanHook | None = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1591,6 +1775,8 @@ async def run_recon_scan(
     session and whether this sandbox is new to the hook. Text it returns joins the root's
     instructions. An exception ends the run, unchanged, with no model turn and no coverage worker.
     The hook must redact its own error.
+    ``post_scan`` runs after optional coverage and immediately before sandbox cleanup, including
+    cancellation and failure paths. It is synchronous so cancellation cannot interrupt it.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1629,4 +1815,5 @@ async def run_recon_scan(
         ask_timeout_seconds=ask_timeout_seconds,
         ask_deadline_at=ask_deadline_at,
         pre_agent=pre_agent,
+        post_scan=post_scan,
     )
