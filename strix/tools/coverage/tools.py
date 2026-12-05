@@ -83,10 +83,17 @@ def _discovery_errors(record: Any) -> list[str]:
 
 def discovery_completeness_errors() -> list[str]:
     """Return no errors only when the persisted ledger has a complete discovery record."""
-    records = [entry.get("discovery") for entry in get_coverage_entries() if "discovery" in entry]
-    if not records:
+    entries = [entry for entry in get_coverage_entries() if "discovery" in entry]
+    if not entries:
         return ["discovery record is missing"]
-    errors = [_discovery_errors(record) for record in records]
+    errors: list[list[str]] = []
+    for entry in entries:
+        entry_errors = _discovery_errors(entry.get("discovery"))
+        if entry.get("outcome") != "no_issue_found":
+            entry_errors.append(
+                f"discovery completeness is still marked {entry.get('outcome') or 'open'}"
+            )
+        errors.append(entry_errors)
     if any(not record_errors for record_errors in errors):
         return []
     return errors[-1]

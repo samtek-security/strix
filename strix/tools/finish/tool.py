@@ -20,6 +20,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _has_http_target(inner: dict[str, Any]) -> bool:
+    targets = inner.get("scan_targets")
+    return isinstance(targets, list) and any(
+        isinstance(target, str) and target.strip().lower().startswith(("http://", "https://"))
+        for target in targets
+    )
+
+
 def _do_finish(
     *,
     parent_id: str | None,
@@ -365,7 +373,7 @@ async def finish_scan(
             default=str,
         )
 
-    if inner.get("coverage_tools") is True and parent_id is None:
+    if inner.get("coverage_tools") is True and parent_id is None and _has_http_target(inner):
         from strix.tools.coverage.tools import discovery_completeness_errors
 
         discovery_errors = discovery_completeness_errors()

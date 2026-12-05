@@ -12,6 +12,7 @@ from strix.report.coverage import build_coverage_document
 from strix.report.state import set_global_report_state
 from strix.tools.coverage.tools import (
     _record_discovery_impl,
+    _update_impl,
     discovery_completeness_errors,
     get_coverage_entries,
     hydrate_coverage_from_disk,
@@ -100,9 +101,14 @@ def test_complete_record_persists_hydrates_and_reaches_the_artifact(tmp_path: Pa
     assert document["entries"][0]["discovery"]["method_matrix"]
 
 
-async def _finish() -> dict[str, Any]:
+async def _finish(*, scan_targets: list[str] | None = None) -> dict[str, Any]:
     ctx = ToolContext(
-        context={"agent_id": "root", "parent_id": None, "coverage_tools": True},
+        context={
+            "agent_id": "root",
+            "parent_id": None,
+            "coverage_tools": True,
+            "scan_targets": scan_targets or ["https://app.example.test"],
+        },
         tool_name="finish_scan",
         tool_call_id="call-1",
         tool_arguments=_FINISH_ARGS,
@@ -128,3 +134,33 @@ async def test_finish_accepts_complete_record() -> None:
 
     assert result["success"] is True
     assert result["scan_completed"] is True
+
+
+@pytest.mark.asyncio
+async def test_source_only_scan_does_not_require_route_discovery() -> None:
+    result = await _finish(scan_targets=["/workspace/source"])
+
+    assert result["success"] is True
+    assert result["scan_completed"] is True
+
+
+@pytest.mark.asyncio
+async def test_reopened_discovery_record_blocks_finish() -> None:
+    recorded = _record_discovery_impl(**_complete())
+    assert recorded["success"] is True
+    updated = _update_impl(
+        entry_id=recorded["entry_id"],
+        outcome="needs_follow_up",
+        evidence="A newly observed route invalidated the method matrix.",
+        agent_id="root",
+        agent_name="Root Agent",
+    )
+    assert updated["success"] is True
+
+    result = await _finish()
+
+    assert result["success"] is False
+    assert result["scan_completed"] is False
+    assert result["missing_discovery"] == [
+        "discovery completeness is still marked needs_follow_up"
+    ]
