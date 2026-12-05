@@ -195,6 +195,105 @@ async def test_cancelled_resumable_agent_keeps_and_reclaims_lease(
     assert registry.claim_provisioned_account("other") is None
 
 
+@pytest.mark.parametrize("existing_lease", [False, True])
+async def test_terminal_restore_preserves_but_does_not_allocate_lease(
+    tmp_path: Path, monkeypatch: Any, existing_lease: bool
+) -> None:
+    _fresh(tmp_path)
+    registry.seed_provisioned_accounts(
+        "<credential><username>qa-one@example.com</username></credential>"
+    )
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root", None)
+    await coordinator.register("child", "Child", "root", task="test")
+    await coordinator.set_status("child", "completed")
+    if existing_lease:
+        assert registry.claim_provisioned_account("child") == "qa-one@example.com"
+
+    start = AsyncMock()
+    monkeypatch.setattr(execution, "_start_child_runner", start)
+    await execution.respawn_subagents(
+        coordinator=coordinator,
+        factory=lambda **_kwargs: object(),
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=True,
+        parent_ctx={},
+        root_id="root",
+    )
+
+    expected = "qa-one@example.com" if existing_lease else None
+    assert registry.provisioned_account_for_agent("child") == expected
+    other_account = registry.claim_provisioned_account("other")
+    assert other_account == (None if existing_lease else "qa-one@example.com")
+
+
+async def test_respawn_startup_failure_releases_lease(tmp_path: Path, monkeypatch: Any) -> None:
+    _fresh(tmp_path)
+    registry.seed_provisioned_accounts(
+        "<credential><username>qa-one@example.com</username></credential>"
+    )
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root", None)
+    await coordinator.register("child", "Child", "root", task="test")
+
+    monkeypatch.setattr(execution, "_start_child_runner", AsyncMock(side_effect=RuntimeError))
+    await execution.respawn_subagents(
+        coordinator=coordinator,
+        factory=lambda **_kwargs: object(),
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        parent_ctx={},
+        root_id="root",
+    )
+
+    assert coordinator.statuses["child"] == "crashed"
+    assert registry.claim_provisioned_account("other") == "qa-one@example.com"
+
+
+async def test_child_loop_failure_releases_lease(tmp_path: Path, monkeypatch: Any) -> None:
+    _fresh(tmp_path)
+    registry.seed_provisioned_accounts(
+        "<credential><username>qa-one@example.com</username></credential>"
+    )
+    assert registry.claim_provisioned_account("child") == "qa-one@example.com"
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "Root", None)
+    await coordinator.register("child", "Child", "root", task="test")
+
+    async def failed(**_kwargs: Any) -> None:
+        raise RuntimeError("loop failed")
+
+    monkeypatch.setattr(execution, "run_agent_loop", failed)
+    await execution._start_child_runner(
+        parent_ctx={},
+        coordinator=coordinator,
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=[],
+        run_config=RunConfig(),
+        max_turns=1,
+        interactive=False,
+        child_agent=SimpleNamespace(name="Child"),
+        child_id="child",
+        name="Child",
+        parent_id="root",
+        task="test",
+        skills=[],
+        initial_input=[],
+    )
+    task = coordinator.runtimes["child"].task
+    assert task is not None
+    await task
+
+    assert coordinator.statuses["child"] == "failed"
+    assert registry.claim_provisioned_account("other") == "qa-one@example.com"
+
+
 def test_concurrent_registration_has_one_owner(tmp_path: Path) -> None:
     _fresh(tmp_path)
 
@@ -264,6 +363,103 @@ def test_failed_hydration_disables_writes_and_preserves_file(tmp_path: Path) -> 
         == 0
     )
     assert path.read_text(encoding="utf-8") == "{broken"
+
+
+def test_missing_state_preserves_surviving_cleanup_export(tmp_path: Path) -> None:
+    export = tmp_path / "test_objects.csv"
+    export.write_text("surviving cleanup inventory\n", encoding="utf-8")
+
+    _fresh(tmp_path)
+
+    assert export.read_text(encoding="utf-8") == "surviving cleanup inventory\n"
+    assert not registry.register("seed", "object", "provisioned")
+
+
+def test_partial_hydration_duplicate_preserves_cleanup_export(tmp_path: Path) -> None:
+    state = tmp_path / ".state"
+    state.mkdir()
+    (state / "test_objects.json").write_text(
+        json.dumps(
+            {
+                "valid": {
+                    "target": "https://shop.example",
+                    "identifier": "42",
+                    "kind": "record",
+                    "source": "agent",
+                    "created_at": "2026-12-05T00:00:00+00:00",
+                    "agent_id": "a1",
+                    "cleanup_hint": "DELETE /records/42",
+                },
+                "invalid": {"identifier": "99"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    export = tmp_path / "test_objects.csv"
+    export.write_text("surviving cleanup inventory\n", encoding="utf-8")
+
+    registry.hydrate_test_objects_from_disk(state)
+
+    assert not registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="https://shop.example",
+        cleanup_hint="DELETE /records/42",
+    )
+    assert export.read_text(encoding="utf-8") == "surviving cleanup inventory\n"
+
+
+def test_fresh_hydration_persists_empty_state_before_export(tmp_path: Path) -> None:
+    state = tmp_path / ".state"
+    _fresh(tmp_path)
+    assert json.loads((state / "test_objects.json").read_text(encoding="utf-8")) == {}
+
+    _fresh(tmp_path)
+
+    assert registry.register("seed", "object", "provisioned")
+
+
+def test_workspace_target_keys_preserve_case(tmp_path: Path) -> None:
+    _fresh(tmp_path)
+    for target in ("/workspace/A", "/workspace/a"):
+        assert registry.register(
+            "42", "record", "agent", "a1", target=target, cleanup_hint="delete record"
+        )
+
+    assert {item["target"] for item in registry.lookup_test_objects("a1")} == {
+        "/workspace/A",
+        "/workspace/a",
+    }
+
+
+def test_url_key_normalizes_scheme_and_host_but_preserves_path_case(tmp_path: Path) -> None:
+    _fresh(tmp_path)
+    assert registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="HTTPS://SHOP.Example/Records",
+        cleanup_hint="delete record",
+    )
+    assert not registry.register(
+        "42",
+        "record",
+        "agent",
+        "a2",
+        target="https://shop.example/Records",
+        cleanup_hint="conflicting cleanup",
+    )
+    assert registry.register(
+        "42",
+        "record",
+        "agent",
+        "a1",
+        target="https://shop.example/records",
+        cleanup_hint="delete lowercase record",
+    )
 
 
 def test_hydration_rebuilds_missing_cleanup_export(tmp_path: Path) -> None:
