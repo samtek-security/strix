@@ -31,18 +31,20 @@ class _RefusedError(Exception):
         self.role = role
 
 
-def _scan(hook: Any, **kwargs: Any) -> Any:
-    return asyncio.run(
-        runner.run_recon_scan(
-            scan_config={"targets": [], "user_instructions": "base"},
-            scan_id="pre-agent",
-            image="img",
-            model="openai/gpt-4o",
-            mcp_connection_requests=[],
-            pre_agent=hook,
-            **kwargs,
-        )
+def _scan_coro(hook: Any, **kwargs: Any) -> Any:
+    return runner.run_recon_scan(
+        scan_config={"targets": [], "user_instructions": "base"},
+        scan_id="pre-agent",
+        image="img",
+        model="openai/gpt-4o",
+        mcp_connection_requests=[],
+        pre_agent=hook,
+        **kwargs,
     )
+
+
+def _scan(hook: Any, **kwargs: Any) -> Any:
+    return asyncio.run(_scan_coro(hook, **kwargs))
 
 
 @pytest.fixture
@@ -918,6 +920,186 @@ def test_every_teardown_await_settles_after_cancellation(  # noqa: PLR0915 - awa
     assert "snapshot" in order
     assert "cleanup" in order
     assert "heartbeat" in order
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("raise_at", ["mcp_close", "coordinator_snapshot", "cleanup"])
+def test_process_interrupt_in_teardown_finishes_the_remaining_steps(
+    seen: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    raise_at: str,
+    interrupt: type[BaseException],
+) -> None:
+    """asyncio rethrows these out of a task, so teardown has to catch them inside it."""
+    order: list[str] = []
+    coordinator = AgentCoordinator()
+
+    async def close(_registry: McpRegistry) -> None:
+        if raise_at == "mcp_close":
+            raise interrupt
+
+    async def snapshot() -> None:
+        if raise_at == "coordinator_snapshot":
+            raise interrupt
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+        if raise_at == "cleanup":
+            raise interrupt
+
+    original_heartbeat_stop = runner._SandboxHeartbeat.stop
+
+    async def heartbeat_stop(heartbeat: Any) -> None:
+        order.append("heartbeat")
+        await original_heartbeat_stop(heartbeat)
+
+    monkeypatch.setattr(McpRegistry, "close", close)
+    monkeypatch.setattr(coordinator, "_maybe_snapshot", snapshot)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    monkeypatch.setattr(runner._SandboxHeartbeat, "stop", heartbeat_stop)
+
+    async def drive() -> str:
+        with pytest.raises(interrupt):
+            await _scan_coro(
+                None,
+                coordinator=coordinator,
+                # An interrupt before the release marks the phase abnormal, which releases a
+                # retained sandbox on its own; interrupting the release itself needs one
+                # asked for.
+                cleanup_on_exit=(raise_at == "cleanup"),
+                post_scan=lambda: order.append("snapshot"),
+            )
+        return "the scan carried the interrupt"
+
+    try:
+        carried = asyncio.run(drive())
+    except BaseException as exc:  # noqa: BLE001 - what a rethrow out of a task looks like
+        # An interrupt raised inside a teardown task and not caught there reaches the event
+        # loop, leaves through run_until_complete, and abandons the rest of teardown.
+        pytest.fail(f"{type(exc).__name__} left the event loop; teardown reached {order}")
+    assert carried == "the scan carried the interrupt"
+    assert order == ["snapshot", "cleanup", "heartbeat"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+def test_scan_cancelled_from_outside_waits_for_pending_cleanup(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling the scan task joins the teardown step that is already in flight."""
+    order: list[str] = []
+    cleanup_running = asyncio.Event()
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup_started")
+        cleanup_running.set()
+        await asyncio.sleep(0.05)
+        order.append("cleanup_finished")
+
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+
+    async def drive() -> None:
+        scan = asyncio.ensure_future(_scan_coro(None, post_scan=lambda: order.append("snapshot")))
+        await cleanup_running.wait()
+        scan.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await scan
+
+    asyncio.run(drive())
+
+    assert order == ["snapshot", "cleanup_started", "cleanup_finished"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+def test_teardown_failure_surfaces_while_the_caller_handles_its_own_exception(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan's own outcome decides this, not the caller's ambient exception state."""
+    assert seen["bundle"]
+    order: list[str] = []
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+
+    def caller_fails() -> None:
+        raise ValueError("the caller's own failure")
+
+    async def drive() -> None:
+        try:
+            caller_fails()
+        except ValueError:
+            await _scan_coro(None, post_scan=lambda: order.append("snapshot"))
+
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        asyncio.run(drive())
+    assert order == ["snapshot", "cleanup"]
+
+
+def test_post_scan_failure_releases_the_sandbox_and_surfaces_after_cleanup(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    def failing_snapshot() -> None:
+        order.append("snapshot")
+        raise OSError("cannot write the snapshot")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(OSError, match="cannot write the snapshot"):
+        _scan(None, cleanup_on_exit=False, post_scan=failing_snapshot)
+    assert order == ["snapshot", "cleanup"]
+    assert seen["bundle"]["_heartbeat"].stopped
+
+
+def test_scan_failure_stays_primary_over_a_post_scan_failure(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert seen["bundle"]
+    order: list[str] = []
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise RuntimeError("scan failed")
+
+    def failing_snapshot() -> None:
+        order.append("snapshot")
+        raise OSError("cannot write the snapshot")
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(RuntimeError, match="scan failed"):
+        _scan(None, post_scan=failing_snapshot)
+    assert order == ["snapshot", "cleanup"]
+
+
+def test_audit_failure_stays_primary_over_post_scan_cancellation(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def fail_loop(**_kwargs: Any) -> None:
+        raise AuditUnavailableError("audit unavailable")
+
+    def cancel_snapshot() -> None:
+        order.append("snapshot")
+        raise asyncio.CancelledError
+
+    async def cleanup(*_args: Any, **_kwargs: Any) -> None:
+        order.append("cleanup")
+
+    monkeypatch.setattr(runner, "run_agent_loop", fail_loop)
+    monkeypatch.setattr(session_manager, "cleanup", cleanup)
+    with pytest.raises(AuditUnavailableError, match="audit unavailable"):
+        _scan(None, cleanup_on_exit=False, post_scan=cancel_snapshot)
+    assert order == ["snapshot", "cleanup"]
     assert seen["bundle"]["_heartbeat"].stopped
 
 
