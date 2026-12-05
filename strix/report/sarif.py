@@ -63,6 +63,7 @@ from strix.tools.coverage.discovery import (
     DISCOVERY_RISK_AREA,
     DISCOVERY_SURFACE,
     is_discovery_entry,
+    state_from_entries,
 )
 
 
@@ -830,6 +831,11 @@ def _validated_discovery_row(
     payload = entry.get("discovery")
     target = str(payload.get("target", "")) if isinstance(payload, dict) else ""
     state = states.get(target)
+    if state is None and target:
+        # A run whose record carries no target metadata produces no discovery
+        # states at all, and without this an invalid checklist would export as
+        # informational on the strength of its own claim.
+        state = state_from_entries([entry], target)
     if state is None or state.get("status") == DISCOVERY_COMPLETE:
         return entry, _DISCOVERY_OUTCOME_TO_KIND.get(str(entry.get("outcome", "")))
     detail = str(state.get("detail", "")).strip()

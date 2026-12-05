@@ -15,7 +15,7 @@ from agents.tool_context import ToolContext
 
 from strix.core.agents import AgentCoordinator
 from strix.core.inputs import build_scan_targets, build_web_scan_targets
-from strix.report.coverage import build_coverage_document
+from strix.report.coverage import build_coverage_document, security_outcome_counts
 from strix.report.sarif import write_sarif
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.coverage.tools import (
@@ -26,7 +26,6 @@ from strix.tools.coverage.tools import (
     get_coverage_entries,
     hydrate_coverage_from_disk,
     record_discovery,
-    security_outcome_counts,
 )
 from strix.tools.finish.tool import finish_scan
 
@@ -696,7 +695,7 @@ def test_discovery_is_excluded_from_every_coverage_count() -> None:
 
     assert document["summary"]["surfaces_reviewed"] == 0
     assert document["summary"]["outcomes"] == {}
-    assert security_outcome_counts() == {}
+    assert security_outcome_counts(get_coverage_entries()) == {}
 
 
 @pytest.mark.asyncio
@@ -987,7 +986,7 @@ def test_an_unresolved_class_skip_still_counts_in_the_outcome_histogram() -> Non
     # The histogram counts assessed surfaces, class skips included; only
     # discovery bookkeeping leaves it, and finish_scan agrees.
     assert summary["outcomes"] == {"needs_follow_up": 1}
-    assert security_outcome_counts() == {"needs_follow_up": 1}
+    assert security_outcome_counts(get_coverage_entries()) == {"needs_follow_up": 1}
     assert summary["surfaces_reviewed"] == 0
 
 
@@ -1132,6 +1131,108 @@ def test_an_unresolved_class_skip_stays_in_the_histogram() -> None:
 
     assert [gap["kind"] for gap in document["gaps"]] == ["needs_follow_up"]
     assert document["summary"]["outcomes"] == {"needs_follow_up": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_finish_and_the_artifact_count_a_superseded_skip_the_same_way() -> None:
+    assert (
+        _record_impl(
+            surface="class-skip",
+            risk_area="sqli",
+            outcome="needs_follow_up",
+            evidence="self_reported_budget_exhausted",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+    assert (
+        _record_impl(
+            surface="GET /search?q",
+            risk_area="sqli",
+            outcome="no_issue_found",
+            evidence="Parameterized queries on every reachable path.",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+
+    result = await _finish(web_targets=[])
+    summary = _document()["summary"]
+
+    # The scan's last word to the agent and the file the customer gets are one
+    # histogram now, so a superseded skip cannot be dropped by one and kept by
+    # the other.
+    assert result["coverage_outcomes"] == {"no_issue_found": 1}
+    assert summary["outcomes"] == {"no_issue_found": 1}
+    assert "coverage_warning" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_finish_and_the_artifact_agree_on_an_unresolved_skip() -> None:
+    assert (
+        _record_impl(
+            surface="class-skip",
+            risk_area="sqli",
+            outcome="needs_follow_up",
+            evidence="self_reported_budget_exhausted",
+            agent_id="worker",
+            agent_name="Worker",
+        )["success"]
+        is True
+    )
+
+    result = await _finish(web_targets=[])
+    summary = _document()["summary"]
+
+    assert result["coverage_outcomes"] == {"needs_follow_up": 1}
+    assert summary["outcomes"] == {"needs_follow_up": 1}
+
+
+def test_an_invalid_checklist_is_validated_without_target_metadata(tmp_path: Path) -> None:
+    _hydrate(tmp_path, _stored_checklist(wordlist_entries=3))
+
+    # No targets_info, so the document carries no discovery states at all.
+    document = build_coverage_document(
+        run_record={},
+        entries=get_coverage_entries(),
+        agent_graph={},
+        vulnerability_reports=[],
+    )
+
+    assert document["discovery"] == []
+    result = next(
+        item
+        for item in _coverage_results(tmp_path, document)
+        if item["properties"]["strix"]["surface"].endswith(_TARGET)
+    )
+
+    assert result["kind"] == "open"
+    assert result["properties"]["strix"]["coverage_outcome"] == "discovery_incomplete"
+    assert result["properties"]["strix"]["ledger_outcome"] == "no_issue_found"
+    assert "wordlist_entries must be at least 50" in result["message"]["text"]
+
+
+def test_a_valid_checklist_without_target_metadata_stays_informational(tmp_path: Path) -> None:
+    _hydrate(tmp_path, _stored_checklist())
+
+    document = build_coverage_document(
+        run_record={},
+        entries=get_coverage_entries(),
+        agent_graph={},
+        vulnerability_reports=[],
+    )
+    result = next(
+        item
+        for item in _coverage_results(tmp_path, document)
+        if item["properties"]["strix"]["surface"].endswith(_TARGET)
+    )
+
+    assert result["kind"] == "informational"
+    assert result["properties"]["strix"]["coverage_outcome"] == "discovery_checklist_recorded"
 
 
 # --- declarations are matched exactly ------------------------------------
