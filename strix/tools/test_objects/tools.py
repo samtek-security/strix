@@ -47,40 +47,51 @@ _REGISTRATION_REMINDER = (
 _objects: dict[str, dict[str, Any]] = {}
 _lock = threading.RLock()
 _path: Path | None = None
+_writes_enabled = False
 
 
-def _object_key(kind: str, identifier: str) -> str:
-    return json.dumps([kind, identifier], ensure_ascii=False, separators=(",", ":"))
+def _object_key(target: str, kind: str, identifier: str) -> str:
+    return json.dumps([target, kind, identifier], ensure_ascii=False, separators=(",", ":"))
 
 
 def hydrate_test_objects_from_disk(state_dir: Path) -> None:
-    """Load this run's registry, discarding malformed records."""
-    global _path  # noqa: PLW0603
+    """Load this run's registry; an unreadable file disables every later write."""
+    global _path, _writes_enabled  # noqa: PLW0603
     _path = state_dir / "test_objects.json"
     with _lock:
         _objects.clear()
+        _writes_enabled = False
         if not _path.exists():
+            _writes_enabled = True
+            _rebuild_csv()
             return
         try:
             data = cast("object", json.loads(_path.read_text(encoding="utf-8")))
         except (OSError, json.JSONDecodeError):
-            logger.exception("test_objects.json at %s is unreadable; starting empty", _path)
+            logger.exception("test_objects.json at %s is unreadable; registry is read-only", _path)
             return
-        if isinstance(data, dict):
-            entries = cast("dict[object, object]", data)
-            for old_key, raw_entry in entries.items():
-                if not isinstance(old_key, str) or not isinstance(raw_entry, dict):
-                    continue
-                entry = cast("dict[str, Any]", raw_entry)
-                identifier = entry.get("identifier", old_key)
-                kind = entry.get("kind", "object")
-                if isinstance(identifier, str) and isinstance(kind, str):
-                    entry["identifier"] = identifier
-                    _objects[_object_key(kind.casefold(), identifier)] = entry
+        if not isinstance(data, dict):
+            logger.error("test_objects.json at %s is not an object; registry is read-only", _path)
+            return
+        loaded: dict[str, dict[str, Any]] = {}
+        for old_key, raw_entry in cast("dict[object, object]", data).items():
+            if not isinstance(old_key, str) or not isinstance(raw_entry, dict):
+                continue
+            entry = cast("dict[str, Any]", raw_entry)
+            identifier = entry.get("identifier", old_key)
+            kind = entry.get("kind", "object")
+            target = entry.get("target", "")
+            if isinstance(identifier, str) and isinstance(kind, str) and isinstance(target, str):
+                entry["identifier"] = identifier
+                entry["target"] = target
+                loaded[_object_key(target.casefold(), kind.casefold(), identifier)] = entry
+        _objects.update(loaded)
+        _writes_enabled = True
+        _rebuild_csv()
 
 
 def _persist() -> bool:
-    if _path is None:
+    if _path is None or not _writes_enabled:
         return False
     try:
         _path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,31 +105,38 @@ def _persist() -> bool:
         return True
 
 
-def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
+def _rebuild_csv() -> bool:
+    """Atomically regenerate the operator cleanup export from authoritative state."""
     if _path is None:
-        return
+        return False
     path = _path.parent.parent / "test_objects.csv"
+    temporary = path.with_name(f".{path.name}.tmp")
     try:
-        new_file = not path.exists()
-        with path.open("a", encoding="utf-8", newline="") as file:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with temporary.open("w", encoding="utf-8", newline="") as file:
             writer = csv.writer(file)
-            if new_file:
-                writer.writerow(
-                    ["identifier", "kind", "source", "created_at", "agent", "cleanup_hint"]
-                )
             writer.writerow(
-                csv_safe(value)
-                for value in (
-                    identifier,
-                    entry["kind"],
-                    entry["source"],
-                    entry["created_at"],
-                    entry.get("agent_name") or "",
-                    entry.get("cleanup_hint") or "",
-                )
+                ["target", "identifier", "kind", "source", "created_at", "agent", "cleanup_hint"]
             )
+            for entry in _objects.values():
+                writer.writerow(
+                    csv_safe(value)
+                    for value in (
+                        entry.get("target") or "",
+                        entry["identifier"],
+                        entry["kind"],
+                        entry["source"],
+                        entry["created_at"],
+                        entry.get("agent_name") or "",
+                        entry.get("cleanup_hint") or "",
+                    )
+                )
+        temporary.replace(path)
     except OSError:
         logger.exception("test objects export to %s failed", path)
+        return False
+    else:
+        return True
 
 
 def register(
@@ -127,24 +145,36 @@ def register(
     source: str,
     agent_id: str | None = None,
     *,
+    target: str = "",
     agent_name: str | None = None,
     cleanup_hint: str = "",
 ) -> bool:
     """Atomically register one issued identifier; the first owner wins."""
     identifier = identifier.strip()
-    if not identifier or len(identifier) > _MAX_IDENTIFIER_CHARS:
-        return False
-    if source == "agent" and (not isinstance(agent_id, str) or not agent_id.strip()):
-        return False
+    normalized_target = target.strip()
     normalized_kind = kind.strip() or "object"
     hint = cleanup_hint.strip()[:_MAX_HINT_CHARS]
-    if source == "agent" and not hint:
+    if (
+        not identifier
+        or len(identifier) > _MAX_IDENTIFIER_CHARS
+        or (
+            source == "agent"
+            and (
+                not isinstance(agent_id, str)
+                or not agent_id.strip()
+                or not normalized_target
+                or not hint
+            )
+        )
+    ):
         return False
-    key = _object_key(normalized_kind.casefold(), identifier)
+    key = _object_key(normalized_target.casefold(), normalized_kind.casefold(), identifier)
     with _lock:
         if key in _objects:
+            _rebuild_csv()
             return False
         entry = {
+            "target": normalized_target,
             "identifier": identifier,
             "kind": normalized_kind,
             "source": source,
@@ -157,7 +187,7 @@ def register(
         if not _persist():
             del _objects[key]
             return False
-        _append_csv_row(identifier, entry)
+        _rebuild_csv()
     return True
 
 
@@ -221,6 +251,7 @@ async def register_test_object(
     ctx: RunContextWrapper,
     identifiers: list[str],
     kind: str,
+    target: str,
     cleanup_hint: str,
 ) -> str:
     """Record objects you just created on the target as this specialist's own.
@@ -231,6 +262,7 @@ async def register_test_object(
     Args:
         identifiers: IDs, emails, usernames, or names exactly as the target issued them.
         kind: Object type, for example account, record, upload, role, or tenant.
+        target: Exact target origin or workspace path that issued the object.
         cleanup_hint: Concrete deletion or restoration instruction, such as an API path.
     """
     raw_context: object = ctx.context
@@ -249,6 +281,7 @@ async def register_test_object(
                 kind,
                 "agent",
                 agent_id,
+                target=target,
                 agent_name=agent_name,
                 cleanup_hint=cleanup_hint,
             )

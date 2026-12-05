@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING, Any
 
 from agents.model_settings import ModelSettings
@@ -25,6 +26,31 @@ from strix.core.sessions import scrub_images_from_items
 
 if TYPE_CHECKING:
     from strix.config.settings import ReasoningEffort
+
+
+_CREDENTIAL_ELEMENT_RE = re.compile(
+    r"<credential\b(?![^>]*?/\s*>)[^>]*>.*?</credential\s*>|<credential\b[^>]*/\s*>",
+    re.I | re.S,
+)
+_CREDENTIAL_USERNAME_RE = re.compile(r"<username>\s*([^<\s][^<]*?)\s*</username>", re.I)
+
+
+def _assigned_credential_history(value: Any, assigned: str | None) -> Any:
+    """Copy history while withholding every declared credential except ``assigned``."""
+    if isinstance(value, str):
+
+        def replace(match: re.Match[str]) -> str:
+            usernames = _CREDENTIAL_USERNAME_RE.findall(match.group(0))
+            if assigned is not None and any(name.strip() == assigned for name in usernames):
+                return match.group(0)
+            return "<credential withheld>"
+
+        return _CREDENTIAL_ELEMENT_RE.sub(replace, value)
+    if isinstance(value, list):
+        return [_assigned_credential_history(item, assigned) for item in value]
+    if isinstance(value, dict):
+        return {key: _assigned_credential_history(item, assigned) for key, item in value.items()}
+    return value
 
 
 def _accepts_required_tool_choice(model_name: str | None) -> bool:
@@ -359,7 +385,9 @@ def child_initial_input(
     parts: list[str] = []
     if parent_history:
         rendered = json.dumps(
-            scrub_images_from_items(parent_history),
+            scrub_images_from_items(
+                _assigned_credential_history(parent_history, provisioned_account)
+            ),
             ensure_ascii=False,
             default=str,
         )

@@ -27,7 +27,7 @@ from openai import (
 )
 
 from strix.config import codex
-from strix.core.agents import AgentRuntime
+from strix.core.agents import TERMINAL_STATUSES, AgentRuntime
 from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
@@ -716,7 +716,8 @@ async def run_agent_loop(
             hooks=hooks,
         )
     finally:
-        release_provisioned_accounts(agent_id)
+        if coordinator.statuses.get(agent_id) in TERMINAL_STATUSES:
+            release_provisioned_accounts(agent_id)
         turn_retry.reset(retry_token)
         request_log.reset_call_context(token)
 
@@ -1027,6 +1028,16 @@ async def respawn_subagents(
                 )
 
             child_skills = list(md.get("skills") or [])
+            provisioned_account = claim_provisioned_account(child_id)
+            account_instruction = (
+                "Provisioned account assigned exclusively to this resumed specialist: "
+                f"{provisioned_account}. Continue using only this login."
+                if provisioned_account
+                else ""
+            )
+            restored_instruction = "\n\n".join(
+                part for part in (resume_instruction, account_instruction) if part
+            )
             tier = await coordinator.restored_tier(child_id)
             child_agent, child_config = _tiered_child(
                 factory, run_config, run_config_for, name=name, skills=child_skills, tier=tier
@@ -1048,7 +1059,7 @@ async def respawn_subagents(
                 initial_input=[],
                 start_parked=start_parked,
                 restored_status=restored_status,
-                resume_instruction=resume_instruction,
+                resume_instruction=restored_instruction,
                 event_sink=event_sink,
                 hooks=hooks,
             )

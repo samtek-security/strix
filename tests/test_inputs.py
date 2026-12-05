@@ -51,6 +51,28 @@ def test_child_initial_input_single_message_with_history() -> None:
     assert "Audit the login flow." in content
 
 
+def test_child_history_contains_only_its_assigned_credential() -> None:
+    history = [
+        {
+            "role": "user",
+            "content": (
+                "<credential><username>one@example.com</username>"
+                "<password>one-secret</password></credential>"
+                "<credential><username>two@example.com</username>"
+                "<password>two-secret</password></credential>"
+            ),
+        }
+    ]
+    result = child_initial_input(**_child_kwargs(history), provisioned_account="two@example.com")
+    content = result[0]["content"]
+
+    assert "two@example.com" in content
+    assert "two-secret" in content
+    assert "one@example.com" not in content
+    assert "one-secret" not in content
+    assert "credential withheld" in content
+
+
 @pytest.mark.parametrize(
     "parent_history",
     [[], [{"role": "assistant", "content": "previous work"}]],
