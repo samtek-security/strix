@@ -1555,6 +1555,14 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 except Exception:
                     logger.exception("image-strip recovery failed for %s", agent_id)
                     stripped = False
+                if coordinator.shutdown_requested:
+                    # Shutdown can land during the await above, not just before it
+                    # (the only case the check at the top of this handler catches):
+                    # falling through to salvage/failure below on a False here, real
+                    # or cancellation-caused, would still overwrite the resumable
+                    # status this whole fix exists to protect.
+                    await coordinator.mark_turn_settled(agent_id)
+                    raise asyncio.CancelledError from None
                 if stripped:
                     image_strips += 1
                     logger.info(
@@ -1576,6 +1584,12 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 except Exception:
                     logger.exception("overflow compaction recovery failed for %s", agent_id)
                     compacted = False
+                if coordinator.shutdown_requested:
+                    # maybe_compact's own is_cancelled check (strix.llm.compaction)
+                    # can be what made this False: recheck here rather than let a
+                    # shutdown-caused False read as a genuine compaction failure.
+                    await coordinator.mark_turn_settled(agent_id)
+                    raise asyncio.CancelledError from None
                 if compacted:
                     compactions += 1
                     logger.info(
