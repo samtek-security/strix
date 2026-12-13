@@ -937,6 +937,165 @@ async def test_structured_provider_refusal_fails_noninteractive_child(
     session.close()
 
 
+class _TransientErrorStream:
+    def __init__(self, exc: BaseException) -> None:
+        self.run_loop_exception: BaseException | None = exc
+        self.new_items: list[Any] = []
+
+    async def stream_events(self) -> Any:
+        for event in _NO_STREAM_EVENTS:
+            yield event
+
+    def cancel(self, mode: str = "immediate") -> None:  # noqa: ARG002
+        return
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_transient_retry_backoff_raises_instead_of_returning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient model error's own retry backoff can straddle a shutdown request.
+    start_cycle refuses the retried cycle once shutdown lands, and _run_cycle must raise
+    rather than return None: _run_until_lifecycle treats a None result from a still-
+    "running" agent as a missing tool call, which would otherwise drive a perfectly
+    resumable child into the exhausted-recovery crash path instead."""
+    stream = _TransientErrorStream(ConnectionError("boom"))
+    monkeypatch.setattr(
+        "strix.core.execution.Runner.run_streamed", lambda *_args, **_kwargs: stream
+    )
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+
+    async def _request_shutdown_instead_of_sleeping(_delay: float) -> None:
+        coordinator.request_shutdown()
+
+    monkeypatch.setattr(execution.asyncio, "sleep", _request_shutdown_instead_of_sleeping)
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution._run_cycle(
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=None,
+            interactive=True,
+            event_sink=None,
+            hooks=None,
+        )
+
+    assert coordinator.statuses["root"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_skips_retry_recovery_and_raises_instead_of_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient error landing mid-shutdown must not sleep out a retry backoff
+    (start_cycle will refuse the replay anyway) nor fall through to the failure path,
+    which would mark a perfectly resumable agent crashed/failed - overwriting the
+    status cancel_descendants is counting on being left alone."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    stream = _TransientErrorStream(ConnectionError("boom"))
+
+    # Shutdown lands while this very turn's stream is in flight, not before the
+    # cycle even starts - start_cycle's own shutdown check must not be what's doing
+    # the work here.
+    async def _events_then_shutdown() -> Any:
+        coordinator.request_shutdown()
+        for event in _NO_STREAM_EVENTS:
+            yield event
+
+    stream.stream_events = _events_then_shutdown
+    monkeypatch.setattr(
+        "strix.core.execution.Runner.run_streamed", lambda *_args, **_kwargs: stream
+    )
+
+    slept = False
+
+    async def _fail_if_slept(_delay: float) -> None:
+        nonlocal slept
+        slept = True
+
+    monkeypatch.setattr(execution.asyncio, "sleep", _fail_if_slept)
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution._run_cycle(
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=None,
+            interactive=True,
+            event_sink=None,
+            hooks=None,
+        )
+
+    assert slept is False
+    assert coordinator.statuses["root"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_overflow_recovery_raises_instead_of_failing(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """maybe_compact's own is_cancelled check (strix.llm.compaction) can be what
+    makes a forced compaction return False - not a genuine compaction failure. Either
+    way, falling through to the failure path on that False must not happen once
+    shutdown is why: it would overwrite the resumable status cancel_descendants
+    depends on being left alone."""
+    # Not a ConnectionError/APIError: _is_transient_model_error must not also match
+    # this, or the transient-retry branch (with its own real sleep) would run first
+    # and reach start_cycle's shutdown check on its own, masking whether the check
+    # this test targets is the one actually doing the work.
+    stream = _TransientErrorStream(RuntimeError("overflow, not really"))
+    monkeypatch.setattr(
+        "strix.core.execution.Runner.run_streamed", lambda *_args, **_kwargs: stream
+    )
+    monkeypatch.setattr("strix.core.execution.is_context_overflow", lambda _exc: True)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    session = SQLiteSession("root", tmp_path / "agents.db")
+
+    async def _compact_requests_shutdown_and_fails(*_args: Any, **kwargs: Any) -> bool:
+        # _compact_session is also the proactive (force=False) call at the top of
+        # every cycle; only the forced overflow-recovery call is under test here.
+        if not kwargs.get("force"):
+            return False
+        # Stands in for maybe_compact's own is_cancelled check returning False once
+        # shutdown lands during its session.get_items() await, not before this call.
+        coordinator.request_shutdown()
+        return False
+
+    monkeypatch.setattr(
+        "strix.core.execution._compact_session", _compact_requests_shutdown_and_fails
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution._run_cycle(
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=session,
+            interactive=True,
+            event_sink=None,
+            hooks=None,
+        )
+
+    assert coordinator.statuses["root"] == "running"
+    session.close()
+
+
 @pytest.mark.asyncio
 async def test_crashing_noninteractive_child_settles_and_wakes_its_parent(
     monkeypatch: pytest.MonkeyPatch,

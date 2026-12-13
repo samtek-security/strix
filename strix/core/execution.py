@@ -153,7 +153,12 @@ def _agent_tools_text(agent: Any) -> str:
 
 
 async def _compact_session(
-    agent: Any, session: Session, run_config: RunConfig, *, force: bool
+    agent: Any,
+    session: Session,
+    run_config: RunConfig,
+    *,
+    force: bool,
+    coordinator: AgentCoordinator | None = None,
 ) -> bool:
     model = _run_config_model(run_config)
     if session is None or model is None:
@@ -164,6 +169,7 @@ async def _compact_session(
         instructions=_agent_instructions(agent),
         tools_text=_agent_tools_text(agent),
         force=force,
+        is_cancelled=(lambda: coordinator.shutdown_requested) if coordinator is not None else None,
     )
 
 
@@ -1384,8 +1390,25 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
         # read back as "settled" from the previous cycle's signal.
         if not await coordinator.start_cycle(agent_id):
             await coordinator.mark_turn_settled(agent_id)
+            # A genuinely stopped/non-running agent returns here so its caller's own
+            # status check (_run_until_lifecycle) reads the real status and leaves it
+            # alone. Shutdown leaves a resumable status untouched (see
+            # cancel_descendants' own docstring), so without this that caller would
+            # see "running" with no result and count it as a missing tool call,
+            # eventually marking the agent crashed and blocking headless resume.
+            if coordinator.shutdown_requested:
+                raise asyncio.CancelledError
             return None
         try:
+            # Checked before any pre-stream work, not just before the stream itself:
+            # image-budget enforcement and compaction have no stream for teardown's
+            # graceful cancel to reach, and compaction's own summarize call is a paid
+            # model call in its own right (strix.llm.compaction._summarize) - a shutdown
+            # landing here must be caught before any of that starts, not after.
+            if coordinator.fatal_error is not None:
+                raise coordinator.fatal_error  # noqa: TRY301
+            if coordinator.shutdown_requested:
+                raise asyncio.CancelledError  # noqa: TRY301
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):
@@ -1394,11 +1417,20 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     except Exception:
                         logger.exception("image-budget enforcement failed for %s", agent_id)
                 try:
-                    await _compact_session(agent, session, run_config, force=False)
+                    await _compact_session(
+                        agent, session, run_config, force=False, coordinator=coordinator
+                    )
                 except Exception:
                     logger.exception("proactive compaction failed for %s", agent_id)
                 with contextlib.suppress(Exception):
                     pre_run_items = list(await session.get_items())
+            # Rechecked: compaction's own model call can take long enough for a
+            # shutdown requested after the check above to still land before this,
+            # the first stream of the cycle.
+            if coordinator.fatal_error is not None:
+                raise coordinator.fatal_error  # noqa: TRY301
+            if coordinator.shutdown_requested:
+                raise asyncio.CancelledError  # noqa: TRY301
             stream = Runner.run_streamed(
                 agent,
                 input=input_data,
@@ -1471,6 +1503,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 resumed_state = await _resolve_interruptions(stream, context=context, report=report)
                 if coordinator.fatal_error is not None:
                     raise coordinator.fatal_error  # noqa: TRY301
+                if coordinator.shutdown_requested:
+                    raise asyncio.CancelledError  # noqa: TRY301
                 stream = Runner.run_streamed(
                     agent,
                     input=resumed_state,
@@ -1505,12 +1539,30 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             await coordinator.mark_turn_settled(agent_id)
             raise
         except Exception as exc:
+            if coordinator.shutdown_requested:
+                # None of the recovery below is worth running once teardown has
+                # started: image-strip recovery mutates the resumable session, and
+                # transient-retry's own sleep can burn the rest of the grace period
+                # on a replay that start_cycle will refuse anyway. Falling through
+                # to the failure path below would also mark this agent crashed/
+                # failed, overwriting the resumable status cancel_descendants is
+                # counting on being left alone.
+                await coordinator.mark_turn_settled(agent_id)
+                raise asyncio.CancelledError from None
             if image_strips < 3 and session is not None and _is_image_rejection(exc):
                 try:
                     stripped = await strip_all_images_from_session(session)
                 except Exception:
                     logger.exception("image-strip recovery failed for %s", agent_id)
                     stripped = False
+                if coordinator.shutdown_requested:
+                    # Shutdown can land during the await above, not just before it
+                    # (the only case the check at the top of this handler catches):
+                    # falling through to salvage/failure below on a False here, real
+                    # or cancellation-caused, would still overwrite the resumable
+                    # status this whole fix exists to protect.
+                    await coordinator.mark_turn_settled(agent_id)
+                    raise asyncio.CancelledError from None
                 if stripped:
                     image_strips += 1
                     logger.info(
@@ -1526,10 +1578,18 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 and is_context_overflow(exc)
             ):
                 try:
-                    compacted = await _compact_session(agent, session, run_config, force=True)
+                    compacted = await _compact_session(
+                        agent, session, run_config, force=True, coordinator=coordinator
+                    )
                 except Exception:
                     logger.exception("overflow compaction recovery failed for %s", agent_id)
                     compacted = False
+                if coordinator.shutdown_requested:
+                    # maybe_compact's own is_cancelled check (strix.llm.compaction)
+                    # can be what made this False: recheck here rather than let a
+                    # shutdown-caused False read as a genuine compaction failure.
+                    await coordinator.mark_turn_settled(agent_id)
+                    raise asyncio.CancelledError from None
                 if compacted:
                     compactions += 1
                     logger.info(
