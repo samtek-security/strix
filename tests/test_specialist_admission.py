@@ -39,6 +39,24 @@ async def test_cycle_entry_does_not_revive_a_stopped_agent():
 
 
 @pytest.mark.asyncio
+async def test_specialist_registration_refused_once_shutdown_is_requested():
+    """A specialist admitted during cancel_descendants' grace period would seed a
+    session and start a task outside its own live-descendant snapshot, outliving
+    teardown entirely; it must be refused at admission, the same gate a revived
+    terminal child goes through."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    coordinator.request_shutdown()
+
+    error = await coordinator.register_specialist(
+        "spawned-during-teardown", "s", "root", task="test", skills=[], class_key=None
+    )
+
+    assert error is not None
+    assert "spawned-during-teardown" not in coordinator.parent_of
+
+
+@pytest.mark.asyncio
 async def test_peer_message_reopens_completed_root_but_not_failed_root():
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)

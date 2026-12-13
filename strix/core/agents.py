@@ -414,6 +414,12 @@ class AgentCoordinator:
     def _admission_error_locked(
         self, parent_id: str, exclude: str | None = None, *, allow_completed_parent: bool = False
     ) -> str | None:
+        if self.shutdown_requested:
+            # A specialist admitted here seeds a session and starts a task outside
+            # cancel_descendants' own live-descendant snapshot (agents.py:1240-1246),
+            # so it would outlive teardown entirely; a revived terminal child is the
+            # same problem by another path (agent.send above). Both go through here.
+            return "Scan is shutting down."
         parent_status = self.statuses.get(parent_id)
         if parent_status not in ACTIVE_STATUSES and not (
             allow_completed_parent and parent_status == "completed"
