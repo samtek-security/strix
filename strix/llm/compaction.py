@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Provider-agnostic conversation compaction.
 
 When an agent's session grows past the model's usable context window, older
