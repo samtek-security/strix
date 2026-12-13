@@ -153,7 +153,12 @@ def _agent_tools_text(agent: Any) -> str:
 
 
 async def _compact_session(
-    agent: Any, session: Session, run_config: RunConfig, *, force: bool
+    agent: Any,
+    session: Session,
+    run_config: RunConfig,
+    *,
+    force: bool,
+    coordinator: AgentCoordinator | None = None,
 ) -> bool:
     model = _run_config_model(run_config)
     if session is None or model is None:
@@ -164,6 +169,7 @@ async def _compact_session(
         instructions=_agent_instructions(agent),
         tools_text=_agent_tools_text(agent),
         force=force,
+        is_cancelled=(lambda: coordinator.shutdown_requested) if coordinator is not None else None,
     )
 
 
@@ -1384,6 +1390,14 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
         # read back as "settled" from the previous cycle's signal.
         if not await coordinator.start_cycle(agent_id):
             await coordinator.mark_turn_settled(agent_id)
+            # A genuinely stopped/non-running agent returns here so its caller's own
+            # status check (_run_until_lifecycle) reads the real status and leaves it
+            # alone. Shutdown leaves a resumable status untouched (see
+            # cancel_descendants' own docstring), so without this that caller would
+            # see "running" with no result and count it as a missing tool call,
+            # eventually marking the agent crashed and blocking headless resume.
+            if coordinator.shutdown_requested:
+                raise asyncio.CancelledError
             return None
         try:
             # Checked before any pre-stream work, not just before the stream itself:
@@ -1403,7 +1417,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     except Exception:
                         logger.exception("image-budget enforcement failed for %s", agent_id)
                 try:
-                    await _compact_session(agent, session, run_config, force=False)
+                    await _compact_session(
+                        agent, session, run_config, force=False, coordinator=coordinator
+                    )
                 except Exception:
                     logger.exception("proactive compaction failed for %s", agent_id)
                 with contextlib.suppress(Exception):
@@ -1545,7 +1561,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 and not coordinator.shutdown_requested
             ):
                 try:
-                    compacted = await _compact_session(agent, session, run_config, force=True)
+                    compacted = await _compact_session(
+                        agent, session, run_config, force=True, coordinator=coordinator
+                    )
                 except Exception:
                     logger.exception("overflow compaction recovery failed for %s", agent_id)
                     compacted = False

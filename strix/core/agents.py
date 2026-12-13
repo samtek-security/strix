@@ -1250,8 +1250,16 @@ class AgentCoordinator:
             async with self._lock:
                 streams = [self.runtimes.get(aid, AgentRuntime()).stream for aid in live]
             for stream in streams:
-                if stream is not None:
+                if stream is None:
+                    continue
+                try:
                     stream.cancel(mode="after_turn")
+                except Exception:
+                    # One misbehaving stream must not cost every other live
+                    # descendant its own grace window, nor escape to the caller
+                    # (_run_root_until_fatal's cleanup) and skip the hard-cancel
+                    # backstop below, or its own root/audit-handoff joins.
+                    logger.exception("graceful cancel failed for a descendant of %s", agent_id)
             join_timeout = _CANCEL_DESCENDANTS_GRACE_S / len(live)
             for aid in live:
                 await self._join_settled_or_done(aid, join_timeout)

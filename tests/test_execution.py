@@ -937,6 +937,58 @@ async def test_structured_provider_refusal_fails_noninteractive_child(
     session.close()
 
 
+class _TransientErrorStream:
+    def __init__(self, exc: BaseException) -> None:
+        self.run_loop_exception: BaseException | None = exc
+        self.new_items: list[Any] = []
+
+    async def stream_events(self) -> Any:
+        for event in _NO_STREAM_EVENTS:
+            yield event
+
+    def cancel(self, mode: str = "immediate") -> None:  # noqa: ARG002
+        return
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_transient_retry_backoff_raises_instead_of_returning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient model error's own retry backoff can straddle a shutdown request.
+    start_cycle refuses the retried cycle once shutdown lands, and _run_cycle must raise
+    rather than return None: _run_until_lifecycle treats a None result from a still-
+    "running" agent as a missing tool call, which would otherwise drive a perfectly
+    resumable child into the exhausted-recovery crash path instead."""
+    stream = _TransientErrorStream(ConnectionError("boom"))
+    monkeypatch.setattr(
+        "strix.core.execution.Runner.run_streamed", lambda *_args, **_kwargs: stream
+    )
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+
+    async def _request_shutdown_instead_of_sleeping(_delay: float) -> None:
+        coordinator.request_shutdown()
+
+    monkeypatch.setattr(execution.asyncio, "sleep", _request_shutdown_instead_of_sleeping)
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution._run_cycle(
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=None,
+            interactive=True,
+            event_sink=None,
+            hooks=None,
+        )
+
+    assert coordinator.statuses["root"] == "running"
+
+
 @pytest.mark.asyncio
 async def test_crashing_noninteractive_child_settles_and_wakes_its_parent(
     monkeypatch: pytest.MonkeyPatch,

@@ -207,6 +207,28 @@ async def test_maybe_compact_rewrites_and_keeps_pairs(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
+async def test_maybe_compact_skips_the_summary_call_once_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """is_cancelled is rechecked after session.get_items() - itself an await - so a
+    shutdown that lands between that read and the one paid summary call this function
+    makes must still stop it, not just a caller's own check made before this call."""
+    _patch_budget(monkeypatch, keep_tokens=30, window=4_000)
+    captured: dict[str, Any] = {}
+    _patch_summary(monkeypatch, "SUMMARY BODY", captured)
+    session = FakeSession(_turns(12))
+    before = await session.get_items()
+
+    result = await compaction.maybe_compact(
+        session, model="m", force=True, is_cancelled=lambda: True
+    )
+
+    assert result is False
+    assert await session.get_items() == before
+    assert captured == {}
+
+
+@pytest.mark.asyncio
 async def test_maybe_compact_updates_previous_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     # Window large enough to leave real room for the summary instructions.
     _patch_budget(monkeypatch, keep_tokens=30, window=4_000)

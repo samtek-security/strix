@@ -52,6 +52,14 @@ class FakeStream:
         del mode
 
 
+class _RaisingCancelStream:
+    """A stream whose own cancel() is broken, to prove one bad stream is isolated."""
+
+    def cancel(self, mode: str = "after_turn") -> None:
+        del mode
+        raise RuntimeError("cancel blew up")
+
+
 async def _graph() -> AgentCoordinator:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
@@ -1051,3 +1059,39 @@ async def test_cancel_descendants_leaves_status_alone_even_when_hard_cancelled(
     await coordinator.cancel_descendants("root")
 
     assert coordinator.statuses["child"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_cancel_descendants_isolates_one_streams_cancel_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One descendant's stream.cancel() raising must not cost every other live
+    descendant its own graceful pass, nor escape cancel_descendants itself and skip
+    the hard-cancel backstop below or _run_root_until_fatal's own cleanup joins."""
+    monkeypatch.setattr(agents_module, "_CANCEL_DESCENDANTS_GRACE_S", 0.5)
+    coordinator = await _graph()
+    await coordinator.register("child2", "Validator", parent_id="root")
+    await coordinator.attach_runtime("child2", resumable=False)
+
+    await coordinator.attach_stream("child", _RaisingCancelStream())
+    broken_task = asyncio.create_task(asyncio.Event().wait())
+    await coordinator.attach_runtime("child", task=broken_task)
+
+    stream2 = FakeStream()
+    await coordinator.attach_stream("child2", stream2)
+    persisted: list[str] = []
+
+    async def _finish_turn() -> None:
+        await asyncio.sleep(0.01)
+        persisted.append("finding-99")
+        await coordinator.detach_stream("child2", stream2)
+        await coordinator.mark_turn_settled("child2")
+
+    task2 = asyncio.create_task(_finish_turn())
+    await coordinator.attach_runtime("child2", task=task2)
+
+    await coordinator.cancel_descendants("root")
+
+    assert persisted == ["finding-99"]
+    assert task2.done() and not task2.cancelled()
+    assert broken_task.cancelled()

@@ -25,6 +25,8 @@ from strix.llm.context_budget import context_window, count_tokens, output_limit
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from agents.items import ModelResponse
     from agents.memory import Session
 
@@ -337,18 +339,23 @@ async def _summarize(model: str, prompt: str, max_tokens: int) -> str | None:
     return content
 
 
-async def maybe_compact(
+async def maybe_compact(  # noqa: PLR0911
     session: Session,
     *,
     model: str,
     instructions: str = "",
     tools_text: str = "",
     force: bool = False,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> bool:
     """Compact ``session`` if it is near the model's context window.
 
     Returns ``True`` when the session was rewritten. ``force`` skips the size
-    check (used after a provider context-overflow error).
+    check (used after a provider context-overflow error). ``is_cancelled``, when
+    given, is rechecked right before the summary request: ``session.get_items()``
+    above is itself an await, so a caller-side check made before this call can be
+    stale by the time the one paid model call this function makes is about to go
+    out.
     """
     context = load_settings().context
     if not context.auto_compact and not force:
@@ -357,6 +364,8 @@ async def maybe_compact(
     async with session_write_lock(session):
         items = list(await session.get_items())
     if len(items) < _MIN_ITEMS_TO_COMPACT:
+        return False
+    if is_cancelled is not None and is_cancelled():
         return False
 
     window = context_window(model)
