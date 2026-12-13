@@ -94,6 +94,13 @@ def parse_child_tier(raw: str | None) -> Tier | None:
     return value or None
 
 
+# Total budget for cancel_descendants' graceful pass, split across however many
+# descendants are live. Matches stop_agent's own evidence budget: a descendant mid-turn
+# gets the same chance to finish writing (queue_finding/promote_finding persist as they
+# run) before the hard cancel that has always followed.
+_CANCEL_DESCENDANTS_GRACE_S = 20.0
+
+
 class AgentCoordinator:
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
@@ -1207,9 +1214,33 @@ class AgentCoordinator:
         await self._maybe_snapshot()
 
     async def cancel_descendants(self, agent_id: str) -> None:
+        """Stop every live descendant, leaves-first, then hard-cancel what is still running.
+
+        A bounded graceful request (``request_stop``'s ``mode="after_turn"``) goes out
+        first, the same stop stop_agent sends and the same join stop_agent waits on, so a
+        descendant mid-turn gets a chance to finish it: queue_finding and promote_finding
+        persist as they run, so a turn that reaches either before this grace period runs out
+        keeps what it wrote. Anything not settled by then is hard-cancelled as before — this
+        path runs on every exit, including a clean finish, and must never hang on a
+        descendant that will not settle.
+        """
+        async with self._lock:
+            live = [
+                aid
+                for aid in reversed(self._subtree_order_locked(agent_id))
+                if (task := self.runtimes.get(aid, AgentRuntime()).task) is not None
+                and not task.done()
+            ]
+        if not live:
+            return
+        for aid in live:
+            await self.request_stop(aid)
+        join_timeout = _CANCEL_DESCENDANTS_GRACE_S / len(live)
+        for aid in live:
+            await self.join_stopped(aid, join_timeout)
         tasks = []
         async with self._lock:
-            for aid in reversed(self._subtree_order_locked(agent_id)):
+            for aid in live:
                 task = self.runtimes.get(aid, AgentRuntime()).task
                 if task is not None and not task.done():
                     tasks.append(task)

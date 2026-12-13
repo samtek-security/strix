@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.core import agents as agents_module
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.tools.agents_graph import tools as agents_graph_tools
@@ -901,3 +902,68 @@ def test_stop_agent_docstring_explains_the_interactive_case() -> None:
     assert "evidence_writes_final" in doc
     assert "evidence_complete" in doc
     assert "woken" in doc
+
+
+# --- AgentCoordinator.cancel_descendants ------------------------------------------
+#
+# This is the one teardown every scan exit runs through (strix.core.runner's
+# finally block), whatever ended it: the signed budget, the elapsed-time deadline, a
+# scope-breaker or operator emergency stop, or a clean finish. Before recon#3368 it
+# hard-cancelled every live descendant immediately, the same way a crash would,
+# discarding a turn that was already writing a finding (queue_finding and
+# promote_finding both persist synchronously, so a turn that reaches either keeps it
+# only if it is allowed to get there). The fix reuses stop_agent's own primitives
+# (request_stop's graceful "after_turn" cancel, join_stopped's bounded wait) instead
+# of building a second mechanism.
+
+
+@pytest.mark.asyncio
+async def test_cancel_descendants_lets_a_mid_turn_descendant_finish_persisting() -> None:
+    coordinator = await _graph()
+    stream = FakeStream()
+    await coordinator.attach_stream("child", stream)  # a turn is in flight (unsettled)
+    persisted: list[str] = []
+
+    async def _finish_turn() -> None:
+        await asyncio.sleep(0.01)
+        persisted.append("finding-12")  # stands in for queue_finding's own persist
+        await coordinator.detach_stream("child", stream)
+        await coordinator.mark_turn_settled("child")
+
+    task = asyncio.create_task(_finish_turn())
+    await coordinator.attach_runtime("child", task=task)
+
+    await coordinator.cancel_descendants("root")
+
+    assert persisted == ["finding-12"], "the in-flight write was cancelled before it landed"
+    assert coordinator.statuses["child"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_cancel_descendants_still_hard_cancels_a_turn_that_never_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The graceful pass is bounded: a descendant that will not settle (a hung tool call,
+    a dead sandbox) must still be hard-cancelled, not hang teardown forever."""
+    monkeypatch.setattr(agents_module, "_CANCEL_DESCENDANTS_GRACE_S", 0.05)
+    coordinator = await _graph()
+    await coordinator.attach_stream("child", FakeStream())
+    never_resolves = asyncio.Event()
+    task = asyncio.create_task(never_resolves.wait())
+    await coordinator.attach_runtime("child", task=task)
+
+    await coordinator.cancel_descendants("root")
+
+    assert task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_cancel_descendants_with_nothing_live_does_not_pay_the_grace_period() -> None:
+    """Runs on a clean finish too, so a settled graph must return immediately rather than
+    spend any part of the grace budget."""
+    coordinator = await _graph()
+
+    started = asyncio.get_running_loop().time()
+    await coordinator.cancel_descendants("root")
+
+    assert asyncio.get_running_loop().time() - started < 1.0
