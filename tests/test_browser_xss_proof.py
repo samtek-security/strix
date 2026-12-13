@@ -260,3 +260,41 @@ def test_only_a_proved_record_with_its_capture_opens_the_gate() -> None:
         gate, reason = bp.browser_proof_gate({"browser_proof": record}, _RENDER)
         assert gate == "lead", record
         assert reason
+
+
+async def test_an_unsaved_prepare_leaves_the_item_unchanged(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+    out = await _call(
+        bp.prepare_browser_xss_proof, _Host(), item_id="q-0001", input_name="q", source_kind="dom"
+    )
+    assert out["success"] is False
+    assert "browser_proof" not in queued
+
+
+async def test_an_unsaved_observation_still_holds_and_warns(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _Host()
+    await _prepared(host)
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert out["outcome"] == "proved"
+    assert "warning" in out
+    assert queued["browser_proof"]["render_capture_id"] == _RENDER
+
+
+async def test_a_downgrade_with_no_report_state_leaves_the_item_queued(queued: dict) -> None:
+    host = _Host("inconclusive", "beacon_missing")
+    await _prepared(host)
+    set_global_report_state(None)
+    out = await _promote(host, caido_request_id="gw-reflection-1")
+    assert out["success"] is False
+    assert queued["status"] == "queued"
