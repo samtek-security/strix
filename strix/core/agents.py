@@ -591,8 +591,10 @@ class AgentCoordinator:
                 and self.pending_counts.get(agent_id, 0) > runtime.stop_pending_count
                 and not runtime.user_wake_required
             )
-            if self.fatal_error is not None or (
-                status not in {"running", "waiting"} and not followup
+            if (
+                self.fatal_error is not None
+                or self.shutdown_requested
+                or (status not in {"running", "waiting"} and not followup)
             ):
                 if runtime.guard_stopped_start:
                     runtime.turn_settled.set()
@@ -1261,20 +1263,21 @@ class AgentCoordinator:
 
     async def _join_settled_or_done(self, agent_id: str, timeout: float) -> None:
         """Wait, bounded, for the agent's turn to settle or its task to end, whichever
-        first. A turn can end without ever settling (a cancelled stream raises before
-        ``mark_turn_settled`` runs), so waiting on the settle event alone can run out this
-        whole timeout after the task is already gone."""
+        first - returning at once when either already has. A turn can end without ever
+        settling (a cancelled stream raises before ``mark_turn_settled`` runs), so waiting
+        on the settle event alone could run out this whole timeout after the task is
+        already gone; waiting on the task alone makes the same mistake for an agent whose
+        turn already settled but whose task keeps running (an interactive agent parks in
+        wait_for_message rather than exiting)."""
         async with self._lock:
             runtime = self.runtimes.get(agent_id)
             task = runtime.task if runtime else None
             event = runtime.turn_settled if runtime else None
-        waiters: set[asyncio.Future[Any]] = set()
-        if task is not None and not task.done():
-            waiters.add(task)
-        if event is not None and not event.is_set():
-            waiters.add(asyncio.ensure_future(event.wait()))
-        if not waiters:
+        if event is None or event.is_set() or (task is not None and task.done()):
             return
+        waiters: set[asyncio.Future[Any]] = {asyncio.ensure_future(event.wait())}
+        if task is not None:
+            waiters.add(task)
         _done, pending = await asyncio.wait(
             waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
         )

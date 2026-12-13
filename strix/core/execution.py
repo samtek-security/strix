@@ -1399,6 +1399,13 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     logger.exception("proactive compaction failed for %s", agent_id)
                 with contextlib.suppress(Exception):
                     pre_run_items = list(await session.get_items())
+            # Pre-stream work (image-budget enforcement, compaction) has no stream for
+            # teardown's graceful cancel to reach, so a shutdown landing here must be
+            # caught before the stream is ever created - not after.
+            if coordinator.fatal_error is not None:
+                raise coordinator.fatal_error  # noqa: TRY301
+            if coordinator.shutdown_requested:
+                raise asyncio.CancelledError  # noqa: TRY301
             stream = Runner.run_streamed(
                 agent,
                 input=input_data,

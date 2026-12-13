@@ -1001,6 +1001,40 @@ async def test_cancel_descendants_stops_waiting_once_the_task_ends_unsettled(
 
 
 @pytest.mark.asyncio
+async def test_cancel_descendants_stops_waiting_once_a_settled_turns_task_still_parks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interactive agent's turn can settle while its background task keeps running
+    (it parks in wait_for_message rather than exiting). Waiting on the task as well as
+    the settle event would burn the whole grace period on a task that never ends."""
+    monkeypatch.setattr(agents_module, "_CANCEL_DESCENDANTS_GRACE_S", 10.0)
+    coordinator = await _graph()
+    await coordinator.attach_stream("child", FakeStream())
+    await coordinator.mark_turn_settled("child")
+    never_resolves = asyncio.Event()
+    task = asyncio.create_task(never_resolves.wait())
+    await coordinator.attach_runtime("child", task=task, resumable=True)
+
+    started = asyncio.get_running_loop().time()
+    await coordinator.cancel_descendants("root")
+
+    assert asyncio.get_running_loop().time() - started < 1.0
+
+
+@pytest.mark.asyncio
+async def test_start_cycle_refuses_once_shutdown_is_requested() -> None:
+    """cancel_descendants' graceful grace period lets a descendant's current turn run
+    on; it must not let that descendant claim a brand new cycle (a fresh model call) once
+    teardown has begun. start_cycle is every cycle's own gate, so the check belongs here
+    rather than only at cancel_descendants' call sites."""
+    coordinator = await _graph()
+    await coordinator.mark_running("child")
+    coordinator.request_shutdown()
+
+    assert await coordinator.start_cycle("child") is False
+
+
+@pytest.mark.asyncio
 async def test_cancel_descendants_leaves_status_alone_even_when_hard_cancelled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
