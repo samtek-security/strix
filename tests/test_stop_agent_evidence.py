@@ -912,9 +912,11 @@ def test_stop_agent_docstring_explains_the_interactive_case() -> None:
 # hard-cancelled every live descendant immediately, the same way a crash would,
 # discarding a turn that was already writing a finding (queue_finding and
 # promote_finding both persist synchronously, so a turn that reaches either keeps it
-# only if it is allowed to get there). The fix reuses stop_agent's own primitives
-# (request_stop's graceful "after_turn" cancel, join_stopped's bounded wait) instead
-# of building a second mechanism.
+# only if it is allowed to get there). The fix sends the same graceful "after_turn"
+# stream cancel stop_agent sends, then waits, bounded, for the turn to settle or its
+# task to end - but unlike stop_agent's request_stop, it never flips a descendant's
+# status: this path also runs on a resumable interruption, where the status must stay
+# running/waiting/budget_paused for headless resume to pick the child back up.
 
 
 @pytest.mark.asyncio
@@ -936,7 +938,11 @@ async def test_cancel_descendants_lets_a_mid_turn_descendant_finish_persisting()
     await coordinator.cancel_descendants("root")
 
     assert persisted == ["finding-12"], "the in-flight write was cancelled before it landed"
-    assert coordinator.statuses["child"] == "stopped"
+    assert task.done() and not task.cancelled(), "the turn should have finished on its own"
+    # Unlike request_stop, this must never flip a resumable child's status: this path
+    # runs on a resumable interruption too, and headless resume skips anything but
+    # running/waiting/budget_paused.
+    assert coordinator.statuses["child"] == "running"
 
 
 @pytest.mark.asyncio
@@ -967,3 +973,47 @@ async def test_cancel_descendants_with_nothing_live_does_not_pay_the_grace_perio
     await coordinator.cancel_descendants("root")
 
     assert asyncio.get_running_loop().time() - started < 1.0
+
+
+@pytest.mark.asyncio
+async def test_cancel_descendants_stops_waiting_once_the_task_ends_unsettled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled stream can raise before mark_turn_settled runs, so the task ends with
+    its turn still unsettled. Waiting on the settle event alone would burn the whole grace
+    period after the task is already gone; this must return as soon as the task does."""
+    monkeypatch.setattr(agents_module, "_CANCEL_DESCENDANTS_GRACE_S", 10.0)
+    coordinator = await _graph()
+    await coordinator.attach_stream("child", FakeStream())
+
+    async def _ends_without_settling() -> None:
+        await asyncio.sleep(0.01)
+        raise asyncio.CancelledError
+
+    task = asyncio.create_task(_ends_without_settling())
+    await coordinator.attach_runtime("child", task=task)
+
+    started = asyncio.get_running_loop().time()
+    await coordinator.cancel_descendants("root")
+
+    assert asyncio.get_running_loop().time() - started < 1.0
+    assert coordinator.runtimes["child"].turn_settled.is_set() is False
+
+
+@pytest.mark.asyncio
+async def test_cancel_descendants_leaves_status_alone_even_when_hard_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """request_stop's permanent "stopped" status belongs to an explicit stop_agent call,
+    not this automatic teardown: the pre-fix code never touched status either, and a
+    resumable scan interrupted (not stopped) mid-turn must come back as it was."""
+    monkeypatch.setattr(agents_module, "_CANCEL_DESCENDANTS_GRACE_S", 0.05)
+    coordinator = await _graph()
+    await coordinator.attach_stream("child", FakeStream())
+    never_resolves = asyncio.Event()
+    task = asyncio.create_task(never_resolves.wait())
+    await coordinator.attach_runtime("child", task=task, resumable=True)
+
+    await coordinator.cancel_descendants("root")
+
+    assert coordinator.statuses["child"] == "running"

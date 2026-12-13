@@ -1216,13 +1216,17 @@ class AgentCoordinator:
     async def cancel_descendants(self, agent_id: str) -> None:
         """Stop every live descendant, leaves-first, then hard-cancel what is still running.
 
-        A bounded graceful request (``request_stop``'s ``mode="after_turn"``) goes out
-        first, the same stop stop_agent sends and the same join stop_agent waits on, so a
-        descendant mid-turn gets a chance to finish it: queue_finding and promote_finding
-        persist as they run, so a turn that reaches either before this grace period runs out
-        keeps what it wrote. Anything not settled by then is hard-cancelled as before — this
-        path runs on every exit, including a clean finish, and must never hang on a
-        descendant that will not settle.
+        A bounded graceful nudge goes out first — the same ``mode="after_turn"`` cancel
+        ``request_stop`` sends its stream, so a descendant mid-turn gets a chance to finish
+        it: queue_finding and promote_finding persist as they run, so a turn that reaches
+        either before this grace period runs out keeps what it wrote. Unlike
+        ``request_stop``, this does not flip the descendant's status to ``stopped``: this
+        path runs on every exit, resumable ones included (a worker crash, a rate limit),
+        and a resumable child's status must stay ``running``/``waiting``/``budget_paused``
+        or headless resume skips it (see ``runner.py``'s resume gate). Anything not settled
+        by the grace period is hard-cancelled as before, from a ``finally`` so a failure in
+        the graceful pass can never skip it — this path runs on a clean finish too and must
+        never hang on, or fail to cancel, a descendant that will not settle.
         """
         async with self._lock:
             live = [
@@ -1233,22 +1237,50 @@ class AgentCoordinator:
             ]
         if not live:
             return
-        for aid in live:
-            await self.request_stop(aid)
-        join_timeout = _CANCEL_DESCENDANTS_GRACE_S / len(live)
-        for aid in live:
-            await self.join_stopped(aid, join_timeout)
-        tasks = []
-        async with self._lock:
+        try:
+            async with self._lock:
+                streams = [self.runtimes.get(aid, AgentRuntime()).stream for aid in live]
+            for stream in streams:
+                if stream is not None:
+                    stream.cancel(mode="after_turn")
+            join_timeout = _CANCEL_DESCENDANTS_GRACE_S / len(live)
             for aid in live:
-                task = self.runtimes.get(aid, AgentRuntime()).task
-                if task is not None and not task.done():
-                    tasks.append(task)
-        for task in tasks:
-            if not task.cancelling():
-                task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+                await self._join_settled_or_done(aid, join_timeout)
+        finally:
+            tasks = []
+            async with self._lock:
+                for aid in live:
+                    task = self.runtimes.get(aid, AgentRuntime()).task
+                    if task is not None and not task.done():
+                        tasks.append(task)
+            for task in tasks:
+                if not task.cancelling():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _join_settled_or_done(self, agent_id: str, timeout: float) -> None:
+        """Wait, bounded, for the agent's turn to settle or its task to end, whichever
+        first. A turn can end without ever settling (a cancelled stream raises before
+        ``mark_turn_settled`` runs), so waiting on the settle event alone can run out this
+        whole timeout after the task is already gone."""
+        async with self._lock:
+            runtime = self.runtimes.get(agent_id)
+            task = runtime.task if runtime else None
+            event = runtime.turn_settled if runtime else None
+        waiters: set[asyncio.Future[Any]] = set()
+        if task is not None and not task.done():
+            waiters.add(task)
+        if event is not None and not event.is_set():
+            waiters.add(asyncio.ensure_future(event.wait()))
+        if not waiters:
+            return
+        _done, pending = await asyncio.wait(
+            waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        for fut in pending:
+            if fut is not task:
+                fut.cancel()
 
     async def cancel_descendants_graceful(self, agent_id: str) -> list[str]:
         """Stop a subtree leaves-first and report which agents were stopped."""
