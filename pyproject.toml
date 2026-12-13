@@ -49,9 +49,12 @@ dependencies = [
   "markdown-it-py>=3.0.0",
   "reportlab>=4.0",
   "pypdf>=5.0",
-  # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
-  # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
-  "cryptography>=48.0.1,<49",
+  # >=49.0.0 fixes GHSA-jwv3-5hgf-82ww (CVE-2026-69249, high) and GHSA-m2h6-j472-rp4c
+  # (CVE-2026-69248, medium), both open at 48.0.1. 49.x drops the universal2 macOS wheel
+  # (arm64-only), which breaks the Intel macOS (macos-x86_64) release build's
+  # `uv sync --frozen --only-binary`; that build now needs to compile cryptography from
+  # source on that one platform, or move off Intel Mac for releases.
+  "cryptography>=49.0.0,<50",
   "pyyaml>=6.0",
 ]
 
