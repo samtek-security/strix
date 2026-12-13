@@ -298,3 +298,15 @@ async def test_a_downgrade_with_no_report_state_leaves_the_item_queued(queued: d
     out = await _promote(host, caido_request_id="gw-reflection-1")
     assert out["success"] is False
     assert queued["status"] == "queued"
+
+
+async def test_a_downgrade_retried_after_a_lost_queue_write_files_once(queued: dict) -> None:
+    host = _Host("inconclusive", "beacon_missing")
+    await _prepared(host)
+    first = await _promote(host, caido_request_id="gw-reflection-1")
+    assert first["verdict"] == "lead"
+    queued["status"] = "queued"  # the report saved, the queue write did not
+    again = await _promote(host, caido_request_id="gw-reflection-1")
+    assert again["resumed"] is True
+    assert again["report_id"] == first["report_id"]
+    assert queued["status"] == "lead"
