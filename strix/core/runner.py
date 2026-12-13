@@ -78,6 +78,7 @@ from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import set_scan_id, setup_scan_logging
+from strix.tools.exploitation.browser_proof import BROWSER_XSS_PROOF_KEY
 from strix.tools.finish.tool import finish_scan
 from strix.tools.output_store import (
     WORKSPACE_SPILL_DIR,
@@ -551,6 +552,7 @@ async def _run_scan(
     ask_deadline_at: float | None = None,
     pre_agent: PreAgentHook | None = None,
     post_scan: PostScanHook | None = None,
+    browser_xss_proof: Any = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -1042,6 +1044,8 @@ async def _run_scan(
             APPROVAL_GATEWAY_KEY: approval_gateway,
             ASK_TIMEOUT_SECONDS_KEY: ask_timeout_seconds,
             ASK_DEADLINE_AT_KEY: ask_deadline_at,
+            # Recon's host proof object; the browser proof tools refuse without it.
+            BROWSER_XSS_PROOF_KEY: browser_xss_proof,
         }
 
         root_session = open_agent_session(root_id, agents_db)
@@ -1741,6 +1745,7 @@ async def run_recon_scan(
     ask_deadline_at: float | None = None,
     pre_agent: PreAgentHook | None = None,
     post_scan: PostScanHook | None = None,
+    browser_xss_proof: Any = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1779,6 +1784,9 @@ async def run_recon_scan(
     The hook must redact its own error.
     ``post_scan`` runs after optional coverage and immediately before sandbox cleanup, including
     cancellation and failure paths. It is synchronous so cancellation cannot interrupt it.
+    ``browser_xss_proof`` is the host object behind ``prepare_browser_xss_proof`` and
+    ``observe_browser_xss_proof``. It holds every nonce and runs the render observer; ``None``
+    leaves both tools refusing.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1818,4 +1826,5 @@ async def run_recon_scan(
         ask_deadline_at=ask_deadline_at,
         pre_agent=pre_agent,
         post_scan=post_scan,
+        browser_xss_proof=browser_xss_proof,
     )
