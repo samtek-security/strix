@@ -1386,6 +1386,15 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             await coordinator.mark_turn_settled(agent_id)
             return None
         try:
+            # Checked before any pre-stream work, not just before the stream itself:
+            # image-budget enforcement and compaction have no stream for teardown's
+            # graceful cancel to reach, and compaction's own summarize call is a paid
+            # model call in its own right (strix.llm.compaction._summarize) - a shutdown
+            # landing here must be caught before any of that starts, not after.
+            if coordinator.fatal_error is not None:
+                raise coordinator.fatal_error  # noqa: TRY301
+            if coordinator.shutdown_requested:
+                raise asyncio.CancelledError  # noqa: TRY301
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):
@@ -1399,9 +1408,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     logger.exception("proactive compaction failed for %s", agent_id)
                 with contextlib.suppress(Exception):
                     pre_run_items = list(await session.get_items())
-            # Pre-stream work (image-budget enforcement, compaction) has no stream for
-            # teardown's graceful cancel to reach, so a shutdown landing here must be
-            # caught before the stream is ever created - not after.
+            # Rechecked: compaction's own model call can take long enough for a
+            # shutdown requested after the check above to still land before this,
+            # the first stream of the cycle.
             if coordinator.fatal_error is not None:
                 raise coordinator.fatal_error  # noqa: TRY301
             if coordinator.shutdown_requested:
@@ -1478,6 +1487,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 resumed_state = await _resolve_interruptions(stream, context=context, report=report)
                 if coordinator.fatal_error is not None:
                     raise coordinator.fatal_error  # noqa: TRY301
+                if coordinator.shutdown_requested:
+                    raise asyncio.CancelledError  # noqa: TRY301
                 stream = Runner.run_streamed(
                     agent,
                     input=resumed_state,
@@ -1531,6 +1542,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 compactions < _MAX_COMPACTIONS_PER_CYCLE
                 and session is not None
                 and is_context_overflow(exc)
+                and not coordinator.shutdown_requested
             ):
                 try:
                     compacted = await _compact_session(agent, session, run_config, force=True)

@@ -1229,7 +1229,14 @@ class AgentCoordinator:
         by the grace period is hard-cancelled as before, from a ``finally`` so a failure in
         the graceful pass can never skip it — this path runs on a clean finish too and must
         never hang on, or fail to cancel, a descendant that will not settle.
+
+        Requests shutdown itself rather than trusting a caller to have done it already: a
+        cancellation during ``respawn_subagents`` can reach here before
+        ``_run_root_until_fatal`` ever calls ``request_shutdown``, and every live
+        descendant's own cycle/compaction/stream-resume checks read that flag to refuse
+        fresh work during the grace period below.
         """
+        self.request_shutdown()
         async with self._lock:
             live = [
                 aid
