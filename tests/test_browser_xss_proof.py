@@ -44,8 +44,10 @@ _RENDER = "gw-render-" + "a" * 32
 
 
 class _Host:
-    def __init__(self, outcome: str = "proved", reason: str | None = None) -> None:
-        self.outcome, self.reason = outcome, reason
+    def __init__(
+        self, outcome: str = "proved", reason: str | None = None, render: str | None = _RENDER
+    ) -> None:
+        self.outcome, self.reason, self.render = outcome, reason, render
         self.observed: list[dict[str, Any]] = []
         self.in_flight_seen: list[bool] = []
 
@@ -65,7 +67,7 @@ class _Host:
                 beacon_capture_id="gw-beacon-1" if proved else None,
             ),
             # A host may hand back a capture id either way; only a proved one may be kept.
-            render_capture_id=_RENDER,
+            render_capture_id=self.render,
         )
 
 
@@ -310,3 +312,18 @@ async def test_a_downgrade_retried_after_a_lost_queue_write_files_once(queued: d
     assert again["resumed"] is True
     assert again["report_id"] == first["report_id"]
     assert queued["status"] == "lead"
+
+
+async def test_a_proved_render_with_no_document_to_cite_is_not_proved(queued: dict) -> None:
+    host = _Host(render="")
+    await _prepared(host)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert out["outcome"] == "inconclusive"
+    assert queued["browser_proof"]["reason"] == "render_capture_missing"
+    assert (await _promote(host, caido_request_id=_RENDER))["verdict"] == "lead"
