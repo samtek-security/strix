@@ -1299,12 +1299,18 @@ class AgentCoordinator:
         waiters: set[asyncio.Future[Any]] = {asyncio.ensure_future(event.wait())}
         if task is not None:
             waiters.add(task)
-        _done, pending = await asyncio.wait(
-            waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
-        )
-        for fut in pending:
-            if fut is not task:
-                fut.cancel()
+        pending = waiters
+        try:
+            _done, pending = await asyncio.wait(
+                waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            # Runs even if asyncio.wait itself is cancelled from outside (pending
+            # then still holds every waiter, since none of them completed), so the
+            # event.wait() future this method creates is never leaked running.
+            for fut in pending:
+                if fut is not task:
+                    fut.cancel()
 
     async def cancel_descendants_graceful(self, agent_id: str) -> list[str]:
         """Stop a subtree leaves-first and report which agents were stopped."""

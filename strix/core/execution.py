@@ -1539,6 +1539,16 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             await coordinator.mark_turn_settled(agent_id)
             raise
         except Exception as exc:
+            if coordinator.shutdown_requested:
+                # None of the recovery below is worth running once teardown has
+                # started: image-strip recovery mutates the resumable session, and
+                # transient-retry's own sleep can burn the rest of the grace period
+                # on a replay that start_cycle will refuse anyway. Falling through
+                # to the failure path below would also mark this agent crashed/
+                # failed, overwriting the resumable status cancel_descendants is
+                # counting on being left alone.
+                await coordinator.mark_turn_settled(agent_id)
+                raise asyncio.CancelledError from None
             if image_strips < 3 and session is not None and _is_image_rejection(exc):
                 try:
                     stripped = await strip_all_images_from_session(session)
@@ -1558,7 +1568,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 compactions < _MAX_COMPACTIONS_PER_CYCLE
                 and session is not None
                 and is_context_overflow(exc)
-                and not coordinator.shutdown_requested
             ):
                 try:
                     compacted = await _compact_session(

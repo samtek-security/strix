@@ -990,6 +990,58 @@ async def test_shutdown_during_transient_retry_backoff_raises_instead_of_returni
 
 
 @pytest.mark.asyncio
+async def test_shutdown_skips_retry_recovery_and_raises_instead_of_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient error landing mid-shutdown must not sleep out a retry backoff
+    (start_cycle will refuse the replay anyway) nor fall through to the failure path,
+    which would mark a perfectly resumable agent crashed/failed - overwriting the
+    status cancel_descendants is counting on being left alone."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    stream = _TransientErrorStream(ConnectionError("boom"))
+
+    # Shutdown lands while this very turn's stream is in flight, not before the
+    # cycle even starts - start_cycle's own shutdown check must not be what's doing
+    # the work here.
+    async def _events_then_shutdown() -> Any:
+        coordinator.request_shutdown()
+        for event in _NO_STREAM_EVENTS:
+            yield event
+
+    stream.stream_events = _events_then_shutdown
+    monkeypatch.setattr(
+        "strix.core.execution.Runner.run_streamed", lambda *_args, **_kwargs: stream
+    )
+
+    slept = False
+
+    async def _fail_if_slept(_delay: float) -> None:
+        nonlocal slept
+        slept = True
+
+    monkeypatch.setattr(execution.asyncio, "sleep", _fail_if_slept)
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution._run_cycle(
+            MagicMock(),
+            coordinator,
+            "root",
+            input_data="task",
+            run_config=MagicMock(),
+            context={},
+            max_turns=5,
+            session=None,
+            interactive=True,
+            event_sink=None,
+            hooks=None,
+        )
+
+    assert slept is False
+    assert coordinator.statuses["root"] == "running"
+
+
+@pytest.mark.asyncio
 async def test_crashing_noninteractive_child_settles_and_wakes_its_parent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
