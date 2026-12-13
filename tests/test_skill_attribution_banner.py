@@ -76,3 +76,12 @@ def test_rendered_root_prompt_has_no_banner() -> None:
         assert "Derived from Apache-2.0 Strix" not in prompt
         assert "See NOTICE" not in prompt
         assert "<!--" not in prompt
+
+
+def test_rendered_prompt_never_advertises_interactsh() -> None:
+    # No field a Recon engagement signs names a contained OOB callback receiver, so the base
+    # sandbox image no longer ships interactsh-client (recon#3451). Advertising it anyway as a
+    # SPECIALIZED TOOL would tell the agent a vanished binary is available.
+    for is_root in (True, False):
+        prompt = render_system_prompt(include_scope=False, is_root=is_root)
+        assert "interactsh" not in prompt.lower()

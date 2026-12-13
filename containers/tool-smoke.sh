@@ -52,7 +52,7 @@ check httpx httpx -version
 check katana katana -version
 check vulnx vulnx version
 check gospider gospider --version
-check interactsh-client interactsh-client -version
+if command -v interactsh-client >/dev/null 2>&1; then echo "FAIL  interactsh-client: must not be installed (recon#3451)"; fail=1; else echo "ok    interactsh-client absent"; fi
 check arjun arjun --help
 check dirsearch dirsearch --version
 check wafw00f wafw00f --version
