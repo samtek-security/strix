@@ -327,3 +327,13 @@ async def test_a_proved_render_with_no_document_to_cite_is_not_proved(queued: di
     assert out["outcome"] == "inconclusive"
     assert queued["browser_proof"]["reason"] == "render_capture_missing"
     assert (await _promote(host, caido_request_id=_RENDER))["verdict"] == "lead"
+
+
+async def test_a_downgraded_lead_keeps_its_reason_across_a_resume(queued: dict) -> None:
+    host = _Host("inconclusive", "beacon_missing")
+    await _prepared(host)
+    await _promote(host, caido_request_id="gw-reflection-1")
+    queued["status"], queued["verdict_reason"] = "queued", None
+    again = await _promote(host, caido_request_id="gw-reflection-1")
+    assert again["resumed"] is True
+    assert queued["verdict_reason"] == "browser execution was not proved (prepared)"
