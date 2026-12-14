@@ -1111,8 +1111,8 @@ class ReportState:
         self._llm_usage.bind_agent(agent_id, class_key=class_key, tier=tier)
         self._sync_llm_usage_record()
 
-    def record_observed_llm_cost(self, cost: float) -> None:
-        self._llm_usage.record_observed_cost(cost)
+    def record_observed_llm_cost(self, cost: float, *, agent_id: str | None = None) -> None:
+        self._llm_usage.record_observed_cost(cost, agent_id=agent_id)
 
     def record_llm_provider(
         self,
@@ -1570,6 +1570,8 @@ def litellm_cost_callback(
     _end_time: Any = None,
 ) -> None:
     """LiteLLM ``success_callback`` adapter; forwards observed cost to the active scan."""
+    from strix.llm.request_log import current_call_context
+
     cost: float | None = None
     raw = kwargs.get("response_cost") if isinstance(kwargs, dict) else None
     if isinstance(raw, int | float) and raw > 0:
@@ -1611,7 +1613,7 @@ def litellm_cost_callback(
     if report_state is None:
         return
     try:
-        report_state.record_observed_llm_cost(cost)
+        report_state.record_observed_llm_cost(cost, agent_id=current_call_context().agent_id)
     except Exception:
         logger.exception("Failed to record observed LiteLLM cost")
 
