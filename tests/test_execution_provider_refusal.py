@@ -239,6 +239,32 @@ async def test_the_agent_loop_keeps_a_childs_seeded_opening_for_the_restart(
     session.close()
 
 
+async def test_a_resumed_child_has_no_opening_to_restart_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = SQLiteSession("child", tmp_path / "agents.db")
+    await session.add_items(_OPENING + _PROGRESS)
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    await execution.run_agent_loop(
+        agent=MagicMock(),
+        initial_input=[],
+        run_config=MagicMock(),
+        context={"parent_id": "root"},
+        max_turns=5,
+        coordinator=coordinator,
+        agent_id="child",
+        interactive=False,
+        session=session,
+    )
+
+    assert len(sent) == 2
+    assert coordinator.statuses["child"] == "failed"
+    assert await session.get_items() == _OPENING + _PROGRESS
+    session.close()
+
+
 async def test_refusal_counts_survive_a_snapshot_round_trip() -> None:
     coordinator = await _graph()
     await coordinator.record_provider_refusal("child")

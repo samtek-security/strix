@@ -813,7 +813,9 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     first_cycle_input = await _seed_and_prepare_first_input(
         session, initial_input, start_parked=start_parked
     )
-    if session is not None and first_cycle_input == [] and context.get("parent_id") is not None:
+    # Only a seed that just happened is the opening; a resumed session already holds its history.
+    seeded = bool(initial_input) and first_cycle_input == []
+    if session is not None and seeded and context.get("parent_id") is not None:
         with contextlib.suppress(Exception):
             coordinator.keep_refusal_opening(agent_id, list(await session.get_items()))
 
