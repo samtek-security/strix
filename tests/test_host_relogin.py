@@ -115,3 +115,18 @@ def test_the_instruction_says_to_request_a_relogin_not_to_log_in() -> None:
     assert ap.RELOGIN_TOOL in text
     assert "logout" in text
     assert "only if the re-login fails" in text
+
+
+async def test_a_failed_relogin_removes_the_state_its_check_saved() -> None:
+    browser = FakeBrowser()
+    flow = {
+        "role": "admin",
+        "login_url": LOGIN,
+        "success_condition": "element_present:Dashboard",
+        "username": "a",
+    }
+    result = await ap.relogin_role(browser, flow, target_url=TARGET)
+    assert result["authenticated"] is False
+    saved = [i for i, c in enumerate(browser.calls) if c[3:5] == ("state", "save")]
+    removed = [i for i, c in enumerate(browser.calls) if c[0] == "rm"]
+    assert saved and removed[-1] > saved[-1]

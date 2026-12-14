@@ -1537,9 +1537,13 @@ async def relogin_role(
             "checks": {},
             "reason": "not attempted: the role's old session state could not be removed",
         }
-    return await preflight_role(
+    result = await preflight_role(
         session, flow, target_url=target_url, url_allowed=url_allowed, totp_seed=totp_seed
     )
+    if result.get("authenticated") is not True:
+        # The check may have saved the refused session before it failed.
+        await _run(session, "rm", "-f", "--", state_path)
+    return result
 
 
 def _plan_flows(auth_flows: list[Any]) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
