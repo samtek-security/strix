@@ -100,6 +100,7 @@ class LLMUsageLedger:
         self._agent_usage: dict[str, Usage] = {}
         self._agent_metadata: dict[str, dict[str, str]] = {}
         self._agent_estimated_cost: dict[str, float] = {}
+        self._agent_observed_cost: dict[str, float] = {}
         self._observed_cost = 0.0
         self._estimated_cost = 0.0
         self._has_observed_cost = False
@@ -171,12 +172,16 @@ class LLMUsageLedger:
         else:
             metadata.pop("tier", None)
 
-    def record_observed_cost(self, cost: float) -> None:
+    def record_observed_cost(self, cost: float, *, agent_id: str | None = None) -> None:
         if self.zero_cost:
             return
         if isinstance(cost, int | float) and cost > 0:
             self._observed_cost += float(cost)
             self._has_observed_cost = True
+            if agent_id:
+                self._agent_observed_cost[agent_id] = self._agent_observed_cost.get(
+                    agent_id, 0.0
+                ) + float(cost)
 
     def record_provider(
         self,
@@ -221,6 +226,27 @@ class LLMUsageLedger:
             return _configured_usage_cost(self._agent_usage[agent_id], prices)
         return self._agent_estimated_cost.get(agent_id, 0.0)
 
+    def _shared_agent_cost(
+        self, agent_id: str, total_cost: float, agent_tokens: dict[str, int], total_tokens: int
+    ) -> float:
+        """An agent's share of the run's cost: what its own calls were observed to cost, plus a
+        share of the cost no agent was named for, weighted by its estimate at its own model's
+        rates. Agents on different tier models pay different rates, so splitting by tokens alone
+        would charge one class for another's spend. Tokens weigh only when nothing was priced."""
+        if total_cost <= 0:
+            return 0.0
+        costs = self._agent_observed_cost if self._has_observed_cost else self._agent_estimated_cost
+        known = sum(costs.get(aid, 0.0) for aid in self._agent_usage)
+        own = costs.get(agent_id, 0.0)
+        if known >= total_cost:
+            return total_cost * own / known
+        estimated = sum(self._agent_estimated_cost.get(aid, 0.0) for aid in self._agent_usage)
+        if estimated > 0:
+            share = self._agent_estimated_cost.get(agent_id, 0.0) / estimated
+        else:
+            share = agent_tokens[agent_id] / total_tokens if total_tokens else 0.0
+        return own + (total_cost - known) * share
+
     def to_record(self) -> dict[str, Any]:
         record = serialize_usage(self._total_usage)
         model, prices = _configured_prices()
@@ -237,9 +263,7 @@ class LLMUsageLedger:
             agent_cost = (
                 self._configured_agent_cost(agent_id, model, prices)
                 if prices is not None and not self.zero_cost
-                else total_cost * (agent_tokens[agent_id] / total_tokens)
-                if total_tokens
-                else 0.0
+                else self._shared_agent_cost(agent_id, total_cost, agent_tokens, total_tokens)
             )
 
             agent_record = serialize_usage(usage)
@@ -261,6 +285,7 @@ class LLMUsageLedger:
         self._agent_usage.clear()
         self._agent_metadata.clear()
         self._agent_estimated_cost.clear()
+        self._agent_observed_cost.clear()
         self._observed_cost = 0.0
         self._estimated_cost = 0.0
         self._has_observed_cost = False
@@ -296,7 +321,9 @@ class LLMUsageLedger:
                 logger.exception("Failed to hydrate llm_usage for agent %s", agent_id)
                 self._agent_usage[agent_id] = Usage()
 
-            self._agent_estimated_cost[agent_id] = _float_or_zero(raw_agent.get("cost"))
+            persisted_agent_cost = _float_or_zero(raw_agent.get("cost"))
+            self._agent_estimated_cost[agent_id] = persisted_agent_cost
+            self._agent_observed_cost[agent_id] = persisted_agent_cost
             metadata: dict[str, str] = {}
             agent_name = raw_agent.get("agent_name")
             model = raw_agent.get("model")

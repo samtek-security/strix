@@ -12,6 +12,7 @@ from agents.usage import Usage
 from openai.types.responses import ResponseOutputMessage, ResponseOutputText
 
 from strix.config import loader
+from strix.llm import request_log
 from strix.report import dedupe
 from strix.report.state import ReportState, get_global_report_state, set_global_report_state
 from strix.tools.reporting.tool import _do_create
@@ -157,3 +158,26 @@ async def test_dedupe_id_is_matched_without_truncation(monkeypatch: pytest.Monke
 
     assert result["is_duplicate"] is False
     assert "error" in result
+
+
+async def test_the_judge_call_is_attributed_to_the_dedupe_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _mock_judge(monkeypatch, {"is_duplicate": False, "duplicate_id": ""})
+    seen: list[str | None] = []
+    reply = model.get_response.return_value
+
+    async def get_response(**_kwargs: Any) -> ModelResponse:
+        seen.append(request_log.current_call_context().agent_id)
+        return reply
+
+    model.get_response.side_effect = get_response
+    token = request_log.bind_call_context("spec-1", "sqli specialist")
+    try:
+        await dedupe.check_duplicate({"title": "New"}, [{"id": "vuln-0001", "title": "Old"}])
+        after = request_log.current_call_context().agent_id
+    finally:
+        request_log.reset_call_context(token)
+
+    assert seen == ["dedupe"]
+    assert after == "spec-1"
