@@ -151,6 +151,22 @@ def _provider_refusal(exc: BaseException) -> str | None:
     return None
 
 
+def _is_refusal_item(item: Any) -> bool:
+    content = item.get("content") if isinstance(item, dict) else None
+    if not isinstance(content, list):
+        return False
+    return any(isinstance(part, dict) and part.get("type") == "refusal" for part in content)
+
+
+async def _drop_persisted_refusal(session: Session, pre_run_items: list[Any]) -> None:
+    """Take the refusal the SDK saved out of this run's history, so a retry replays the turn."""
+    items = list(await session.get_items())
+    start = len(pre_run_items) if items[: len(pre_run_items)] == pre_run_items else 0
+    kept = items[:start] + [item for item in items[start:] if not _is_refusal_item(item)]
+    if len(kept) != len(items):
+        await replace_session_items(session, kept, expected_len=len(items))
+
+
 async def _restart_after_refusal(
     coordinator: AgentCoordinator,
     agent_id: str,
@@ -1668,6 +1684,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 if refusal_retries < _MAX_REFUSAL_RETRIES:
                     refusal_retries += 1
                     if session is not None:
+                        if isinstance(exc, ProviderRefusalError):
+                            try:
+                                await _drop_persisted_refusal(session, pre_run_items)
+                            except Exception:
+                                logger.exception("dropping the refusal failed for %s", agent_id)
                         input_data = []
                     continue
                 if await _restart_after_refusal(coordinator, agent_id, session, context):

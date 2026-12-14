@@ -133,6 +133,40 @@ async def test_a_refused_child_is_retried_then_restarted_from_its_task(
     session.close()
 
 
+_SAVED_REFUSAL = {
+    "role": "assistant",
+    "type": "message",
+    "content": [{"type": "refusal", "refusal": "I can't help with that."}],
+}
+
+
+async def test_a_retry_replays_the_turn_without_the_refusal_the_sdk_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(coordinator, tmp_path)
+
+    async def save_refusal() -> None:
+        await session.add_items([_SAVED_REFUSAL])
+
+    refused = _Stream(None, on_done=save_refusal)
+    refused.new_items = [
+        SimpleNamespace(
+            raw_item=SimpleNamespace(content=[SimpleNamespace(type="refusal", refusal="no")])
+        )
+    ]
+    done = _Stream(None)
+    sent = _streams(monkeypatch, refused, done)
+
+    result = await _cycle(coordinator, "child", session)
+
+    assert result is done
+    assert len(sent) == 2
+    assert coordinator.provider_refusals == {"child": 1}
+    assert await session.get_items() == _OPENING + _PROGRESS
+    session.close()
+
+
 async def test_refusals_past_the_restart_fail_the_child_as_a_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
