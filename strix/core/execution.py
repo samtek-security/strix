@@ -133,6 +133,52 @@ def _structured_provider_refusal(result: Any) -> str | None:
     return None
 
 
+# A failed response the provider's usage-policy check rejected. The Responses
+# stream ends on ``response.failed`` with this code and policy wording in its error.
+_USAGE_POLICY_MARKERS = ("invalid_prompt", "usage policy")
+# Errors tagged so the engine can count a refusal apart from other agent failures.
+PROVIDER_REFUSAL_ERROR_PREFIX = "provider_refusal: "
+_MAX_REFUSAL_RETRIES = 1
+
+
+def _provider_refusal(exc: BaseException) -> str | None:
+    """Why the provider refused this turn, or None when ``exc`` is not a refusal."""
+    if isinstance(exc, ProviderRefusalError):
+        return str(exc)
+    text = str(exc).lower()
+    if all(marker in text for marker in _USAGE_POLICY_MARKERS):
+        return "The model provider rejected the request under its usage policy."
+    return None
+
+
+async def _restart_after_refusal(
+    coordinator: AgentCoordinator,
+    agent_id: str,
+    session: Session | None,
+    context: dict[str, Any],
+) -> bool:
+    """Restart a sub-agent once from its opening input; a refusal follows the context it built.
+
+    The root is not restarted: its history is the scan's coordination state.
+    """
+    if session is None or context.get("parent_id") is None:
+        return False
+    opening = coordinator.take_refusal_opening(agent_id)
+    if opening is None:
+        return False
+    tools = "list_coverage and list_reports" if context.get("coverage_tools") else "list_reports"
+    note = {
+        "role": "user",
+        "content": (
+            "[Restarted] The model provider refused your earlier turns, so your conversation "
+            "was restarted from your task. What you recorded and filed is kept: check "
+            f"{tools} before repeating work."
+        ),
+    }
+    await replace_session_items(session, [*opening, note])
+    return True
+
+
 def _run_config_model(run_config: RunConfig) -> str | None:
     return run_config.model if isinstance(run_config.model, str) else None
 
@@ -243,6 +289,8 @@ def _is_elapsed_budget_denial(exc: BaseException) -> bool:
 
 def _is_transient_model_error(exc: BaseException) -> bool:
     if codex.is_content_guardrail_error(exc):
+        return False
+    if _provider_refusal(exc) is not None:
         return False
     if _is_elapsed_budget_denial(exc):
         return False
@@ -765,6 +813,9 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     first_cycle_input = await _seed_and_prepare_first_input(
         session, initial_input, start_parked=start_parked
     )
+    if session is not None and first_cycle_input == [] and context.get("parent_id") is not None:
+        with contextlib.suppress(Exception):
+            coordinator.keep_refusal_opening(agent_id, list(await session.get_items()))
 
     budget_stopped = coordinator.budget_stopped
     reserve_stopped = coordinator.reserve_stopped
@@ -1381,6 +1432,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     image_strips = 0
     compactions = 0
     model_retries = 0
+    refusal_retries = 0
     request_log.set_retry_attempt(0)
     while True:
         stream: Any = None
@@ -1599,6 +1651,31 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     )
                     input_data = []
                     continue
+            refusal = _provider_refusal(exc)
+            if refusal is not None:
+                count = await coordinator.record_provider_refusal(agent_id)
+                logger.warning(
+                    "agent %s refused by the model provider (%d so far): %s",
+                    agent_id,
+                    count,
+                    refusal,
+                )
+                if bool(coordinator.shutdown_requested):
+                    await coordinator.mark_turn_settled(agent_id)
+                    raise asyncio.CancelledError from None
+                if refusal_retries < _MAX_REFUSAL_RETRIES:
+                    refusal_retries += 1
+                    if session is not None:
+                        input_data = []
+                    continue
+                if await _restart_after_refusal(coordinator, agent_id, session, context):
+                    if bool(coordinator.shutdown_requested):
+                        await coordinator.mark_turn_settled(agent_id)
+                        raise asyncio.CancelledError from None
+                    logger.warning("restarting %s from its opening task after refusals", agent_id)
+                    refusal_retries = 0
+                    input_data = []
+                    continue
             if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)
@@ -1618,10 +1695,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 continue
             if session is not None:
                 await _salvage_stream_to_session(session, pre_run_items, stream, agent_id)
-            if isinstance(exc, ProviderRefusalError):
-                logger.warning("agent %s refused by the model provider: %s", agent_id, exc)
+            if refusal is not None:
                 await coordinator.set_status(
-                    agent_id, "failed", error=request_log.failure_text(exc)
+                    agent_id,
+                    "failed",
+                    error=f"{PROVIDER_REFUSAL_ERROR_PREFIX}{request_log.failure_text(exc)}",
                 )
                 await notify_parent_on_terminal(coordinator, agent_id, "failed")
                 await coordinator.mark_turn_settled(agent_id)
