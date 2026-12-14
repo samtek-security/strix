@@ -942,6 +942,11 @@ async def _verify(  # noqa: PLR0912, PLR0915  # Independent authentication gates
     return {"authenticated": authenticated, "checks": checks, "state_text": state_text}
 
 
+_MFA_TIMEOUT_MAX = 600.0
+# A re-login runs the whole login, the longest MFA wait and the 3-part check.
+RELOGIN_TIMEOUT = _MFA_TIMEOUT_MAX + 300.0
+
+
 def _safe_mfa_timeout(raw: str | None, default: float = 90.0) -> float:
     """Parse RECON_IMAP_TIMEOUT into a FINITE, bounded wait (guarded so a malformed/inf value
     can't raise past the poller's fail-closed handler or spin the poll loop forever)."""
@@ -951,7 +956,7 @@ def _safe_mfa_timeout(raw: str | None, default: float = 90.0) -> float:
         return default
     if not math.isfinite(v):
         return default
-    return max(1.0, min(v, 600.0))
+    return max(1.0, min(v, _MFA_TIMEOUT_MAX))
 
 
 async def _complete_email_mfa(  # noqa: PLR0911  # Each unsafe MFA outcome is rejected explicitly.
@@ -1510,6 +1515,15 @@ async def reverify_role(
     return result
 
 
+async def clear_role_session(session: Any, role: str) -> bool:
+    """Drop a role's saved state and close its browser session, so nothing a failed login left
+    behind can be used. True only when both went through."""
+    slug = _slug(role)
+    removed, _ = await _run(session, "rm", "-f", "--", f"{_STATE_DIR}/{slug}.json")
+    closed, _ = await _run(session, "recon-browser", "--session", _session_name(slug), "close")
+    return bool(removed and closed)
+
+
 async def relogin_role(
     session: Any,
     flow: dict[str, Any],
@@ -1537,20 +1551,22 @@ async def relogin_role(
             "checks": {},
             "reason": "not attempted: the role's old session state could not be removed",
         }
-    result = await preflight_role(
-        session, flow, target_url=target_url, url_allowed=url_allowed, totp_seed=totp_seed
-    )
-    if result.get("authenticated") is not True:
-        # The check may have saved the refused session before it failed, and the browser still
-        # holds its cookies; drop both so no agent can test with what the check rejected.
-        removed, _ = await _run(session, "rm", "-f", "--", state_path)
-        closed, _ = await _run(session, "recon-browser", "--session", _session_name(slug), "close")
-        if not (removed and closed):
-            result = {
-                **result,
-                "reason": f"{result.get('reason') or 'not authenticated'}; "
-                "the refused session could not be cleared, so do not use it",
-            }
+    try:
+        result = await preflight_role(
+            session, flow, target_url=target_url, url_allowed=url_allowed, totp_seed=totp_seed
+        )
+    except BaseException:
+        # A timeout or shutdown can land after the login set cookies or saved state.
+        await clear_role_session(session, role)
+        raise
+    # The check may have saved the refused session before it failed, and the browser still holds
+    # its cookies; drop both so no agent can test with what the check rejected.
+    if result.get("authenticated") is not True and not await clear_role_session(session, role):
+        result = {
+            **result,
+            "reason": f"{result.get('reason') or 'not authenticated'}; "
+            "the refused session could not be cleared, so do not use it",
+        }
     return result
 
 

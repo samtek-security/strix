@@ -13,6 +13,8 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.runtime.auth_preflight import RELOGIN_TIMEOUT
+
 
 HOST_RELOGIN_KEY = "host_relogin"
 _MAX_ROLE = 200
@@ -22,7 +24,12 @@ def _fail(error: str) -> str:
     return json.dumps({"success": False, "error": error})
 
 
-@function_tool(timeout=300)
+def _host_present(ctx: RunContextWrapper, _agent: Any) -> bool:
+    # The registry is process-wide; a scan the host does not sign in never sees the tool.
+    return isinstance(ctx.context, dict) and ctx.context.get(HOST_RELOGIN_KEY) is not None
+
+
+@function_tool(timeout=RELOGIN_TIMEOUT, is_enabled=_host_present)
 async def request_host_relogin(ctx: RunContextWrapper, role: str) -> str:
     """Ask the host to sign a role in again after its session was signed out.
 

@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
+import pytest
 from agents.tool_context import ToolContext
 
 from strix.runtime import auth_preflight as ap
@@ -136,3 +138,28 @@ async def test_a_failed_relogin_removes_the_state_its_check_saved() -> None:
         if c == ("recon-browser", "--session", "recon-admin", "close")
     ]
     assert closed and closed[-1] > saved[-1]
+
+
+async def test_the_tool_is_offered_only_to_a_run_the_host_signs_in() -> None:
+    tool = relogin.request_host_relogin
+    assert callable(tool.is_enabled)
+    assert tool.is_enabled(_ctx(_Host()), None) is True
+    assert tool.is_enabled(_ctx(None), None) is False
+
+
+def test_the_tool_waits_out_the_longest_mfa_wait() -> None:
+    assert ap._safe_mfa_timeout("100000") < relogin.request_host_relogin.timeout_seconds
+
+
+async def test_a_cancelled_relogin_clears_the_role_session(monkeypatch: Any) -> None:
+    browser = FakeBrowser()
+    flow = {"role": "admin", "login_url": LOGIN, "username": "a"}
+
+    async def cancelled(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(ap, "preflight_role", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await ap.relogin_role(browser, flow, target_url=TARGET)
+    assert browser.calls[-2][0] == "rm"
+    assert browser.calls[-1] == ("recon-browser", "--session", "recon-admin", "close")
