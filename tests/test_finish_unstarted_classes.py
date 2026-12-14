@@ -187,13 +187,23 @@ async def test_a_scan_missing_either_limit_is_not_held(
     assert (await _finish(_context(coordinator, elapsed_s)))["scan_completed"] is True
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Class timebox reached; preserve results",
+        "Baseline time-box reached",
+        "Deadline reached for this class",
+        "Time expired",
+        "Time's up for enumeration",
+    ],
+)
 async def test_stop_agent_refuses_an_invented_timebox_early_in_the_scan(
-    report_state: ReportState, monkeypatch: pytest.MonkeyPatch
+    report_state: ReportState, monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
     coordinator = await _coordinator()
     _spent(report_state, monkeypatch, 4.0)
 
-    result = await _stop(_context(coordinator, 2160), "Class timebox reached; preserve results")
+    result = await _stop(_context(coordinator, 2160), reason)
 
     assert result["success"] is False
     assert "time limit" in result["error"]
@@ -218,7 +228,9 @@ async def test_stop_agent_accepts_redundant_work_early_in_the_scan(
     coordinator = await _coordinator()
     _spent(report_state, monkeypatch, 4.0)
 
-    result = await _stop(_context(coordinator, 2160), "Duplicates the SQLi lead's scope")
+    result = await _stop(
+        _context(coordinator, 2160), "Duplicates the SQLi lead's scope; its requests timed out"
+    )
 
     assert result["success"] is True, result
 
