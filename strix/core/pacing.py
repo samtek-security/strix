@@ -56,14 +56,17 @@ def scan_progress(context: dict[str, Any]) -> dict[str, float]:
 
 
 def early_in_scan(context: dict[str, Any]) -> dict[str, float] | None:
-    """The scan's progress when every known limit is below the root's wind-down point, else None.
+    """The scan's progress when both limits are known and below the root's wind-down point.
 
     The runtime first tells the root to begin winding down at that fraction of a
     limit (``ROOT_WIND_DOWN_FRACTION``). Before it, no limit gives the root a
-    reason to stop early.
+    reason to stop early. An unknown limit could already be near its end, so a
+    scan missing either one is never held.
     """
     progress = scan_progress(context)
-    if not progress or any(used >= ROOT_WIND_DOWN_FRACTION for used in progress.values()):
+    if set(progress) != {"spend", "elapsed"}:
+        return None
+    if any(used >= ROOT_WIND_DOWN_FRACTION for used in progress.values()):
         return None
     return progress
 

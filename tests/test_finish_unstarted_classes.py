@@ -168,15 +168,23 @@ async def test_finish_is_allowed_once_either_limit_reaches_the_wind_down(
     assert (await _finish(_context(coordinator, elapsed_s)))["scan_completed"] is True
 
 
-async def test_a_scan_with_no_known_limit_is_not_held(
-    report_state: ReportState, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("cap", "elapsed_s"),
+    [(None, None), (None, 2160.0), (_CAP, None)],
+    ids=["neither-limit", "no-spend-cap", "no-elapsed-budget"],
+)
+async def test_a_scan_missing_either_limit_is_not_held(
+    report_state: ReportState,
+    monkeypatch: pytest.MonkeyPatch,
+    cap: float | None,
+    elapsed_s: float | None,
 ) -> None:
-    coordinator = await _coordinator(cap=None)
+    coordinator = await _coordinator(cap=cap)
     await _finished_child(coordinator)
     _spent(report_state, monkeypatch, 4.0)
     _skip("ssrf")
 
-    assert (await _finish(_context(coordinator, elapsed_s=None)))["scan_completed"] is True
+    assert (await _finish(_context(coordinator, elapsed_s)))["scan_completed"] is True
 
 
 async def test_stop_agent_refuses_an_invented_timebox_early_in_the_scan(
