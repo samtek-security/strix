@@ -897,7 +897,8 @@ async def test_structured_provider_refusal_fails_interactive_agent(
 
     assert result is None
     assert coordinator.statuses["root"] == "failed"
-    assert coordinator.errors["root"] == refusal
+    assert coordinator.errors["root"] == f"{execution.PROVIDER_REFUSAL_ERROR_PREFIX}{refusal}"
+    assert coordinator.provider_refusals == {"root": 2}
 
 
 @pytest.mark.asyncio
@@ -932,7 +933,7 @@ async def test_structured_provider_refusal_fails_noninteractive_child(
 
     assert result is None
     assert coordinator.statuses["child"] == "failed"
-    assert coordinator.errors["child"] == refusal
+    assert coordinator.errors["child"] == f"{execution.PROVIDER_REFUSAL_ERROR_PREFIX}{refusal}"
     assert coordinator.pending_counts.get("root", 0) > 0
     session.close()
 

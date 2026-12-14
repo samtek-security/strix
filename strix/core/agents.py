@@ -124,6 +124,10 @@ class AgentCoordinator:
         self.errors: dict[str, str] = {}
         self.recovery_counts: dict[str, int] = {}
         self.turn_retries = turn_retry.RetryLedger()
+        # Model turns the provider refused, per agent, over the whole run.
+        self.provider_refusals: dict[str, int] = {}
+        # Each sub-agent's opening input, kept for one restart after repeated refusals.
+        self._refusal_openings: dict[str, list[Any]] = {}
         self.idle_resume_counts: dict[str, int] = {}
         self.wait_kinds: dict[str, WaitKind] = {}
         self.runtimes: dict[str, AgentRuntime] = {}
@@ -766,6 +770,22 @@ class AgentCoordinator:
             self.recovery_counts[agent_id] = count
         await self._maybe_snapshot()
         return count
+
+    async def record_provider_refusal(self, agent_id: str) -> int:
+        """Count a model turn the provider refused; return the agent's new total."""
+        async with self._lock:
+            count = self.provider_refusals.get(agent_id, 0) + 1
+            self.provider_refusals[agent_id] = count
+        await self._maybe_snapshot()
+        return count
+
+    def keep_refusal_opening(self, agent_id: str, items: list[Any]) -> None:
+        if items:
+            self._refusal_openings[agent_id] = list(items)
+
+    def take_refusal_opening(self, agent_id: str) -> list[Any] | None:
+        """The agent's opening input, handed out once."""
+        return self._refusal_openings.pop(agent_id, None)
 
     async def reset_recovery(self, agent_id: str) -> None:
         """Clear the nudge budget after real progress (new message or a lifecycle tool)."""
@@ -1551,6 +1571,7 @@ class AgentCoordinator:
             "recovery_counts": dict(self.recovery_counts),
             "turn_retries": self.turn_retries.counts(),
             "turn_stalls": dict(self.turn_retries.stalls),
+            "provider_refusals": dict(self.provider_refusals),
             "held_retries": cast(
                 "dict[str, Any]", redaction.redact_structure(dict(self.turn_retries.held))
             ),
@@ -1593,6 +1614,11 @@ class AgentCoordinator:
             self.pending_counts = dict(snap.get("pending_counts", {}))
             self.errors = dict(snap.get("errors", {}))
             self.recovery_counts = dict(snap.get("recovery_counts", {}))
+            self.provider_refusals = {
+                str(aid): n
+                for aid, n in snap.get("provider_refusals", {}).items()
+                if isinstance(n, int)
+            }
             self.turn_retries.restore(
                 snap.get("turn_retries", {}),
                 snap.get("held_retries", {}),
