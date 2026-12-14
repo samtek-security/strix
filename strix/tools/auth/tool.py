@@ -42,11 +42,11 @@ async def request_host_relogin(ctx: RunContextWrapper, role: str) -> str:
             "host re-login is not available in this run; make no further authenticated "
             "claims for the role"
         )
-    name = (role or "").strip()
-    if not name or len(name) > _MAX_ROLE:
+    # The host matches the role exactly as configured, surrounding spaces included.
+    if not (role or "").strip() or len(role) > _MAX_ROLE:
         return _fail(f"role must be 1-{_MAX_ROLE} characters")
     try:
-        result = await host.relogin(name, agent_id=str(inner.get("agent_id") or ""))
+        result = await host.relogin(role, agent_id=str(inner.get("agent_id") or ""))
     except Exception as exc:  # noqa: BLE001 - the text may carry what was typed; the type says enough
         return _fail(
             f"host re-login failed ({type(exc).__name__}); make no further authenticated "

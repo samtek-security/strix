@@ -53,7 +53,7 @@ async def test_the_tool_passes_the_role_and_caller_to_the_host() -> None:
     )
     out = await _call(host, role=" admin ")
     assert out["success"] is True
-    assert host.calls == [("admin", "agent-7")]
+    assert host.calls == [(" admin ", "agent-7")]
 
 
 async def test_an_empty_role_never_reaches_the_host() -> None:
