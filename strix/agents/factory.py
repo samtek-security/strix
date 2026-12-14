@@ -91,10 +91,13 @@ from strix.tools.web_search.tool import web_get_contents, web_search
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from agents import RunContextWrapper
+    from agents.model_settings import ModelSettings
     from agents.tool import FunctionToolResult
+
+    from strix.core.tiers import TierRun
 
 
 logger = logging.getLogger(__name__)
@@ -953,6 +956,8 @@ def build_strix_agent(
     finish_tool: Tool = finish_scan,
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
+    model: str | None = None,
+    model_settings: ModelSettings | None = None,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -970,6 +975,9 @@ def build_strix_agent(
             ``create_vulnerability_report``.
         coverage_tools: Give the agent the coverage ledger tools and the
             prompt rules for them.
+        model: The model this agent runs on when it is not the run-wide
+            one (a tiered child). None leaves the run config's model.
+        model_settings: That model's settings, set with ``model``.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -1023,12 +1031,12 @@ def build_strix_agent(
         is_whitebox,
     )
 
-    return SandboxAgent(
+    agent = SandboxAgent(
         name=name,
         instructions=instructions,
         tools=tools,
         tool_use_behavior=_finish_tool_use_behavior,
-        model=None,
+        model=model,
         capabilities=[
             Filesystem(
                 configure_tools=_make_filesystem_configurator(
@@ -1045,6 +1053,9 @@ def build_strix_agent(
             ),
         ],
     )
+    if model_settings is not None:
+        agent.model_settings = model_settings
+    return agent
 
 
 def make_child_factory(
@@ -1060,15 +1071,20 @@ def make_child_factory(
     supports_images: bool = True,
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
+    tier_runs: Mapping[str, TierRun | None] | None = None,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
     Run-level arguments (``scan_mode``, ``is_whitebox``, etc.) are
     captured in a closure so each child inherits scan-level configuration
-    without the graph tool knowing about runner internals.
+    without the graph tool knowing about runner internals. ``tier_runs``
+    maps a granted tier to the model a child on it is built for; a tier
+    it maps to None, or does not list, builds the run-wide child.
     """
+    runs = dict(tier_runs or {})
 
-    def _factory(*, name: str, skills: list[str]) -> SandboxAgent[Any]:
+    def _factory(*, name: str, skills: list[str], tier: str | None = None) -> SandboxAgent[Any]:
+        run = runs.get(tier) if tier is not None else None
         return build_strix_agent(
             name=name,
             skills=skills,
@@ -1078,12 +1094,16 @@ def make_child_factory(
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
             parallel_tool_calls=parallel_tool_calls,
-            chat_completions_tools=chat_completions_tools,
-            strict_tool_schemas=strict_tool_schemas,
+            chat_completions_tools=(
+                run.chat_completions_tools if run is not None else chat_completions_tools
+            ),
+            strict_tool_schemas=run.strict_tool_schemas if run is not None else strict_tool_schemas,
             system_prompt_context=system_prompt_context,
-            supports_images=supports_images,
+            supports_images=run.supports_images if run is not None else supports_images,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
+            model=run.model if run is not None else None,
+            model_settings=run.model_settings if run is not None else None,
         )
 
     return _factory

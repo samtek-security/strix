@@ -24,7 +24,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from agents import RunConfig
 from agents.sandbox import SandboxRunConfig
@@ -42,7 +42,7 @@ from strix.config.models import (
     uses_chat_completions_tool_schema,
 )
 from strix.config.settings import DEFAULT_MAX_TURNS
-from strix.core.agents import AgentCoordinator, BudgetPolicy, parse_child_tier
+from strix.core.agents import TIERS, AgentCoordinator, BudgetPolicy, parse_child_tier
 from strix.core.execution import (
     respawn_subagents,
     run_agent_loop,
@@ -74,6 +74,7 @@ from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
+from strix.core.tiers import TIER_IMAGES_KEY, TierModels, resolve_tier_runs, tier_images
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -94,6 +95,7 @@ if TYPE_CHECKING:
     from agents.result import RunResultBase
     from agents.tool import Tool
 
+    from strix.config.settings import ReasoningEffort
     from strix.core.interception import ApprovalGateway, InterceptionRule
     from strix.runtime.status import StatusSink
     from strix.tools.mcp import (
@@ -556,6 +558,7 @@ async def _run_scan(
     post_scan: PostScanHook | None = None,
     browser_xss_proof: Any = None,
     host_relogin: Any = None,
+    tier_models: TierModels | None = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -608,12 +611,9 @@ async def _run_scan(
 
     if not isinstance(interception_deny_first, bool):
         raise ValueError("interception_deny_first must be a boolean")  # noqa: TRY004
-    # Checked before the scan log opens or anything runs. The child factory cannot build a
-    # tiered agent yet, so a cap is refused rather than failing at the first child.
-    if parse_child_tier(os.environ.get("STRIX_CHILD_MODEL_TIER")) is not None or (
-        coordinator is not None and coordinator.child_tier is not None
-    ):
-        raise ValueError("STRIX_CHILD_MODEL_TIER is set, but this runtime cannot apply model tiers")
+    # Checked before the scan log opens or anything runs, so a malformed cap fails the scan
+    # with nothing started.
+    env_child_tier = parse_child_tier(os.environ.get("STRIX_CHILD_MODEL_TIER"))
 
     def report(phase: str) -> None:
         if status_sink is not None:
@@ -667,6 +667,8 @@ async def _run_scan(
         raise ValueError(f"unknown budget_policy: {budget_policy!r}")
     if coordinator is None:
         coordinator = AgentCoordinator()
+    if coordinator.child_tier is None:
+        coordinator.child_tier = env_child_tier
     coordinator.set_snapshot_path(agents_path)
     coordinator.set_budget_policy(budget_policy)
     coordinator.root_finish_tool = root_finish_tool.name
@@ -858,16 +860,20 @@ async def _run_scan(
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
-        model_settings = make_model_settings(
-            settings.llm.reasoning_effort,
-            model_name=resolved_model,
-            force_required_tool_choice=settings.llm.force_required_tool_choice,
-            parallel_tool_calls=settings.llm.parallel_tool_calls,
-            request_timeout=settings.llm.timeout,
-            prompt_cache=settings.llm.prompt_cache,
-            extra_headers=settings.llm.extra_headers,
-            extra_body=settings.llm.extra_body,
-        )
+
+        def settings_for(model_name: str, effort: str | None = None) -> Any:
+            return make_model_settings(
+                cast("ReasoningEffort", effort) if effort else settings.llm.reasoning_effort,
+                model_name=model_name,
+                force_required_tool_choice=settings.llm.force_required_tool_choice,
+                parallel_tool_calls=settings.llm.parallel_tool_calls,
+                request_timeout=settings.llm.timeout,
+                prompt_cache=settings.llm.prompt_cache,
+                extra_headers=settings.llm.extra_headers,
+                extra_body=settings.llm.extra_body,
+            )
+
+        model_settings = settings_for(resolved_model)
         run_config = RunConfig(
             model=resolved_model,
             model_provider=StrixProvider(),
@@ -878,6 +884,20 @@ async def _run_scan(
             # error: hand it back as a tool result so the agent can correct itself.
             tool_not_found_behavior="return_error_to_model",
         )
+        tier_runs = resolve_tier_runs(
+            coordinator.child_tier,
+            tier_models,
+            tiers=TIERS,
+            run_model=resolved_model,
+            run_config=run_config,
+            settings=settings,
+            settings_for=settings_for,
+        )
+
+        def run_config_for(tier: str | None) -> RunConfig:
+            run = tier_runs.get(tier) if tier is not None else None
+            return run.run_config if run is not None else run_config
+
         hooks = ReportUsageHooks(
             model=resolved_model,
             max_budget_usd=max_budget_usd,
@@ -1007,6 +1027,7 @@ async def _run_scan(
             supports_images=supports_images,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
+            tier_runs=tier_runs,
         )
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
@@ -1016,6 +1037,7 @@ async def _run_scan(
                 agents_db_path=agents_db,
                 sessions_to_close=sessions_to_close,
                 run_config=run_config,
+                run_config_for=run_config_for,
                 max_turns=max_turns,
                 interactive=interactive,
                 event_sink=event_sink,
@@ -1036,6 +1058,7 @@ async def _run_scan(
             "scan_web_targets": build_web_scan_targets(scan_config),
             "max_context_images": settings.runtime.max_context_images,
             "supports_images": supports_images,
+            TIER_IMAGES_KEY: tier_images(tier_runs, supports_images),
             "coverage_tools": coverage_tools,
             SUBAGENT_TURN_LIMITS_KEY: dict(subagent_turn_limits or {}),
             # Lets a paused-for-approval wait (strix.core.execution) ping the same
@@ -1150,6 +1173,7 @@ async def _run_scan(
                 parent_ctx=context,
                 root_id=root_id,
                 resume_instruction="",
+                run_config_for=run_config_for,
                 event_sink=event_sink,
                 hooks=hooks,
             )
@@ -1754,6 +1778,7 @@ async def run_recon_scan(
     post_scan: PostScanHook | None = None,
     browser_xss_proof: Any = None,
     host_relogin: Any = None,
+    tier_models: TierModels | None = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1797,6 +1822,9 @@ async def run_recon_scan(
     leaves both tools refusing.
     ``host_relogin`` is the host object behind ``request_host_relogin``: it signs a signed-out role
     in again with the brokered credentials. ``None`` leaves the tool refusing.
+    ``tier_models`` names the model (and optionally the reasoning effort) for each child tier
+    under ``STRIX_CHILD_MODEL_TIER``. A tier it names no model for runs on the run-wide model,
+    with a warning.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1838,4 +1866,5 @@ async def run_recon_scan(
         post_scan=post_scan,
         browser_xss_proof=browser_xss_proof,
         host_relogin=host_relogin,
+        tier_models=tier_models,
     )

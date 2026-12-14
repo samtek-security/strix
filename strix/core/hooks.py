@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from agents.lifecycle import RunHooks
 
 from strix.core.agents import BudgetPolicy, coordinator_from_context
+from strix.core.tiers import agent_model
 from strix.report.state import get_global_report_state, record_tool_call
 
 
@@ -410,14 +411,19 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             duration_ms=round((time.monotonic() - started) * 1000),
         )
 
-    def record_discarded_usage(self, agent_id: str, agent_name: str | None, usage: Usage) -> None:
+    def record_discarded_usage(
+        self, agent_id: str, agent_name: str | None, usage: Usage, *, agent: Any = None
+    ) -> None:
         """Ledger a paid reply that never reaches ``on_llm_end``; limits apply next call."""
         report_state = get_global_report_state()
         if report_state is None:
             return
         try:
             report_state.record_sdk_usage(
-                agent_id=agent_id, agent_name=agent_name, model=self._model, usage=usage
+                agent_id=agent_id,
+                agent_name=agent_name,
+                model=agent_model(agent, self._model),
+                usage=usage,
             )
         except Exception:
             logger.exception("failed to record SDK usage for agent %s", agent_id)
@@ -482,7 +488,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             report_state.record_sdk_usage(
                 agent_id=agent_id,
                 agent_name=agent_name,
-                model=self._model,
+                model=agent_model(agent, self._model),
                 usage=response.usage,
             )
         except Exception:

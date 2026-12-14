@@ -86,34 +86,42 @@ async def test_a_child_cannot_raise_its_own_tier(tmp_path, monkeypatch, caplog):
     assert result["success"]
 
 
-async def test_a_runner_that_cannot_apply_a_tier_refuses_the_child(tmp_path, monkeypatch):
+async def test_a_runner_without_tier_configs_runs_the_child_run_wide(tmp_path, monkeypatch, caplog):
     coordinator = await _coordinator("medium")
-    with pytest.raises(RuntimeError, match="cannot apply a tier"):
-        await _spawn(coordinator, tmp_path, monkeypatch, "root", run_config_for=None)
-    assert list(coordinator.statuses) == ["root"]
+    with caplog.at_level(logging.WARNING, logger="strix.core.execution"):
+        result, built = await _spawn(
+            coordinator, tmp_path, monkeypatch, "root", run_config_for=None
+        )
+    assert result["success"]
+    assert built == [{"name": "specialist", "skills": []}]
+    assert result["run_config"] == "run-wide"
+    assert any("has no tier configs" in r.message for r in caplog.records)
 
 
-async def test_a_resume_that_cannot_apply_a_tier_changes_no_saved_state(tmp_path):
+async def test_a_resume_without_tier_configs_keeps_the_saved_tier(tmp_path, monkeypatch, caplog):
     coordinator = await _coordinator("large")
     await coordinator.register_specialist(
         "a", "a", "root", task="t", skills=[], class_key=None, tier="medium"
     )
     restored = await _coordinator("medium")
     await restored.restore(json.loads(json.dumps(await coordinator.snapshot())))
-    with pytest.raises(RuntimeError, match="cannot apply a tier"):
+    start = AsyncMock()
+    monkeypatch.setattr(execution, "_start_child_runner", start)
+    with caplog.at_level(logging.WARNING, logger="strix.core.execution"):
         await execution.respawn_subagents(
             coordinator=restored,
             factory=lambda **_: object(),
             agents_db_path=tmp_path / "agents.db",
             sessions_to_close=[],
-            run_config=RunConfig(),
+            run_config=RunConfig(workflow_name="run-wide"),
             max_turns=1,
             interactive=False,
             parent_ctx={},
             root_id="root",
         )
     assert restored.metadata["a"]["tier"] == "medium"
-    assert restored.statuses["a"] == "running"
+    assert start.await_args.kwargs["run_config"].workflow_name == "run-wide"
+    assert any("has no tier configs" in r.message for r in caplog.records)
 
 
 async def test_a_cheaper_request_is_honoured_and_binds_grandchildren(tmp_path, monkeypatch):
@@ -136,20 +144,14 @@ def test_an_unknown_host_tier_is_refused():
     assert parse_child_tier("") is None
 
 
-@pytest.mark.parametrize("value", ["medium", "large", "xl"])
-async def test_the_runner_refuses_a_tier_cap_before_it_starts(monkeypatch, value):
+async def test_the_runner_refuses_a_malformed_tier_cap_before_it_starts(monkeypatch):
     def no_log(*_: Any) -> None:
         raise AssertionError("the scan log opened")
 
     monkeypatch.setattr(runner, "setup_scan_logging", no_log)
-    monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", value)
+    monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", "xl")
     with pytest.raises(ValueError, match="STRIX_CHILD_MODEL_TIER"):
         await runner.run_strix_scan(scan_config={}, image="unused")
-    monkeypatch.delenv("STRIX_CHILD_MODEL_TIER")
-    with pytest.raises(ValueError, match="cannot apply model tiers"):
-        await runner.run_strix_scan(
-            scan_config={}, image="unused", coordinator=AgentCoordinator(child_tier="medium")
-        )
 
 
 async def _respawned_tiers(
