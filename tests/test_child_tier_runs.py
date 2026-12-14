@@ -237,7 +237,12 @@ async def _scan_with_cap(
         model="vertex_ai/run-wide",
     )
     await captured["context"]["spawn_child_agent"](name="c", task="t", skills=[], parent_ctx={})
-    return {"built": built, "spawned": spawned, "root_config": captured["run_config"]}
+    return {
+        "built": built,
+        "spawned": spawned,
+        "root_config": captured["run_config"],
+        "context": captured["context"],
+    }
 
 
 async def test_the_runner_hands_children_their_tier_config(monkeypatch, tmp_path):
@@ -249,6 +254,7 @@ async def test_the_runner_hands_children_their_tier_config(monkeypatch, tmp_path
     assert config_for("medium").model == "vertex_ai/m"
     assert config_for(None) is out["root_config"]
     assert out["root_config"].model == "vertex_ai/run-wide"
+    assert out["context"][tiers.TIER_MODELS_KEY] == {"medium": True}
 
 
 async def test_the_runner_runs_an_unconfigured_tier_run_wide(monkeypatch, tmp_path, caplog):
@@ -257,6 +263,7 @@ async def test_the_runner_runs_an_unconfigured_tier_run_wide(monkeypatch, tmp_pa
     assert out["built"]["tier_runs"] == {"medium": None}
     assert out["spawned"]["run_config_for"]("medium") is out["root_config"]
     assert len(_fallbacks(caplog)) == 1
+    assert out["context"][tiers.TIER_MODELS_KEY] == {"medium": False}
 
 
 async def test_a_host_cap_on_the_coordinator_wins_over_the_environment(monkeypatch, tmp_path):

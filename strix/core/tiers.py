@@ -31,6 +31,8 @@ _SUBSCRIPTION_PREFIX = "chatgpt/"
 
 # Context key: each granted tier's image support, so a child's context matches its model.
 TIER_IMAGES_KEY = "tier_supports_images"
+# Context key: the granted tiers that run on their own model rather than falling back.
+TIER_MODELS_KEY = "tier_has_model"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -171,6 +173,17 @@ def tier_images(runs: dict[str, TierRun | None], run_wide: bool) -> dict[str, bo
     return {
         tier: run.supports_images if run is not None else run_wide for tier, run in runs.items()
     }
+
+
+def tier_models_live(runs: dict[str, TierRun | None]) -> dict[str, bool]:
+    """Whether each granted tier runs on its own model; a fallback tier runs run-wide."""
+    return {tier: run is not None for tier, run in runs.items()}
+
+
+def ran_tier(parent_ctx: dict[str, Any], tier: str | None) -> str | None:
+    """The tier a child granted ``tier`` actually runs at: None when that tier fell back."""
+    live = parent_ctx.get(TIER_MODELS_KEY) or {}
+    return tier if tier is not None and live.get(tier) else None
 
 
 def tier_context(parent_ctx: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
