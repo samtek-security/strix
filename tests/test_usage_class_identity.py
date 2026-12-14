@@ -135,3 +135,24 @@ async def test_a_resume_with_tiering_off_books_no_tier(report_state, tmp_path, m
     report_state.record_sdk_usage(agent_id="c", usage=_usage(), model="vertex_ai/m")
     (row,) = report_state.get_total_llm_usage()["agents"]
     assert row["class_key"] == "xss" and "tier" not in row
+
+
+async def test_a_child_that_loses_its_start_to_a_stop_relabels_nothing(
+    report_state, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_a: object())
+    coordinator = AgentCoordinator(child_tier="large")
+    await coordinator.register("root", "root", None)
+    await coordinator.register_specialist(
+        "c", "c", "root", task="t", skills=[], class_key="xss", tier="medium"
+    )
+
+    async def refused(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(coordinator, "attach_runtime", refused)
+    report_state.record_sdk_usage(agent_id="c", usage=_usage(), model="vertex_ai/m")
+    await _start(coordinator, "c", "root", tmp_path)
+    (row,) = report_state.get_total_llm_usage()["agents"]
+    assert "class_key" not in row and "tier" not in row
+    assert report_state.agent_class_keys == {"c": "xss"}
