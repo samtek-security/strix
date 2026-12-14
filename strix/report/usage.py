@@ -150,6 +150,27 @@ class LLMUsageLedger:
 
         return True
 
+    def bind_agent(self, agent_id: str, *, class_key: str | None, tier: str | None) -> None:
+        """Tag an agent's usage with the class and tier the host spawned it for.
+
+        The class is bound once: a later binding naming another class is ignored and logged,
+        so no respawn or replay can move spend already booked to one class onto another. The
+        tier follows the latest grant, as the model does; None means the run-wide model.
+        """
+        metadata = self._agent_metadata.setdefault(str(agent_id or "unknown"), {})
+        if class_key:
+            bound = metadata.get("class_key")
+            if bound and bound != class_key:
+                logger.warning(
+                    "agent %s is bound to class %s; ignoring class %s", agent_id, bound, class_key
+                )
+            else:
+                metadata["class_key"] = class_key
+        if tier:
+            metadata["tier"] = tier
+        else:
+            metadata.pop("tier", None)
+
     def record_observed_cost(self, cost: float) -> None:
         if self.zero_cost:
             return
@@ -228,6 +249,7 @@ class LLMUsageLedger:
                     "agent_name": metadata.get("agent_name") or agent_id,
                     "model": metadata.get("model"),
                     "cost": _round_cost(agent_cost),
+                    **{key: metadata[key] for key in ("class_key", "tier") if metadata.get(key)},
                 }
             )
             record["agents"].append(agent_record)
@@ -282,6 +304,10 @@ class LLMUsageLedger:
                 metadata["agent_name"] = agent_name
             if isinstance(model, str) and model:
                 metadata["model"] = model
+            for key in ("class_key", "tier"):
+                value = raw_agent.get(key)
+                if isinstance(value, str) and value:
+                    metadata[key] = value
             self._agent_metadata[agent_id] = metadata
 
 

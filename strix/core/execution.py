@@ -1970,6 +1970,21 @@ async def _notify_parent_on_exit(
     await notify_parent_on_terminal(coordinator, agent_id, status)
 
 
+def _attribute_findings(report_state: Any, coordinator: AgentCoordinator, child_id: str) -> None:
+    class_key = coordinator.metadata.get(child_id, {}).get("class_key")
+    if class_key and report_state is not None:
+        report_state.agent_class_keys[child_id] = class_key
+
+
+def _tag_usage(report_state: Any, coordinator: AgentCoordinator, child_id: str) -> None:
+    if report_state is None:
+        return
+    identity = coordinator.metadata.get(child_id, {})
+    # A grant kept while tiering is off is not the tier the child runs at.
+    tier = identity.get("tier") if coordinator.child_tier is not None else None
+    report_state.bind_agent_identity(child_id, class_key=identity.get("class_key"), tier=tier)
+
+
 async def _start_child_runner(
     *,
     parent_ctx: dict[str, Any],
@@ -1994,10 +2009,8 @@ async def _start_child_runner(
 ) -> None:
     session = open_agent_session(child_id, agents_db_path)
     sessions_to_close.append(session)
-    class_key = coordinator.metadata.get(child_id, {}).get("class_key")
     report_state = get_global_report_state()
-    if class_key and report_state is not None:
-        report_state.agent_class_keys[child_id] = class_key
+    _attribute_findings(report_state, coordinator, child_id)
     # The runner has not started, but it will write to this session (the seed
     # at least). Leaving turn_settled at its settled default would let a stop in
     # this window report the empty session as final, so it is cleared in the
@@ -2015,6 +2028,8 @@ async def _start_child_runner(
     )
     if not attached:
         return
+    # Usage is tagged once the child can run, so a start that loses to a stop relabels nothing.
+    _tag_usage(report_state, coordinator, child_id)
     if resume_instruction:
         try:
             async with session_write_lock(session):
