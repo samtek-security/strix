@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import time
 from typing import TYPE_CHECKING, Any
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.core import runner
 from strix.core.agents import AgentCoordinator
 from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.report.state import ReportState, set_global_report_state
@@ -226,3 +228,29 @@ def test_elapsed_budget_is_read_from_the_scan_config() -> None:
         "started_at": 10.0,
         "seconds": 60.0,
     }
+
+
+async def test_the_runner_hands_both_limits_to_the_agents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    importlib.import_module("tests.test_runner_mcp")._wire_runner(monkeypatch, tmp_path)
+    seen: dict[str, Any] = {}
+
+    async def run_agent_loop(**kwargs: Any) -> None:
+        seen.update(kwargs["context"])
+
+    monkeypatch.setattr(runner, "run_agent_loop", run_agent_loop)
+    coordinator = AgentCoordinator()
+    budget = {"started_at": 1765700000.0, "seconds": _BUDGET_S}
+
+    await runner.run_strix_scan(
+        scan_config={"targets": [], "scan_mode": "standard", "elapsed_budget": budget},
+        scan_id="scan-pacing-wiring",
+        image="img",
+        coordinator=coordinator,
+        max_budget_usd=_CAP,
+        mcp_connection_requests=[],
+    )
+
+    assert seen[ELAPSED_BUDGET_KEY] == budget
+    assert coordinator.max_budget_usd == _CAP
