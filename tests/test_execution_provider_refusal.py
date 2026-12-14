@@ -7,9 +7,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from agents.memory import SQLiteSession
 from agents.models._response_terminal import response_terminal_failure_error
+from openai import BadRequestError
 from openai.types.responses.response_error import ResponseError
 
 from strix.core import execution
@@ -162,6 +164,26 @@ async def test_the_root_is_retried_but_never_restarted(
     assert len(sent) == 2
     assert coordinator.statuses["root"] == "failed"
     assert await session.get_items() == _OPENING + _PROGRESS
+    session.close()
+
+
+async def test_a_rejected_request_gets_no_transient_replays_after_the_refusal_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = httpx.Request("POST", "https://gateway.test/v1/chat/completions")
+    rejected = BadRequestError(
+        "Error code: 400 - invalid_prompt: flagged as potentially violating our usage policy",
+        response=httpx.Response(400, request=request),
+        body=None,
+    )
+    coordinator = await _graph()
+    session = SQLiteSession("root", tmp_path / "agents.db")
+    sent = _streams(monkeypatch, _Stream(rejected))
+
+    assert await _cycle(coordinator, "root", session) is None
+
+    assert len(sent) == 2
+    assert coordinator.provider_refusals == {"root": 2}
     session.close()
 
 
