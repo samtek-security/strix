@@ -1997,10 +1997,12 @@ async def _start_child_runner(
 ) -> None:
     session = open_agent_session(child_id, agents_db_path)
     sessions_to_close.append(session)
-    class_key = coordinator.metadata.get(child_id, {}).get("class_key")
+    identity = coordinator.metadata.get(child_id, {})
     report_state = get_global_report_state()
-    if class_key and report_state is not None:
-        report_state.agent_class_keys[child_id] = class_key
+    if report_state is not None:
+        report_state.bind_agent_identity(
+            child_id, class_key=identity.get("class_key"), tier=identity.get("tier")
+        )
     # The runner has not started, but it will write to this session (the seed
     # at least). Leaving turn_settled at its settled default would let a stop in
     # this window report the empty session as final, so it is cleared in the

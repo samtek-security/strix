@@ -1104,6 +1104,15 @@ class ReportState:
         ):
             self.save_run_data()
 
+    def bind_agent_identity(
+        self, agent_id: str, *, class_key: str | None, tier: str | None
+    ) -> None:
+        """Record the class and tier a spawned agent's findings and usage are attributed to."""
+        if class_key:
+            self.agent_class_keys.setdefault(agent_id, class_key)
+        self._llm_usage.bind_agent(agent_id, class_key=class_key, tier=tier)
+        self._sync_llm_usage_record()
+
     def record_observed_llm_cost(self, cost: float) -> None:
         self._llm_usage.record_observed_cost(cost)
 
