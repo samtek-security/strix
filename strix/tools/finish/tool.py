@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
+from strix.core.hooks import ROOT_WIND_DOWN_FRACTION
+from strix.core.pacing import describe, early_in_scan
 from strix.tools.coverage.discovery import DISCOVERY_COMPLETE
 
 
@@ -262,6 +264,46 @@ async def _record_scan_end(coordinator: AgentCoordinator | None) -> None:
     await asyncio.to_thread(report_state.record_scan_end)
 
 
+# Self-reported skips that say only that the class was not started. An unavailable
+# offline advisory is a stated blocker and is not here.
+_UNSTARTED_SKIPS = frozenset({"self_reported_agent_not_reached", "self_reported_budget_exhausted"})
+
+
+def _early_finish_refusal(inner: dict[str, Any]) -> dict[str, Any] | None:
+    """Why the root may not finish yet: planned classes skipped unstarted while budget remains.
+
+    A skip clears when a review of the class lands on its own surface or a finding is
+    filed for it, so a class that truly cannot be tested closes by recording that blocker.
+    """
+    progress = early_in_scan(inner)
+    if progress is None:
+        return None
+    from strix.report.coverage import open_class_skips
+    from strix.report.state import get_global_report_state
+    from strix.tools.coverage.tools import assessed_entries
+
+    report_state = get_global_report_state()
+    reports = report_state.get_existing_vulnerabilities() if report_state is not None else []
+    skipped = open_class_skips(assessed_entries(), reports, _UNSTARTED_SKIPS)
+    if not skipped:
+        return None
+    return {
+        "success": False,
+        "scan_completed": False,
+        "error": (
+            f"Cannot finish yet: {', '.join(skipped)} recorded as skipped without being "
+            f"started, and the scan has used only {describe(progress)}. Dispatch a "
+            "specialist for each with create_agent and its class_key. If a class truly "
+            "cannot be tested, record_coverage on its actual surface, with risk_area "
+            "beginning with the class key and evidence naming the blocker; that row "
+            "replaces the skip. Finishing with unstarted skips is allowed once spend or "
+            f"elapsed time reaches {round(100 * ROOT_WIND_DOWN_FRACTION)}%."
+        ),
+        "skipped_classes": skipped,
+        "scan_progress": {name: round(used, 3) for name, used in progress.items()},
+    }
+
+
 def _coverage_summary(
     agent_graph: dict[str, Any], reports: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
@@ -406,6 +448,11 @@ async def finish_scan(
        surface has no entry at all, dispatch an agent to cover it or
        record it as ``needs_follow_up`` before finishing. The response
        from this tool reports coverage counts and any unresolved rows.
+    6. **No early exit on unstarted classes.** While spend and elapsed
+       time are both under the point where the runtime starts the
+       wind-down, this tool refuses to finish over a planned class
+       recorded as a ``class-skip`` that was not reached or not budgeted.
+       Dispatch that class, or record its real blocker on its own surface.
 
     **Calling this multiple times overwrites the previous report.**
     Make the single call comprehensive.
@@ -563,6 +610,9 @@ async def finish_scan(
             ensure_ascii=False,
             default=str,
         )
+    early = _early_finish_refusal(inner) if parent_id is None else None
+    if early is not None:
+        return json.dumps(early, ensure_ascii=False, default=str)
 
     discovery = (
         await asyncio.to_thread(

@@ -379,6 +379,22 @@ def _superseded_class_skip(
     return any(key in classes_for_row(review) for review in reviewed)
 
 
+def open_class_skips(
+    entries: list[dict[str, Any]], reports: list[dict[str, Any]], reasons: frozenset[str]
+) -> list[str]:
+    """Class keys skipped for one of ``reasons`` that no later review or filed finding covers."""
+    return sorted(
+        {
+            str(entry["risk_area"])
+            for entry in entries
+            if _is_class_skip(entry)
+            and entry.get("risk_area") in CLASS_CATALOG
+            and entry.get("evidence") in reasons
+            and not _superseded_class_skip(entry, entries, reports)
+        }
+    )
+
+
 def _assessed_entries(
     entries: list[dict[str, Any]], reports: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:

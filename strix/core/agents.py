@@ -151,6 +151,7 @@ class AgentCoordinator:
         self._budget_policy: BudgetPolicy = "stop"
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
+        self._read_budget_limit: Callable[[], float | None] | None = None
 
     def fail_scan(self, error: BaseException) -> None:
         if self.fatal_error is not None:
@@ -245,6 +246,14 @@ class AgentCoordinator:
 
     def set_budget_limit_setter(self, setter: Callable[[float | None], None]) -> None:
         self._set_budget_limit = setter
+
+    def set_budget_limit_reader(self, reader: Callable[[], float | None]) -> None:
+        self._read_budget_limit = reader
+
+    @property
+    def max_budget_usd(self) -> float | None:
+        """The scan's current cost limit, or None when it has none or the runner gave no reader."""
+        return self._read_budget_limit() if self._read_budget_limit is not None else None
 
     async def pause_for_budget(self, agent_id: str) -> None:
         async with self._lock:
