@@ -18,6 +18,7 @@ from strix.config import load_settings
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from strix.core.execution import notify_parent_on_terminal
 from strix.core.hooks import LLM_TURN_KEY
+from strix.core.pacing import describe, early_in_scan
 from strix.report.state import get_global_report_state
 from strix.skills import validate_requested_skills
 from strix.tools.output_store import bound_text
@@ -988,6 +989,18 @@ async def agent_finish(
 
 
 _STOP_AGENT_TIMEOUT_S = 30
+# A stop reason that blames a time limit. The scan's elapsed budget is the only one there is.
+# A limit counts only when it is the scan's or an agent's own: "timed out", "deadline
+# exceeded" or "the session time expired" describe a target or tool, a real reason to stop.
+# "Timebox" and "out of time" are planning words no target error uses, so they stand alone.
+_LIMIT_OWNER = r"(?:scan|class|agent|task|lead|phase|engagement|assessment|baseline)"
+_LIMIT = r"(?:time[\s-]*box|time[\s-]*limit|time[\s-]*budget|deadline)"
+_TIME_LIMIT_REASON = re.compile(
+    r"time[\s-]*box|out of time|time's\s+up|time\s+is\s+up"
+    rf"|{_LIMIT_OWNER}(?:'s)?\s+{_LIMIT}"
+    rf"|{_LIMIT}\s+(?:reached|passed|hit|expired|exhausted)\s+for\s+(?:this|the|my|our)\s+{_LIMIT_OWNER}",
+    re.IGNORECASE,
+)
 # Headroom under the tool's own timeout, split across every agent the cascade
 # stops, so joining them one by one can never itself trip that outer timeout.
 _STOP_AGENT_EVIDENCE_BUDGET_S = 20.0
@@ -1071,6 +1084,21 @@ async def stop_agent(
             {
                 "success": False,
                 "error": "Cannot stop yourself; call agent_finish or finish_scan instead",
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+    if _TIME_LIMIT_REASON.search(reason or "") and (progress := early_in_scan(inner)):
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "Refused: the reason cites a time limit, but the scan has used only "
+                    f"{describe(progress)}, and no agent has a timebox of its own. Stop an "
+                    "agent only when its work is redundant, misdirected or no longer needed, "
+                    "and say which. To have it wrap up, use send_message_to_agent."
+                ),
+                "target_agent_id": target_agent_id,
             },
             ensure_ascii=False,
             default=str,

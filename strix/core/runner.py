@@ -70,6 +70,7 @@ from strix.core.interception import (
     INTERCEPTION_RULES_KEY,
     AuditUnavailableError,
 )
+from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
@@ -886,6 +887,7 @@ async def _run_scan(
             record_tool_timings=settings.telemetry.run_record_timings,
         )
         coordinator.set_budget_limit_setter(hooks.set_max_budget_usd)
+        coordinator.set_budget_limit_reader(lambda: hooks.max_budget_usd)
         if interactive and budget_policy != "pause":
             coordinator.set_budget_extender(hooks.extend_budget)
 
@@ -1046,6 +1048,7 @@ async def _run_scan(
             APPROVAL_GATEWAY_KEY: approval_gateway,
             ASK_TIMEOUT_SECONDS_KEY: ask_timeout_seconds,
             ASK_DEADLINE_AT_KEY: ask_deadline_at,
+            ELAPSED_BUDGET_KEY: elapsed_budget_from(scan_config),
             # Recon's host proof object; the browser proof tools refuse without it.
             BROWSER_XSS_PROOF_KEY: browser_xss_proof,
             # Recon's host login; request_host_relogin refuses without it.

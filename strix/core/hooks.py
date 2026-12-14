@@ -46,6 +46,7 @@ _TURN_LIMIT_REPEAT = 5
 # same call when the operator raises the limit or resumes.
 __all__ = [
     "LLM_TURN_KEY",
+    "ROOT_WIND_DOWN_FRACTION",
     "SUBAGENT_TURN_LIMITS_KEY",
     "TURN_LIMIT_KEY",
     "BudgetExceededError",
@@ -61,6 +62,8 @@ _TURN_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _ROOT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _SUBAGENT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.75, 0.80, 0.85)
 _SUBAGENT_BUDGET_RESERVE = 0.90
+# Where the root is first told to begin winding down the whole scan.
+ROOT_WIND_DOWN_FRACTION = _ROOT_BUDGET_WARN_BANDS[0]
 
 
 class BudgetExceededError(RuntimeError):
