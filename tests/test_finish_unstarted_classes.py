@@ -193,7 +193,9 @@ async def test_a_scan_missing_either_limit_is_not_held(
         "Class timebox reached; preserve results",
         "Baseline time-box reached",
         "Deadline reached for this class",
-        "Time expired",
+        "Agent time limit reached",
+        "Time budget exhausted for this phase",
+        "Out of time for this class",
         "Time's up for enumeration",
         "Scan deadline hit; wrap up",
     ],
@@ -243,6 +245,9 @@ async def test_stop_agent_accepts_redundant_work_early_in_the_scan(
         "Target keeps answering with gRPC deadline reached",
         "Every request fails: upstream deadline passed",
         "Proxy reports deadline exceeded on each probe",
+        "The OAuth session time expired and cannot be renewed",
+        'Target returns "execution time limit exceeded" on every request',
+        "The target enforces a time limit on uploads",
     ],
 )
 async def test_stop_agent_accepts_a_target_deadline_error_early_in_the_scan(
