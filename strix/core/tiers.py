@@ -74,7 +74,7 @@ def _routes_natively(model: str) -> bool:
 def _route_conflict(model: str, run_model: str, settings: Settings) -> str | None:
     """Why ``model`` cannot share this process's OpenAI API route with ``run_model``, or None.
 
-    The route is a process-wide default set for the run-wide model, so a natively served tier
+    The route is a process-wide default set from the run-wide model, so a natively served tier
     model that needs the other route would be sent to the wrong endpoint.
     """
     # Imported here: strix.config.models imports the hooks, which import this module.
@@ -83,11 +83,11 @@ def _route_conflict(model: str, run_model: str, settings: Settings) -> str | Non
     if not _routes_natively(model):
         return None
     wanted = resolve_api_type(model, settings)
+    if run_model.lower().startswith(_SUBSCRIPTION_PREFIX):
+        # The run never set the process-wide route, so nothing says where a native call goes.
+        return "this run's model sets no API route for natively served models"
+    # The runner points the process-wide route at the run-wide model, whatever serves it.
     current = resolve_api_type(run_model, settings)
-    if not _routes_natively(run_model):
-        # The default was never pointed at this model's family; only chat completions, the
-        # SDK's own default, is safe to assume.
-        current = "chat_completions"
     if wanted != current:
         return f"it needs the {wanted} API route, and this run uses {current}"
     return None

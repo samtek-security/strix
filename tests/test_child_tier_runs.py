@@ -318,3 +318,36 @@ async def test_a_child_context_carries_its_tier_image_support(tmp_path, monkeypa
         await asyncio.sleep(0.01)
     assert contexts["c1"]["supports_images"] is False
     assert contexts["c2"]["supports_images"] is True
+
+
+def test_a_litellm_run_model_still_sets_the_route_a_native_tier_must_share(monkeypatch):
+    monkeypatch.setattr(
+        config_models,
+        "resolve_api_type",
+        lambda model, _s: "responses" if "gpt-5" in model else "chat_completions",
+    )
+    runs = resolve_tier_runs(
+        "medium",
+        {"medium": TierModel("openai/local-chat")}.get,
+        tiers=TIERS,
+        run_model="litellm/openai/gpt-5",
+        run_config=RunConfig(),
+        settings=_settings(),
+        settings_for=lambda _m, _e: ModelSettings(),
+    )
+    assert runs == {"medium": None}
+
+
+def test_a_native_tier_under_a_subscription_run_falls_back(caplog):
+    with caplog.at_level(logging.WARNING, logger="strix.core.tiers"):
+        runs = resolve_tier_runs(
+            "medium",
+            {"medium": TierModel("openai/local-chat")}.get,
+            tiers=TIERS,
+            run_model="chatgpt/gpt-run",
+            run_config=RunConfig(),
+            settings=_settings(),
+            settings_for=lambda _m, _e: ModelSettings(),
+        )
+    assert runs == {"medium": None}
+    assert "sets no API route" in _fallbacks(caplog)[0]
