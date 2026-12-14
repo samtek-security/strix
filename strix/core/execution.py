@@ -767,7 +767,7 @@ async def run_agent_loop(
             coordinator.turn_retries,
             agent_id,
             _is_elapsed_budget_denial,
-            lambda usage: record and record(agent_id, agent_name, usage),
+            lambda usage: record and record(agent_id, agent_name, usage, agent=agent),
             lambda: check and check(context),
         )
     )
@@ -933,15 +933,6 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
             )
 
 
-def _require_tier_support(
-    coordinator: AgentCoordinator, run_config_for: Callable[[str | None], RunConfig] | None
-) -> None:
-    """Refuse before any agent state changes when the host caps tiers but the runner cannot
-    give a child its tier's run config."""
-    if coordinator.child_tier is not None and run_config_for is None:
-        raise RuntimeError("STRIX_CHILD_MODEL_TIER is set, but this runner cannot apply a tier")
-
-
 def _tiered_child(
     factory: Any,
     run_config: RunConfig,
@@ -951,12 +942,19 @@ def _tiered_child(
     skills: list[str],
     tier: str | None,
 ) -> tuple[Any, RunConfig]:
-    """The child agent and run config for a capped tier. Both follow the tier the coordinator
-    granted, never the one the agent asked for."""
+    """The child agent and run config for a granted tier. Both follow the tier the coordinator
+    granted, never the one the agent asked for. A runner with no per-tier configs runs the
+    child on the run-wide model, and says so."""
     if tier is None:
         return factory(name=name, skills=skills), run_config
     if run_config_for is None:
-        raise RuntimeError("STRIX_CHILD_MODEL_TIER is set, but this runner cannot apply a tier")
+        logger.warning(
+            "agent %s was granted tier %s, but this runner has no tier configs; "
+            "running it on the run-wide model",
+            name,
+            tier,
+        )
+        return factory(name=name, skills=skills), run_config
     return factory(name=name, skills=skills, tier=tier), run_config_for(tier)
 
 
@@ -983,7 +981,6 @@ async def spawn_child_agent(
     parent_id = parent_ctx.get("agent_id")
     if not isinstance(parent_id, str):
         raise TypeError("Parent agent_id missing from context")
-    _require_tier_support(coordinator, run_config_for)
 
     child_id = uuid.uuid4().hex[:8]
     error = await coordinator.register_specialist(
@@ -1066,7 +1063,6 @@ async def respawn_subagents(
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> None:
-    _require_tier_support(coordinator, run_config_for)
     async with coordinator._lock:
         agents_snapshot = [
             (aid, status, dict(coordinator.metadata.get(aid, {})))
