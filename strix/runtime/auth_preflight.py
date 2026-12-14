@@ -75,6 +75,8 @@ logger = logging.getLogger(__name__)
 # Container-local durable dir for saved session state (survives the scan; not /tmp).
 _STATE_DIR = "/workspace/.recon-auth"
 AUTH_STATE_DIR = _STATE_DIR  # public alias
+# The agent tool that asks the host to sign a signed-out role in again (strix.tools.auth).
+RELOGIN_TOOL = "request_host_relogin"
 # Where a one-time code goes when the flow declares no otp_selector. CSS, because the browser's
 # role lookup misses inputs whose textbox role is implicit.
 _CODE_FIELD = (
@@ -1508,6 +1510,38 @@ async def reverify_role(
     return result
 
 
+async def relogin_role(
+    session: Any,
+    flow: dict[str, Any],
+    *,
+    target_url: str,
+    url_allowed: UrlAllowed | None = None,
+    totp_seed: str = "",
+) -> dict[str, Any]:
+    """Sign ONE role in again after its session was signed out mid-run, with the same login and
+    the same 3-part check as ``preflight_role``. Only this role's state file is removed first,
+    never the whole state dir, so the other roles' saved sessions survive, and a failed attempt
+    leaves no state file a specialist could load as a live session. Never raises."""
+    role = _role_of(flow)
+    if not isinstance(role, str):
+        return await preflight_role(session, flow, target_url=target_url)
+    slug = _slug(role)
+    state_path = f"{_STATE_DIR}/{slug}.json"
+    removed, _ = await _run(session, "rm", "-f", "--", state_path)
+    if not removed:
+        return {
+            "role": role,
+            "session_name": _session_name(slug),
+            "state_path": state_path,
+            "authenticated": False,
+            "checks": {},
+            "reason": "not attempted: the role's old session state could not be removed",
+        }
+    return await preflight_role(
+        session, flow, target_url=target_url, url_allowed=url_allowed, totp_seed=totp_seed
+    )
+
+
 def _plan_flows(auth_flows: list[Any]) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
     """Decide, before any login, which flow runs for each role and which roles collide.
 
@@ -1667,12 +1701,21 @@ def preflight_instruction(results: list[dict[str, Any]]) -> str:
     if ok:
         lines.append(
             "These roles are ALREADY authenticated and verified by the host. REUSE the named "
-            "session - do NOT log in again:"
+            "session - do NOT log in yourself:"
         )
         lines.extend(
             f"  - Role '{r['role']}': session '{r['session_name']}'. Prefix recon-browser with "
             f"`--session {r['session_name']}` for ALL testing as this identity."
             for r in ok
+        )
+        lines.append(
+            "Never send a role's session cookie or token to a logout or sign-out URL (logout, "
+            "signout, sign-out, log-out, a DELETE of a session): it ends the session for every "
+            "agent. Leave those paths out of any wordlist or crawl you run with a role's session. "
+            "If a role's session is signed out anyway (a page lands on its sign-in page, or its "
+            f"login check fails), call `{RELOGIN_TOOL}` with the role name; the host signs it in "
+            "again and rewrites its saved state. Then reload that state into your session. Make "
+            "no further authenticated claims for the role only if the re-login fails."
         )
     if oidc:
         lines.append(

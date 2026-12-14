@@ -78,6 +78,7 @@ from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import set_scan_id, setup_scan_logging
+from strix.tools.auth.tool import HOST_RELOGIN_KEY
 from strix.tools.exploitation.browser_proof import BROWSER_XSS_PROOF_KEY
 from strix.tools.finish.tool import finish_scan
 from strix.tools.output_store import (
@@ -553,6 +554,7 @@ async def _run_scan(
     pre_agent: PreAgentHook | None = None,
     post_scan: PostScanHook | None = None,
     browser_xss_proof: Any = None,
+    host_relogin: Any = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -1046,6 +1048,8 @@ async def _run_scan(
             ASK_DEADLINE_AT_KEY: ask_deadline_at,
             # Recon's host proof object; the browser proof tools refuse without it.
             BROWSER_XSS_PROOF_KEY: browser_xss_proof,
+            # Recon's host login; request_host_relogin refuses without it.
+            HOST_RELOGIN_KEY: host_relogin,
         }
 
         root_session = open_agent_session(root_id, agents_db)
@@ -1746,6 +1750,7 @@ async def run_recon_scan(
     pre_agent: PreAgentHook | None = None,
     post_scan: PostScanHook | None = None,
     browser_xss_proof: Any = None,
+    host_relogin: Any = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1787,6 +1792,8 @@ async def run_recon_scan(
     ``browser_xss_proof`` is the host object behind ``prepare_browser_xss_proof`` and
     ``observe_browser_xss_proof``. It holds every nonce and runs the render observer; ``None``
     leaves both tools refusing.
+    ``host_relogin`` is the host object behind ``request_host_relogin``: it signs a signed-out role
+    in again with the brokered credentials. ``None`` leaves the tool refusing.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1827,4 +1834,5 @@ async def run_recon_scan(
         pre_agent=pre_agent,
         post_scan=post_scan,
         browser_xss_proof=browser_xss_proof,
+        host_relogin=host_relogin,
     )
