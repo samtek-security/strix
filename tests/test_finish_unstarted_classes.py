@@ -195,6 +195,7 @@ async def test_a_scan_missing_either_limit_is_not_held(
         "Deadline reached for this class",
         "Time expired",
         "Time's up for enumeration",
+        "Scan deadline hit; wrap up",
     ],
 )
 async def test_stop_agent_refuses_an_invented_timebox_early_in_the_scan(
@@ -234,6 +235,26 @@ async def test_stop_agent_accepts_redundant_work_early_in_the_scan(
     )
 
     assert result["success"] is True, result
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Target keeps answering with gRPC deadline reached",
+        "Every request fails: upstream deadline passed",
+        "Proxy reports deadline exceeded on each probe",
+    ],
+)
+async def test_stop_agent_accepts_a_target_deadline_error_early_in_the_scan(
+    report_state: ReportState, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    coordinator = await _coordinator()
+    _spent(report_state, monkeypatch, 4.0)
+
+    result = await _stop(_context(coordinator, 2160), reason)
+
+    assert result["success"] is True, result
+    assert coordinator.statuses["child"] == "stopped"
 
 
 @pytest.mark.parametrize(

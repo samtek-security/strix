@@ -990,11 +990,14 @@ async def agent_finish(
 
 _STOP_AGENT_TIMEOUT_S = 30
 # A stop reason that blames a time limit. The scan's elapsed budget is the only one there is.
-# "Timed out" and "deadline exceeded" are left out: a target that keeps timing out is a
-# real reason to stop.
+# A deadline counts only when it is the scan's or an agent's own: "timed out" and a bare
+# "deadline reached/passed/exceeded" describe a target or tool, a real reason to stop.
+_DEADLINE_OWNER = r"(?:scan|class|agent|task|lead|phase|engagement|assessment|baseline)"
 _TIME_LIMIT_REASON = re.compile(
-    r"time[\s-]*box|time[\s-]*limit|time[\s-]*budget|out of time|deadline\s+(?:reached|passed|hit)"
-    r"|time\s+(?:is\s+)?(?:up|expired)|time's\s+up",
+    r"time[\s-]*box|time[\s-]*limit|time[\s-]*budget|out of time"
+    r"|time\s+(?:is\s+)?(?:up|expired)|time's\s+up"
+    rf"|{_DEADLINE_OWNER}(?:'s)?\s+deadline"
+    rf"|deadline\s+(?:reached|passed|hit|expired)\s+for\s+(?:this|the|my|our)\s+{_DEADLINE_OWNER}",
     re.IGNORECASE,
 )
 # Headroom under the tool's own timeout, split across every agent the cascade
