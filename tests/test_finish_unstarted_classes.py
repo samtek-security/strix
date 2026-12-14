@@ -229,7 +229,8 @@ async def test_stop_agent_accepts_redundant_work_early_in_the_scan(
     _spent(report_state, monkeypatch, 4.0)
 
     result = await _stop(
-        _context(coordinator, 2160), "Duplicates the SQLi lead's scope; its requests timed out"
+        _context(coordinator, 2160),
+        "Duplicates the SQLi lead's scope; its requests timed out (gRPC deadline exceeded)",
     )
 
     assert result["success"] is True, result
