@@ -71,8 +71,12 @@ def _routes_natively(model: str) -> bool:
     return not sep or prefix.lower() == "openai"
 
 
+def _subscription(model: str) -> bool:
+    return model.lower().startswith(_SUBSCRIPTION_PREFIX)
+
+
 def _route_conflict(model: str, run_model: str, settings: Settings) -> str | None:
-    """Why ``model`` cannot share this process's OpenAI API route with ``run_model``, or None.
+    """Why ``model`` cannot share this run's provider setup with ``run_model``, or None.
 
     The route is a process-wide default set from the run-wide model, so a natively served tier
     model that needs the other route would be sent to the wrong endpoint.
@@ -80,12 +84,13 @@ def _route_conflict(model: str, run_model: str, settings: Settings) -> str | Non
     # Imported here: strix.config.models imports the hooks, which import this module.
     from strix.config.models import resolve_api_type  # noqa: PLC0415
 
-    if not _routes_natively(model):
+    if _subscription(model) != _subscription(run_model):
+        # A subscription run skips the provider setup a metered model needs and books no cost,
+        # so the two cannot share one run's configuration or ledger.
+        return "a subscription model and a metered model cannot share one run"
+    if _subscription(model) or not _routes_natively(model):
         return None
     wanted = resolve_api_type(model, settings)
-    if run_model.lower().startswith(_SUBSCRIPTION_PREFIX):
-        # The run never set the process-wide route, so nothing says where a native call goes.
-        return "this run's model sets no API route for natively served models"
     # The runner points the process-wide route at the run-wide model, whatever serves it.
     current = resolve_api_type(run_model, settings)
     if wanted != current:

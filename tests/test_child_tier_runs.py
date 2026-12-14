@@ -268,12 +268,21 @@ async def test_a_host_cap_on_the_coordinator_wins_over_the_environment(monkeypat
 
 
 def test_a_subscription_tier_at_its_own_effort_falls_back(caplog):
+    def resolve(effort: str) -> dict[str, Any]:
+        return resolve_tier_runs(
+            "medium",
+            {"medium": TierModel("chatgpt/medium", reasoning_effort=effort)}.get,
+            tiers=TIERS,
+            run_model="chatgpt/run-wide",
+            run_config=RunConfig(),
+            settings=_settings(),
+            settings_for=lambda _m, _e: ModelSettings(),
+        )
+
     with caplog.at_level(logging.WARNING, logger="strix.core.tiers"):
-        out = _resolve("medium", {"medium": TierModel("chatgpt/medium", reasoning_effort="low")})
-    assert out["runs"] == {"medium": None}
+        assert resolve("low") == {"medium": None}
     assert "cannot run it at reasoning effort low" in _fallbacks(caplog)[0]
-    same = _resolve("medium", {"medium": TierModel("chatgpt/medium", reasoning_effort="high")})
-    assert same["runs"]["medium"].model == "chatgpt/medium"
+    assert resolve("high")["medium"].model == "chatgpt/medium"
 
 
 async def test_a_child_context_carries_its_tier_image_support(tmp_path, monkeypatch):
@@ -338,16 +347,24 @@ def test_a_litellm_run_model_still_sets_the_route_a_native_tier_must_share(monke
     assert runs == {"medium": None}
 
 
-def test_a_native_tier_under_a_subscription_run_falls_back(caplog):
+@pytest.mark.parametrize(
+    ("tier_model", "run_model"),
+    [
+        ("openai/local-chat", "chatgpt/gpt-run"),
+        ("vertex_ai/m", "chatgpt/gpt-run"),
+        ("chatgpt/gpt-medium", "vertex_ai/run-wide"),
+    ],
+)
+def test_subscription_and_metered_models_never_share_a_run(caplog, tier_model, run_model):
     with caplog.at_level(logging.WARNING, logger="strix.core.tiers"):
         runs = resolve_tier_runs(
             "medium",
-            {"medium": TierModel("openai/local-chat")}.get,
+            {"medium": TierModel(tier_model)}.get,
             tiers=TIERS,
-            run_model="chatgpt/gpt-run",
+            run_model=run_model,
             run_config=RunConfig(),
             settings=_settings(),
             settings_for=lambda _m, _e: ModelSettings(),
         )
     assert runs == {"medium": None}
-    assert "sets no API route" in _fallbacks(caplog)[0]
+    assert "cannot share one run" in _fallbacks(caplog)[0]
