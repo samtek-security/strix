@@ -133,13 +133,14 @@ def resolve_tier_runs(
             continue
         effort = spec.reasoning_effort if spec is not None else None
         if (
-            model.lower().startswith(_SUBSCRIPTION_PREFIX)
-            and effort is not None
+            effort is not None
             and effort != settings.llm.reasoning_effort
+            and (_subscription(model) or "none" in (effort, settings.llm.reasoning_effort))
         ):
-            # The subscription client applies the process-wide effort to every call.
+            # The subscription client, and the timeout retry's choice of whether to add an
+            # effort, both follow the process-wide effort rather than the call's.
             logger.warning(
-                "Child tier %s falls back to the run-wide model %s: the subscription route "
+                "Child tier %s falls back to the run-wide model %s: this route "
                 "cannot run it at reasoning effort %s",
                 tier,
                 run_model,

@@ -368,3 +368,22 @@ def test_subscription_and_metered_models_never_share_a_run(caplog, tier_model, r
         )
     assert runs == {"medium": None}
     assert "cannot share one run" in _fallbacks(caplog)[0]
+
+
+@pytest.mark.parametrize(("effort", "run_wide"), [("none", "high"), ("low", "none")])
+def test_a_tier_effort_the_retry_cannot_follow_falls_back(caplog, effort, run_wide):
+    settings = types.SimpleNamespace(
+        llm=types.SimpleNamespace(reasoning_effort=run_wide, api_type=None)
+    )
+    with caplog.at_level(logging.WARNING, logger="strix.core.tiers"):
+        runs = resolve_tier_runs(
+            "medium",
+            {"medium": TierModel("vertex_ai/m", reasoning_effort=effort)}.get,
+            tiers=TIERS,
+            run_model="vertex_ai/run-wide",
+            run_config=RunConfig(),
+            settings=settings,
+            settings_for=lambda _m, _e: ModelSettings(),
+        )
+    assert runs == {"medium": None}
+    assert f"cannot run it at reasoning effort {effort}" in _fallbacks(caplog)[0]
