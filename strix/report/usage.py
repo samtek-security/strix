@@ -155,7 +155,7 @@ class LLMUsageLedger:
 
         The class is bound once: a later binding naming another class is ignored and logged,
         so no respawn or replay can move spend already booked to one class onto another. The
-        tier follows the latest grant, as the model does.
+        tier follows the latest grant, as the model does; None means the run-wide model.
         """
         metadata = self._agent_metadata.setdefault(str(agent_id or "unknown"), {})
         if class_key:
@@ -168,6 +168,8 @@ class LLMUsageLedger:
                 metadata["class_key"] = class_key
         if tier:
             metadata["tier"] = tier
+        else:
+            metadata.pop("tier", None)
 
     def record_observed_cost(self, cost: float) -> None:
         if self.zero_cost:

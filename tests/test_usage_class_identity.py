@@ -5,6 +5,7 @@ with no class of its own carries its parent's, and a bound class never moves."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -100,9 +101,12 @@ def test_identity_survives_a_resume():
     ledger.record(agent_id="a", usage=_usage(), model="vertex_ai/m")
     restored = LLMUsageLedger()
     restored.hydrate(ledger.to_record())
-    restored.bind_agent("a", class_key="sqli", tier=None)
+    restored.bind_agent("a", class_key="sqli", tier="medium")
     (row,) = restored.to_record()["agents"]
     assert (row["class_key"], row["tier"]) == ("xss", "medium")
+    restored.bind_agent("a", class_key=None, tier=None)
+    (row,) = restored.to_record()["agents"]
+    assert row["class_key"] == "xss" and "tier" not in row
 
 
 def test_an_untagged_agent_records_as_before():
@@ -110,3 +114,24 @@ def test_an_untagged_agent_records_as_before():
     ledger.record(agent_id="a", usage=_usage(), agent_name="n", model="vertex_ai/m")
     (row,) = ledger.to_record()["agents"]
     assert "class_key" not in row and "tier" not in row
+
+
+async def test_a_resume_with_tiering_off_books_no_tier(report_state, tmp_path, monkeypatch):
+    async def loop(**_kwargs: Any) -> None:
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(execution, "run_agent_loop", loop)
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_a: object())
+    tiered = AgentCoordinator(child_tier="large")
+    await tiered.register("root", "root", None)
+    await tiered.register_specialist(
+        "c", "c", "root", task="t", skills=[], class_key="xss", tier="medium"
+    )
+    off = AgentCoordinator()
+    await off.restore(json.loads(json.dumps(await tiered.snapshot())))
+    assert await off.restored_tier("c") is None
+    assert off.metadata["c"]["tier"] == "medium"
+    await _start(off, "c", "root", tmp_path)
+    report_state.record_sdk_usage(agent_id="c", usage=_usage(), model="vertex_ai/m")
+    (row,) = report_state.get_total_llm_usage()["agents"]
+    assert row["class_key"] == "xss" and "tier" not in row

@@ -2000,9 +2000,9 @@ async def _start_child_runner(
     identity = coordinator.metadata.get(child_id, {})
     report_state = get_global_report_state()
     if report_state is not None:
-        report_state.bind_agent_identity(
-            child_id, class_key=identity.get("class_key"), tier=identity.get("tier")
-        )
+        # A grant kept while tiering is off is not the tier the child runs at.
+        tier = identity.get("tier") if coordinator.child_tier is not None else None
+        report_state.bind_agent_identity(child_id, class_key=identity.get("class_key"), tier=tier)
     # The runner has not started, but it will write to this session (the seed
     # at least). Leaving turn_settled at its settled default would let a stop in
     # this window report the empty session as final, so it is cleared in the
