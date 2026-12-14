@@ -60,6 +60,7 @@ from strix.core.sessions import (
     session_write_lock,
     strip_all_images_from_session,
 )
+from strix.core.tiers import tier_context
 from strix.llm import request_log, turn_retry
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.report.state import get_global_report_state
@@ -2024,7 +2025,11 @@ async def _start_child_runner(
         if start_parked and interactive:
             await coordinator.mark_turn_settled(child_id)
 
-    child_ctx: dict[str, Any] = dict(parent_ctx)
+    # A tiered child sees its own model's image support, not its parent's.
+    child_ctx: dict[str, Any] = {
+        **parent_ctx,
+        **tier_context(parent_ctx, coordinator.metadata.get(child_id)),
+    }
     child_ctx["agent_id"] = child_id
     child_ctx["parent_id"] = parent_id
     child_ctx["task"] = task

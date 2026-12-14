@@ -27,6 +27,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _EFFORTS: tuple[str, ...] = get_args(ReasoningEffort)
+_SUBSCRIPTION_PREFIX = "chatgpt/"
+
+# Context key: each granted tier's image support, so a child's context matches its model.
+TIER_IMAGES_KEY = "tier_supports_images"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -123,6 +127,21 @@ def resolve_tier_runs(
             runs[tier] = None
             continue
         effort = spec.reasoning_effort if spec is not None else None
+        if (
+            model.lower().startswith(_SUBSCRIPTION_PREFIX)
+            and effort is not None
+            and effort != settings.llm.reasoning_effort
+        ):
+            # The subscription client applies the process-wide effort to every call.
+            logger.warning(
+                "Child tier %s falls back to the run-wide model %s: the subscription route "
+                "cannot run it at reasoning effort %s",
+                tier,
+                run_model,
+                effort,
+            )
+            runs[tier] = None
+            continue
         model_settings = settings_for(model, effort)
         runs[tier] = TierRun(
             model=model,
@@ -139,6 +158,20 @@ def resolve_tier_runs(
             effort or settings.llm.reasoning_effort,
         )
     return runs
+
+
+def tier_images(runs: dict[str, TierRun | None], run_wide: bool) -> dict[str, bool]:
+    """Each granted tier's image support; a fallback tier has the run-wide model's."""
+    return {
+        tier: run.supports_images if run is not None else run_wide for tier, run in runs.items()
+    }
+
+
+def tier_context(parent_ctx: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Context a child's granted tier overrides: its model's image support, when known."""
+    tier = (metadata or {}).get("tier")
+    images = parent_ctx.get(TIER_IMAGES_KEY) or {}
+    return {"supports_images": images[tier]} if tier in images else {}
 
 
 def agent_model(agent: Any, fallback: str) -> str:

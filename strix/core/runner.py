@@ -73,7 +73,7 @@ from strix.core.interception import (
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
-from strix.core.tiers import TierModels, resolve_tier_runs
+from strix.core.tiers import TIER_IMAGES_KEY, TierModels, resolve_tier_runs, tier_images
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -1056,6 +1056,7 @@ async def _run_scan(
             "scan_web_targets": build_web_scan_targets(scan_config),
             "max_context_images": settings.runtime.max_context_images,
             "supports_images": supports_images,
+            TIER_IMAGES_KEY: tier_images(tier_runs, supports_images),
             "coverage_tools": coverage_tools,
             SUBAGENT_TURN_LIMITS_KEY: dict(subagent_turn_limits or {}),
             # Lets a paused-for-approval wait (strix.core.execution) ping the same

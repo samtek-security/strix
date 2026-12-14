@@ -4,6 +4,7 @@ usable model for runs on the run-wide model and logs why."""
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import types
@@ -15,7 +16,7 @@ from agents.usage import Usage
 
 import strix.config.models as config_models
 from strix.agents import factory
-from strix.core import hooks, runner, tiers
+from strix.core import execution, hooks, runner, tiers
 from strix.core.agents import TIERS, AgentCoordinator
 from strix.core.tiers import TierModel, resolve_tier_runs
 
@@ -264,3 +265,56 @@ async def test_a_host_cap_on_the_coordinator_wins_over_the_environment(monkeypat
         monkeypatch, tmp_path, models.get, coordinator=AgentCoordinator(child_tier="large")
     )
     assert set(out["built"]["tier_runs"]) == {"medium", "large"}
+
+
+def test_a_subscription_tier_at_its_own_effort_falls_back(caplog):
+    with caplog.at_level(logging.WARNING, logger="strix.core.tiers"):
+        out = _resolve("medium", {"medium": TierModel("chatgpt/medium", reasoning_effort="low")})
+    assert out["runs"] == {"medium": None}
+    assert "cannot run it at reasoning effort low" in _fallbacks(caplog)[0]
+    same = _resolve("medium", {"medium": TierModel("chatgpt/medium", reasoning_effort="high")})
+    assert same["runs"]["medium"].model == "chatgpt/medium"
+
+
+async def test_a_child_context_carries_its_tier_image_support(tmp_path, monkeypatch):
+    coordinator = AgentCoordinator(child_tier="large")
+    await coordinator.register("root", "root", None)
+    await coordinator.register_specialist(
+        "c1", "c", "root", task="t", skills=[], class_key=None, tier="medium"
+    )
+    await coordinator.register_specialist("c2", "c", "root", task="t", skills=[], class_key=None)
+    contexts: dict[str, Any] = {}
+
+    async def loop(**kwargs: Any) -> None:
+        contexts[kwargs["agent_id"]] = kwargs["context"]
+
+    monkeypatch.setattr(execution, "run_agent_loop", loop)
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_a: object())
+    parent = {
+        "agent_id": "root",
+        "supports_images": True,
+        tiers.TIER_IMAGES_KEY: {"medium": False, "large": True},
+    }
+    for child in ("c1", "c2"):
+        await execution._start_child_runner(
+            parent_ctx=parent,
+            coordinator=coordinator,
+            agents_db_path=tmp_path / "agents.db",
+            sessions_to_close=[],
+            run_config=RunConfig(),
+            max_turns=1,
+            interactive=False,
+            child_agent=object(),
+            child_id=child,
+            name="c",
+            parent_id="root",
+            task="t",
+            skills=[],
+            initial_input=[],
+        )
+    for _ in range(50):
+        if len(contexts) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert contexts["c1"]["supports_images"] is False
+    assert contexts["c2"]["supports_images"] is True
