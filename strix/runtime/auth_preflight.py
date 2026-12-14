@@ -1521,7 +1521,7 @@ async def relogin_role(
     """Sign ONE role in again after its session was signed out mid-run, with the same login and
     the same 3-part check as ``preflight_role``. Only this role's state file is removed first,
     never the whole state dir, so the other roles' saved sessions survive, and a failed attempt
-    leaves no state file a specialist could load as a live session. Never raises."""
+    leaves neither a state file nor a browser session a specialist could use. Never raises."""
     role = _role_of(flow)
     if not isinstance(role, str):
         return await preflight_role(session, flow, target_url=target_url)
@@ -1541,8 +1541,16 @@ async def relogin_role(
         session, flow, target_url=target_url, url_allowed=url_allowed, totp_seed=totp_seed
     )
     if result.get("authenticated") is not True:
-        # The check may have saved the refused session before it failed.
-        await _run(session, "rm", "-f", "--", state_path)
+        # The check may have saved the refused session before it failed, and the browser still
+        # holds its cookies; drop both so no agent can test with what the check rejected.
+        removed, _ = await _run(session, "rm", "-f", "--", state_path)
+        closed, _ = await _run(session, "recon-browser", "--session", _session_name(slug), "close")
+        if not (removed and closed):
+            result = {
+                **result,
+                "reason": f"{result.get('reason') or 'not authenticated'}; "
+                "the refused session could not be cleared, so do not use it",
+            }
     return result
 
 

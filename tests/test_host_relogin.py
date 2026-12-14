@@ -130,3 +130,9 @@ async def test_a_failed_relogin_removes_the_state_its_check_saved() -> None:
     saved = [i for i, c in enumerate(browser.calls) if c[3:5] == ("state", "save")]
     removed = [i for i, c in enumerate(browser.calls) if c[0] == "rm"]
     assert saved and removed[-1] > saved[-1]
+    closed = [
+        i
+        for i, c in enumerate(browser.calls)
+        if c == ("recon-browser", "--session", "recon-admin", "close")
+    ]
+    assert closed and closed[-1] > saved[-1]
