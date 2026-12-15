@@ -153,6 +153,12 @@ async def test_a_held_lead_resolved_false_positive_records_every_matched_reason(
     await _stack(["fw:react"])
     item_id = await _queued()
     assert (await _invoke(exploitation.promote_finding, _lead(item_id)))["held"]
+    plain = await _invoke(
+        exploitation.promote_finding,
+        {"item_id": item_id, "status": "false_positive", "reason": "block page"},
+    )
+    assert plain["success"] is False and plain["retriable"] is True
+    assert exploitation._queue[item_id]["status"] == "queued"
 
     out = await _invoke(
         exploitation.promote_finding,
