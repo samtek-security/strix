@@ -312,3 +312,30 @@ async def test_standalone_strix_takes_no_technique_and_holds_nothing(
     assert out["success"] is False
     assert (await _stack(["fw:react"]))["success"] is False
     assert (await _invoke(exploitation.promote_finding, _lead(item_id)))["verdict"] == "lead"
+
+
+@pytest.mark.usefixtures("run")
+async def test_a_structured_false_positive_says_whether_later_runs_keep_it() -> None:
+    async def resolve(item_id: str, **extra: Any) -> dict[str, Any]:
+        args = {"item_id": item_id, "status": "false_positive", "reason": "r"}
+        return await _invoke(exploitation.promote_finding, {**args, **extra})
+
+    untyped = await _queued(None)
+    out = await resolve(untyped, fp_reason="encoded_output")
+    assert out["success"] is False and "technique" in out["errors"][0], "no technique, no key"
+    assert exploitation._queue[untyped]["status"] == "queued"
+
+    no_stack = await _queued()
+    assert (await resolve(no_stack, fp_reason="encoded_output"))["kept_for_later_runs"] is False
+
+    await _stack(["fw:react"])
+    kept = await _queued()
+    assert (await resolve(kept, fp_reason="encoded_output"))["kept_for_later_runs"] is True
+
+    root = await _invoke(
+        exploitation.queue_finding,
+        {"title": "t", "guard_evidence": "g", "minimal_witness": "w"},
+        "root",
+    )
+    out = await resolve(root["item_id"], fp_reason="encoded_output")
+    assert out["success"] and out["kept_for_later_runs"] is False
