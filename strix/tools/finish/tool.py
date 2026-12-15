@@ -568,16 +568,22 @@ async def finish_scan(
     coordinator = coordinator_from_context(inner)
     me = inner.get("agent_id")
     parent_id = inner.get("parent_id")
-    if parent_id is None and (coordinator is None or not isinstance(me, str)):
-        # Without both, the active-children check is skipped and the root is never marked
-        # completed, so a success here would leave the run reading as still in progress.
+    registered_root = (
+        coordinator is not None
+        and isinstance(me, str)
+        and me in coordinator.parent_of
+        and coordinator.parent_of[me] is None
+    )
+    if parent_id is None and not registered_root:
+        # Unless the caller is a root its coordinator knows, the active-children check is
+        # skipped and set_status marks nothing, so a success would leave the run in progress.
         return json.dumps(
             {
                 "success": False,
                 "scan_completed": False,
                 "error": (
-                    "Cannot finish scan: this agent has no coordinator or agent id, so its "
-                    "children cannot be checked and the scan cannot be marked completed"
+                    "Cannot finish scan: this agent is not a root registered with a coordinator, "
+                    "so its children cannot be checked and the scan cannot be marked completed"
                 ),
             },
             ensure_ascii=False,

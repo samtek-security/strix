@@ -227,14 +227,16 @@ async def test_finish_scan_gate_ignores_sub_agent_caller() -> None:
         {"agent_id": "root", "parent_id": None},
         {"coordinator": "coord", "agent_id": None, "parent_id": None},
         {"coordinator": "coord", "agent_id": 7, "parent_id": None},
+        {"coordinator": "coord", "agent_id": "ghost", "parent_id": None},
+        {"coordinator": "coord", "agent_id": "child", "parent_id": None},
     ],
-    ids=["no-coordinator", "no-agent-id", "non-string-agent-id"],
+    ids=["no-coordinator", "no-agent-id", "non-string-agent-id", "unregistered", "not-a-root"],
 )
 async def test_finish_scan_refuses_a_root_it_cannot_mark_completed(
     context: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Without a coordinator and a string id the children go unchecked and the root's status
-    # stays running, so reporting success would be a false finish (recon#3753).
+    # Unless the caller is a root its coordinator knows, the children go unchecked and the
+    # root's status stays running, so reporting success would be a false finish (recon#3753).
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     await coordinator.register("child", "recon", parent_id="root")

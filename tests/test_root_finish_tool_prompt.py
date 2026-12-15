@@ -15,26 +15,34 @@ from strix.tools.finish.tool import finish_scan
 # Sites that tell the root how to end: seven in the base prompt (five when interactive,
 # which swaps the no-user lines for its own) and one in the root_agent skill.
 _ROOT_SITES = {False: 8, True: 6}
-# The one line that stays: it describes assembling finish_scan's own report fields.
-_REPORT_LINE = "assemble the finish_scan executive summary"
+_WEB_TARGET = {"authorized_targets": [{"type": "web_application", "value": "https://example.com"}]}
 
 finish_phase = dataclasses.replace(finish_scan, name="finish_phase")
 
 
 @pytest.mark.parametrize("interactive", [False, True])
-def test_the_root_prompt_names_the_finish_tool_it_holds(interactive: bool) -> None:
-    default = render_system_prompt(include_scope=False, is_root=True, interactive=interactive)
+@pytest.mark.parametrize("web", [False, True])
+def test_the_root_prompt_names_the_finish_tool_it_holds(interactive: bool, web: bool) -> None:
+    context = _WEB_TARGET if web else {}
+    default = render_system_prompt(
+        include_scope=False, is_root=True, interactive=interactive, system_prompt_context=context
+    )
     phase = render_system_prompt(
         include_scope=False,
         is_root=True,
         interactive=interactive,
+        system_prompt_context=context,
         root_finish_tool="finish_phase",
     )
 
-    assert phase.count("finish_phase") == _ROOT_SITES[interactive]
-    assert default.count("finish_scan") == _ROOT_SITES[interactive] + 1
-    assert phase.count("finish_scan") == 1
-    assert _REPORT_LINE in phase
+    # A web target adds the out-of-scope line, which names the root's tool, and the
+    # missing-evidence line, which names finish_scan only when the root holds it.
+    assert phase.count("finish_phase") == _ROOT_SITES[interactive] + web
+    assert default.count("finish_scan") == _ROOT_SITES[interactive] + 2 * web
+    assert "finish_scan" not in phase
+    if web:
+        assert "finish_scan(discovery_out_of_scope=" in default
+        assert "in what you pass to `finish_phase`" in phase
 
 
 def test_a_built_root_agent_names_its_finish_tool() -> None:
@@ -42,7 +50,7 @@ def test_a_built_root_agent_names_its_finish_tool() -> None:
 
     assert isinstance(agent.instructions, str)
     assert agent.instructions.count("finish_phase") == _ROOT_SITES[False]
-    assert agent.instructions.count("finish_scan") == 1
+    assert "finish_scan" not in agent.instructions
     assert "finish_phase" in [tool.name for tool in agent.tools]
 
 
@@ -64,4 +72,4 @@ def test_an_instructions_override_keeps_the_finish_tool_name() -> None:
 
     assert instructions is not None
     assert instructions.count("finish_phase") == _ROOT_SITES[False]
-    assert instructions.count("finish_scan") == 1
+    assert "finish_scan" not in instructions
