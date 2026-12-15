@@ -943,7 +943,7 @@ async def test_structured_provider_refusal_fails_interactive_agent(
 
 
 @pytest.mark.asyncio
-async def test_structured_provider_refusal_fails_noninteractive_child(
+async def test_structured_provider_refusal_stops_a_sessionless_child(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -973,9 +973,11 @@ async def test_structured_provider_refusal_fails_noninteractive_child(
     )
 
     assert result is None
-    assert coordinator.statuses["child"] == "failed"
+    assert coordinator.statuses["child"] == "stopped"
     assert coordinator.errors["child"] == f"{execution.PROVIDER_REFUSAL_ERROR_PREFIX}{refusal}"
-    assert coordinator.pending_counts.get("root", 0) > 0
+    [notice] = coordinator.runtimes["root"].mailbox
+    assert notice["type"] == "provider_refusal"
+    assert notice["parked"] is False
     session.close()
 
 

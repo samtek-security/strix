@@ -15,8 +15,14 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 from agents import RunContextWrapper, function_tool
 
 from strix.config import load_settings
-from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
+from strix.core.agents import (
+    ACTIVE_STATUSES,
+    TERMINAL_STATUSES,
+    Status,
+    coordinator_from_context,
+)
 from strix.core.execution import notify_parent_on_terminal
+from strix.core.handoff import agent_handoff, render_handoff
 from strix.core.hooks import LLM_TURN_KEY
 from strix.core.pacing import describe, early_in_scan
 from strix.report.state import get_global_report_state
@@ -716,8 +722,28 @@ async def wait_for_agents(  # noqa: PLR0911
     )
 
 
+async def _continuation(
+    coordinator: Any, parent_id: str, continues_from: str
+) -> tuple[str | None, str, list[str]]:
+    """(error, handoff text, skills) for a child taking over ``continues_from``'s work."""
+    async with coordinator._lock:
+        status = coordinator.statuses.get(continues_from)
+        descends = _descends_from(coordinator.parent_of, continues_from, parent_id)
+        skills = list(coordinator.metadata.get(continues_from, {}).get("skills") or [])
+    if status is None or not descends:
+        return f"continues_from: {continues_from!r} is not one of your descendants", "", []
+    if status not in TERMINAL_STATUSES:
+        return (
+            f"continues_from: {continues_from!r} is {status}; stop it with stop_agent "
+            "before handing its work to a new agent",
+            "",
+            [],
+        )
+    return None, render_handoff(agent_handoff(continues_from)), skills
+
+
 @function_tool(timeout=120)
-async def create_agent(
+async def create_agent(  # noqa: PLR0911
     ctx: RunContextWrapper,
     name: str,
     task: str,
@@ -725,6 +751,7 @@ async def create_agent(
     skills: list[str] | None = None,
     class_key: str | None = None,
     tier: Literal["large", "medium"] | None = None,
+    continues_from: str | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -777,6 +804,10 @@ async def create_agent(
             for children. ``medium`` suits focused probing; ``large`` is
             granted only when the scan allows it, and a child never runs
             above its parent.
+        continues_from: The id of a stopped, failed or finished descendant whose
+            work this child takes over. The child's task gets that agent's handoff
+            (its todos, coverage entries and filed reports), and its skills when you
+            pass none. Stop a running or parked agent with ``stop_agent`` first.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -800,6 +831,18 @@ async def create_agent(
         )
 
     skill_list = list(skills or [])
+    if continues_from:
+        error, handoff_text, prior_skills = await _continuation(
+            coordinator, parent_id, continues_from
+        )
+        if error:
+            return json.dumps(
+                {"success": False, "error": error, "agent_id": None},
+                ensure_ascii=False,
+                default=str,
+            )
+        task = f"{task}\n\n{handoff_text}"
+        skill_list = skill_list or prior_skills
     skill_error = validate_requested_skills(skill_list)
     if skill_error:
         return json.dumps(

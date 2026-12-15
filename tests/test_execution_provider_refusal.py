@@ -1,8 +1,10 @@
-"""A provider's usage-policy rejection is a refusal: retried, then a sub-agent restart, then a
-tagged failure. Any other model failure keeps its old path."""
+"""A provider's usage-policy rejection is a refusal: replayed once, then a sub-agent parks
+with its conversation intact for its parent to resume, under a lifetime cap, and stops for
+good past it. Any other model failure keeps its old path."""
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -70,6 +72,7 @@ async def _graph() -> AgentCoordinator:
     await coordinator.register("root", "strix", parent_id=None)
     await coordinator.register("child", "XSS Class Lead", parent_id="root")
     await coordinator.attach_runtime("root", resumable=False)
+    await coordinator.attach_runtime("child", resumable=False)
     return coordinator
 
 
@@ -96,12 +99,28 @@ _OPENING = [{"role": "user", "content": "Test the XSS class on the target."}]
 _PROGRESS = [{"role": "user", "content": "progress the provider objected to"}]
 
 
-async def _child_session(coordinator: AgentCoordinator, tmp_path: Path) -> SQLiteSession:
+async def _child_session(tmp_path: Path, coordinator: AgentCoordinator) -> SQLiteSession:
     session = SQLiteSession("child", tmp_path / "agents.db")
-    await session.add_items(_OPENING)
-    coordinator.keep_refusal_opening("child", list(await session.get_items()))
-    await session.add_items(_PROGRESS)
+    await session.add_items(_OPENING + _PROGRESS)
+    await coordinator.attach_runtime("child", session=session)
     return session
+
+
+async def _parked(coordinator: AgentCoordinator) -> None:
+    for _ in range(400):
+        if coordinator.wait_kinds.get("child") == "provider_refusal":
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("the child never parked")
+
+
+def _notices(coordinator: AgentCoordinator) -> list[dict[str, Any]]:
+    mailbox = coordinator.runtimes["root"].mailbox
+    return [m for m in mailbox if m.get("type") == "provider_refusal"]
+
+
+async def _resume(coordinator: AgentCoordinator) -> None:
+    await coordinator.send("child", {"from": "root", "content": "Carry on with the pending todos."})
 
 
 def test_a_usage_policy_rejection_is_a_refusal_and_not_transient() -> None:
@@ -112,24 +131,112 @@ def test_a_usage_policy_rejection_is_a_refusal_and_not_transient() -> None:
     assert execution._provider_refusal(_failed_response("server_error", "boom")) is None
 
 
-async def test_a_refused_child_is_retried_then_restarted_from_its_task(
+async def test_a_refused_child_parks_intact_and_its_parent_resumes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
-    session = await _child_session(coordinator, tmp_path)
+    session = await _child_session(tmp_path, coordinator)
     done = _Stream(None)
     sent = _streams(monkeypatch, _Stream(_usage_policy()), _Stream(_usage_policy()), done)
 
-    result = await _cycle(coordinator, "child", session)
+    cycle = asyncio.create_task(_cycle(coordinator, "child", session))
+    await _parked(coordinator)
+
+    assert len(sent) == 2
+    assert coordinator.statuses["child"] == "waiting"
+    assert await session.get_items() == _OPENING + _PROGRESS
+    [notice] = _notices(coordinator)
+    assert notice["stop_reason"] == "provider_refusal"
+    assert notice["parked"] is True
+    assert "[Handoff from child]" in notice["content"]
+
+    await _resume(coordinator)
+    result = await asyncio.wait_for(cycle, 5)
 
     assert result is done
     assert len(sent) == 3
     assert coordinator.statuses["child"] == "running"
-    assert coordinator.provider_refusals == {"child": 2}
     items = await session.get_items()
-    assert items[:-1] == _OPENING
-    assert "[Restarted]" in str(items[-1]["content"])
-    assert "list_coverage" in str(items[-1]["content"])
+    assert items[: len(_OPENING + _PROGRESS)] == _OPENING + _PROGRESS
+    assert "Carry on with the pending todos." in str(items[-1]["content"])
+    session.close()
+
+
+async def test_refusals_count_across_resumes_and_stop_the_child_at_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    cycle = asyncio.create_task(_cycle(coordinator, "child", session))
+    await _parked(coordinator)
+    await _resume(coordinator)
+
+    assert await asyncio.wait_for(cycle, 5) is None
+    assert len(sent) == execution._MAX_PROVIDER_REFUSALS
+    assert coordinator.provider_refusals == {"child": execution._MAX_PROVIDER_REFUSALS}
+    assert coordinator.statuses["child"] == "stopped"
+    assert coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
+    assert [n["parked"] for n in _notices(coordinator)] == [True, False]
+    assert (await session.get_items())[: len(_OPENING + _PROGRESS)] == _OPENING + _PROGRESS
+    session.close()
+
+
+async def test_a_child_already_at_the_cap_is_not_parked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    for _ in range(execution._MAX_PROVIDER_REFUSALS - 1):
+        await coordinator.record_provider_refusal("child")
+    session = await _child_session(tmp_path, coordinator)
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    assert await _cycle(coordinator, "child", session) is None
+
+    assert len(sent) == 1
+    assert coordinator.statuses["child"] == "stopped"
+    assert [n["parked"] for n in _notices(coordinator)] == [False]
+    session.close()
+
+
+async def test_a_parked_child_nobody_resumes_stops_for_good(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(execution, "_REFUSAL_PARK_TIMEOUT_S", 0.05)
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    assert await asyncio.wait_for(_cycle(coordinator, "child", session), 5) is None
+
+    assert len(sent) == 2
+    assert coordinator.statuses["child"] == "stopped"
+    assert coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
+    assert [n["parked"] for n in _notices(coordinator)] == [True, False]
+    assert await session.get_items() == _OPENING + _PROGRESS
+    session.close()
+
+
+@pytest.mark.parametrize("resumable", [False, True])
+async def test_a_stop_while_parked_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resumable: bool
+) -> None:
+    monkeypatch.setattr(execution, "_REFUSAL_PARK_POLL_S", 0.02)
+    coordinator = await _graph()
+    await coordinator.attach_runtime("child", resumable=resumable)
+    session = await _child_session(tmp_path, coordinator)
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    cycle = asyncio.create_task(_cycle(coordinator, "child", session))
+    await _parked(coordinator)
+    await coordinator.request_stop("child")
+
+    assert await asyncio.wait_for(cycle, 5) is None
+    assert len(sent) == 2
+    assert coordinator.statuses["child"] == "stopped"
+    assert "child" not in coordinator.errors
+    assert [n["parked"] for n in _notices(coordinator)] == [True]
     session.close()
 
 
@@ -144,7 +251,7 @@ async def test_a_retry_replays_the_turn_without_the_refusal_the_sdk_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
-    session = await _child_session(coordinator, tmp_path)
+    session = await _child_session(tmp_path, coordinator)
 
     async def save_refusal() -> None:
         await session.add_items([_SAVED_REFUSAL])
@@ -167,36 +274,20 @@ async def test_a_retry_replays_the_turn_without_the_refusal_the_sdk_saved(
     session.close()
 
 
-async def test_refusals_past_the_restart_fail_the_child_as_a_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    coordinator = await _graph()
-    session = await _child_session(coordinator, tmp_path)
-    sent = _streams(monkeypatch, _Stream(_usage_policy()))
-
-    assert await _cycle(coordinator, "child", session) is None
-
-    assert len(sent) == 4
-    assert coordinator.statuses["child"] == "failed"
-    assert coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
-    assert coordinator.provider_refusals == {"child": 4}
-    assert coordinator.pending_counts.get("root", 0) > 0
-    session.close()
-
-
-async def test_the_root_is_retried_but_never_restarted(
+async def test_the_root_is_retried_but_never_parked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
     session = SQLiteSession("root", tmp_path / "agents.db")
     await session.add_items(_OPENING + _PROGRESS)
-    coordinator.keep_refusal_opening("root", _OPENING)
     sent = _streams(monkeypatch, _Stream(_usage_policy()))
 
     assert await _cycle(coordinator, "root", session) is None
 
     assert len(sent) == 2
     assert coordinator.statuses["root"] == "failed"
+    assert coordinator.errors["root"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
+    assert "root" not in coordinator.wait_kinds
     assert await session.get_items() == _OPENING + _PROGRESS
     session.close()
 
@@ -225,7 +316,7 @@ async def test_a_failed_response_that_is_not_a_refusal_still_fails_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
-    session = await _child_session(coordinator, tmp_path)
+    session = await _child_session(tmp_path, coordinator)
     sent = _streams(monkeypatch, _Stream(_failed_response("server_error", "boom")))
 
     with pytest.raises(Exception, match=r"response\.failed"):
@@ -235,67 +326,7 @@ async def test_a_failed_response_that_is_not_a_refusal_still_fails_at_once(
     assert coordinator.statuses["child"] == "failed"
     assert not coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
     assert coordinator.provider_refusals == {}
-    session.close()
-
-
-async def test_the_agent_loop_keeps_a_childs_seeded_opening_for_the_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    coordinator = await _graph()
-    session = SQLiteSession("child", tmp_path / "agents.db")
-
-    async def complete() -> None:
-        await coordinator.set_status("child", "completed")
-
-    _streams(
-        monkeypatch,
-        _Stream(_usage_policy()),
-        _Stream(_usage_policy()),
-        _Stream(None, on_done=complete),
-    )
-
-    await execution.run_agent_loop(
-        agent=MagicMock(),
-        initial_input="Test the XSS class on the target.",
-        run_config=MagicMock(),
-        context={"parent_id": "root", "coverage_tools": True},
-        max_turns=5,
-        coordinator=coordinator,
-        agent_id="child",
-        interactive=False,
-        session=session,
-    )
-
-    assert coordinator.statuses["child"] == "completed"
-    items = await session.get_items()
-    assert items[0]["content"] == "Test the XSS class on the target."
-    assert "[Restarted]" in str(items[-1]["content"])
-    session.close()
-
-
-async def test_a_resumed_child_has_no_opening_to_restart_from(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    coordinator = await _graph()
-    session = SQLiteSession("child", tmp_path / "agents.db")
-    await session.add_items(_OPENING + _PROGRESS)
-    sent = _streams(monkeypatch, _Stream(_usage_policy()))
-
-    await execution.run_agent_loop(
-        agent=MagicMock(),
-        initial_input=[],
-        run_config=MagicMock(),
-        context={"parent_id": "root"},
-        max_turns=5,
-        coordinator=coordinator,
-        agent_id="child",
-        interactive=False,
-        session=session,
-    )
-
-    assert len(sent) == 2
-    assert coordinator.statuses["child"] == "failed"
-    assert await session.get_items() == _OPENING + _PROGRESS
+    assert _notices(coordinator) == []
     session.close()
 
 

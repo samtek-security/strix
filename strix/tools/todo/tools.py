@@ -132,6 +132,12 @@ def _sorted_todos(agent_id: str) -> list[dict[str, Any]]:
     return todos_list
 
 
+def agent_todos(agent_id: str) -> list[dict[str, Any]]:
+    """The agent's todos in list order, each with its ``todo_id``."""
+    with _todos_io_lock:
+        return [dict(todo) for todo in _sorted_todos(agent_id)]
+
+
 def _normalize_todo_ids(raw_ids: Any) -> list[str]:
     if raw_ids is None:
         return []
