@@ -45,7 +45,7 @@ from strix.config.loader import load_settings
 from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
-from strix.llm import redaction, request_log, turn_retry
+from strix.llm import model_http, redaction, request_log, turn_retry
 
 
 if TYPE_CHECKING:
@@ -487,6 +487,8 @@ async def _with_timeouts(
             return
         except TimeoutError as exc:
             await _aclose(stream)
+            # The connections that went quiet may be dead; the retry gets new ones.
+            model_http.rotate()
             logger.warning("%s; abandoning the turn", exc)
             raise
         first_event = None
@@ -774,6 +776,11 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
     set_tracing_disabled(True)
     from strix.report.state import record_llm_request
 
+    # Before anything creates the SDK's shared client, which every native-route model holds.
+    model_http.install(
+        first_byte_timeout=float(llm.first_byte_timeout) or None,
+        keepalive_expiry=float(llm.keepalive_expiry),
+    )
     request_log.install()
     _register_provider_secrets(settings)
     if settings.telemetry.run_record_timings:

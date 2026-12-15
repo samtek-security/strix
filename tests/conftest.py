@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import socket as _socket
+import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -28,6 +30,33 @@ if TYPE_CHECKING:
 # before anything imports litellm, so it happens here at module scope rather
 # than in a fixture.
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "true"
+
+
+# Removed when the interpreter exits, so a persisted credential never outlives the run.
+_settings_dir = tempfile.TemporaryDirectory(prefix="strix-tests-")
+
+
+def _isolate_settings_file() -> None:
+    # persist_current writes the environment into the user's settings file, which a
+    # Recon engine worker later reads for every setting its environment leaves unset.
+    # A test that reaches it without an override must land in a scratch file instead.
+    from strix.config import loader  # noqa: PLC0415 - after the litellm setting above
+
+    loader._DEFAULT_PATH = Path(_settings_dir.name) / "cli-config.json"
+    loader._cached = None
+
+
+_isolate_settings_file()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_settings_file() -> Iterator[None]:
+    """What one test persisted is not the next test's settings."""
+    yield
+    from strix.config import loader  # noqa: PLC0415
+
+    (Path(_settings_dir.name) / "cli-config.json").unlink(missing_ok=True)
+    loader._cached = None
 
 
 class RealNetworkBlockedError(RuntimeError):

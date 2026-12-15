@@ -82,7 +82,7 @@ from strix.core.tiers import (
     tier_images,
     tier_models_live,
 )
-from strix.llm import redaction
+from strix.llm import model_http, redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
@@ -652,6 +652,8 @@ async def _run_scan(
 
     settings = load_settings()
     configure_sdk_model_defaults(settings)
+    # A resume in the same process must not inherit connections that went dead.
+    model_http.rotate()
     resolved_model = (model or settings.llm.model or "").strip()
     if not resolved_model:
         raise RuntimeError(
