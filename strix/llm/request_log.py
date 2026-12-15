@@ -246,9 +246,13 @@ def emit(event: LlmRequestEvent) -> None:
 
 
 def clean_error_message(exc: BaseException) -> str:
+    return _clean_text(str(exc)) or type(exc).__name__
+
+
+def _clean_text(text: str) -> str:
     # Redact before truncation: a literal secret clipped at the cap would no
     # longer match the delivery-time scrub (redaction.enclave_safe).
-    message = redaction.redact_text(str(exc).strip()) or type(exc).__name__
+    message = redaction.redact_text(text.strip())
     if len(message) > ERROR_MESSAGE_MAX_CHARS:
         message = message[: ERROR_MESSAGE_MAX_CHARS - 1] + "…"
     return message
@@ -1415,7 +1419,7 @@ def _terminal_failure(event: object) -> tuple[Outcome, str, str | None] | None:
     code = getattr(error, "code", None)
     message = getattr(error, "message", None)
     outcome: Outcome = "refused" if code == _REFUSAL_CODE else "error"
-    return outcome, str(code or event_type), str(message) if message else None
+    return outcome, str(code or event_type), _clean_text(str(message)) if message else None
 
 
 def _reset_http_reply(token: Token[HttpReply | None]) -> None:

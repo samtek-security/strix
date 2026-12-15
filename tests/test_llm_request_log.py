@@ -958,6 +958,23 @@ async def test_a_failed_stream_is_recorded_at_its_terminal_event_not_when_collec
     assert len(captured) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_terminal_failure_message_keeps_the_error_message_cap(
+    captured: list[LlmRequestEvent],
+) -> None:
+    event = _failed_event("invalid_prompt")
+    assert event.response.error is not None
+    event.response.error.message = "x" * (request_log.ERROR_MESSAGE_MAX_CHARS * 3)
+    model = request_log.RequestLoggingModel(
+        _Inner(stream_events=[event]), model_name="gpt-5", provider="openai", base_url=None
+    )
+    stream = model.stream_response(*_CALL_ARGS, **_CALL_KWARGS)
+    await anext(stream)
+    await stream.aclose()
+
+    assert len(str(captured[0].error_message)) == request_log.ERROR_MESSAGE_MAX_CHARS
+
+
 def test_a_refused_call_logs_outcome_refused(caplog: pytest.LogCaptureFixture) -> None:
     event = request_log.LlmRequestEvent(
         call_id="c1",
