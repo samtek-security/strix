@@ -15,6 +15,7 @@ from agents.usage import Usage
 
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
+from strix.core.tiers import TIER_MODELS_KEY
 from strix.report.state import ReportState, set_global_report_state
 from strix.report.usage import LLMUsageLedger
 
@@ -37,9 +38,18 @@ def report_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Re
     set_global_report_state(None)
 
 
-async def _start(coordinator: AgentCoordinator, child_id: str, parent_id: str, tmp_path: Any):
+async def _start(
+    coordinator: AgentCoordinator,
+    child_id: str,
+    parent_id: str,
+    tmp_path: Any,
+    live: dict[str, bool] | None = None,
+):
     await execution._start_child_runner(
-        parent_ctx={"agent_id": parent_id},
+        parent_ctx={
+            "agent_id": parent_id,
+            TIER_MODELS_KEY: {"medium": True, "large": True} if live is None else live,
+        },
         coordinator=coordinator,
         agents_db_path=tmp_path / "agents.db",
         sessions_to_close=[],
@@ -135,6 +145,28 @@ async def test_a_resume_with_tiering_off_books_no_tier(report_state, tmp_path, m
     report_state.record_sdk_usage(agent_id="c", usage=_usage(), model="vertex_ai/m")
     (row,) = report_state.get_total_llm_usage()["agents"]
     assert row["class_key"] == "xss" and "tier" not in row
+
+
+async def test_a_child_whose_granted_tier_fell_back_books_no_tier(
+    report_state, tmp_path, monkeypatch
+):
+    async def loop(**_kwargs: Any) -> None:
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(execution, "run_agent_loop", loop)
+    monkeypatch.setattr(execution, "open_agent_session", lambda *_a: object())
+    coordinator = AgentCoordinator(child_tier="large")
+    await coordinator.register("root", "root", None)
+    for child, tier in (("fell-back", "medium"), ("on-tier", "large")):
+        await coordinator.register_specialist(
+            child, child, "root", task="t", skills=[], class_key="xss", tier=tier
+        )
+        await _start(coordinator, child, "root", tmp_path, live={"medium": False, "large": True})
+        report_state.record_sdk_usage(agent_id=child, usage=_usage(), model="vertex_ai/m")
+
+    rows = {r["agent_id"]: r for r in report_state.get_total_llm_usage()["agents"]}
+    assert rows["fell-back"]["class_key"] == "xss" and "tier" not in rows["fell-back"]
+    assert rows["on-tier"]["tier"] == "large"
 
 
 async def test_a_child_that_loses_its_start_to_a_stop_relabels_nothing(

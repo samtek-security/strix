@@ -74,7 +74,14 @@ from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
-from strix.core.tiers import TIER_IMAGES_KEY, TierModels, resolve_tier_runs, tier_images
+from strix.core.tiers import (
+    TIER_IMAGES_KEY,
+    TIER_MODELS_KEY,
+    TierModels,
+    resolve_tier_runs,
+    tier_images,
+    tier_models_live,
+)
 from strix.llm import redaction
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
@@ -1059,6 +1066,7 @@ async def _run_scan(
             "max_context_images": settings.runtime.max_context_images,
             "supports_images": supports_images,
             TIER_IMAGES_KEY: tier_images(tier_runs, supports_images),
+            TIER_MODELS_KEY: tier_models_live(tier_runs),
             "coverage_tools": coverage_tools,
             SUBAGENT_TURN_LIMITS_KEY: dict(subagent_turn_limits or {}),
             # Lets a paused-for-approval wait (strix.core.execution) ping the same

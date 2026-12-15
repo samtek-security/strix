@@ -60,7 +60,7 @@ from strix.core.sessions import (
     session_write_lock,
     strip_all_images_from_session,
 )
-from strix.core.tiers import tier_context
+from strix.core.tiers import ran_tier, tier_context
 from strix.llm import request_log, turn_retry
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.report.state import get_global_report_state
@@ -1976,12 +1976,16 @@ def _attribute_findings(report_state: Any, coordinator: AgentCoordinator, child_
         report_state.agent_class_keys[child_id] = class_key
 
 
-def _tag_usage(report_state: Any, coordinator: AgentCoordinator, child_id: str) -> None:
+def _tag_usage(
+    report_state: Any, coordinator: AgentCoordinator, child_id: str, parent_ctx: dict[str, Any]
+) -> None:
     if report_state is None:
         return
     identity = coordinator.metadata.get(child_id, {})
-    # A grant kept while tiering is off is not the tier the child runs at.
-    tier = identity.get("tier") if coordinator.child_tier is not None else None
+    # A grant kept while tiering is off, or a granted tier that fell back to the run-wide
+    # model, is not the tier the child runs at.
+    granted = identity.get("tier") if coordinator.child_tier is not None else None
+    tier = ran_tier(parent_ctx, granted)
     report_state.bind_agent_identity(child_id, class_key=identity.get("class_key"), tier=tier)
 
 
@@ -2029,7 +2033,7 @@ async def _start_child_runner(
     if not attached:
         return
     # Usage is tagged once the child can run, so a start that loses to a stop relabels nothing.
-    _tag_usage(report_state, coordinator, child_id)
+    _tag_usage(report_state, coordinator, child_id, parent_ctx)
     if resume_instruction:
         try:
             async with session_write_lock(session):
