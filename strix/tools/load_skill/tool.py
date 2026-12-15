@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from agents import RunContextWrapper, function_tool
 
+from strix.core.agents import coordinator_from_context
 from strix.skills import load_skills, validate_requested_skills
 
 
@@ -30,10 +31,12 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
     if err:
         return f"load_skill: {err}"
     context = ctx.context if isinstance(ctx.context, dict) else {}
+    coordinator = coordinator_from_context(context)
     contents = load_skills(
         requested,
         supports_images=context.get("supports_images", True),
         coverage_tools=context.get("coverage_tools", True),
+        root_finish_tool=coordinator.root_finish_tool if coordinator else "finish_scan",
     )
     if not contents:
         return "load_skill: no content loaded for requested skills."

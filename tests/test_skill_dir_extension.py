@@ -1,10 +1,13 @@
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from agents.tool_context import ToolContext
 
 import strix.skills as skills_mod
 from strix.agents.prompt import _resolve_skills, render_system_prompt
+from strix.core.agents import AgentCoordinator
 from strix.skills import (
     get_all_skill_names,
     get_available_skills,
@@ -15,6 +18,7 @@ from strix.skills import (
     skill_turn_limit,
     validate_requested_skills,
 )
+from strix.tools.load_skill.tool import load_skill
 from strix.utils.resource_paths import get_strix_resource_path
 
 
@@ -306,3 +310,29 @@ def test_skill_turn_limit_matches_bare_and_qualified_names(tmp_path: Path) -> No
     assert skill_turn_limit(["investigator", "validator"], limits) == 40
     assert skill_turn_limit(["idor"], limits) is None
     assert skill_turn_limit(["investigator"], {}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_loaded_extension_skill_names_the_coordinators_finish_tool(
+    tmp_path: Path,
+) -> None:
+    _write_skill(
+        tmp_path,
+        "custom",
+        "wrap_up",
+        "---\nname: wrap_up\ndescription: Wrap up\ntemplate: jinja\n---\n"
+        "End with `{{ root_finish_tool }}`.\n",
+    )
+    register_skill_dir(tmp_path)
+    coordinator = AgentCoordinator()
+    coordinator.root_finish_tool = "finish_phase"
+
+    async def load(context: dict[str, object]) -> str:
+        payload = json.dumps({"skills": ["wrap_up"]})
+        ctx = ToolContext(
+            context=context, tool_name="load_skill", tool_call_id="c", tool_arguments=payload
+        )
+        return str(await load_skill.on_invoke_tool(ctx, payload))
+
+    assert "End with `finish_phase`." in await load({"coordinator": coordinator})
+    assert "End with `finish_scan`." in await load({})
