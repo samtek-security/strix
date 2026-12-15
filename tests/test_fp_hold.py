@@ -339,3 +339,12 @@ async def test_a_structured_false_positive_says_whether_later_runs_keep_it() -> 
     )
     out = await resolve(root["item_id"], fp_reason="encoded_output")
     assert out["success"] and out["kept_for_later_runs"] is False
+
+
+async def test_a_lead_matches_only_on_its_queued_technique(run: SimpleNamespace) -> None:
+    _keys(run, _key("waf_block_page"))
+    await _stack(["fw:react"])
+    item_id = await _queued(None)
+    out = await _invoke(exploitation.promote_finding, _lead(item_id, technique="reflected"))
+    assert out["success"] and out["verdict"] == "lead", out
+    assert "held_for" not in exploitation._queue[item_id]
