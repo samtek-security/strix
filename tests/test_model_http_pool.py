@@ -53,8 +53,14 @@ _REPLY = json.dumps(
 class _Endpoint:
     """Counts connections and requests; ``answers(conn, nth)`` picks which get a reply."""
 
-    def __init__(self, answers: Callable[[int, int], bool]) -> None:
+    def __init__(
+        self, answers: Callable[[int, int], bool], *, hold_until_connections: int = 0
+    ) -> None:
         self.answers = answers
+        # No reply goes out before this many connections are open, so a test that needs two
+        # connections gets them however the event loop schedules the requests.
+        self._hold_until = hold_until_connections
+        self._opened = asyncio.Event()
         self.connections = 0
         self.requests = 0
         self.unanswered = 0
@@ -79,6 +85,8 @@ class _Endpoint:
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         conn = self.connections
         self.connections += 1
+        if self.connections >= self._hold_until:
+            self._opened.set()
         self._writers.append(writer)
         nth = 0
         with contextlib.suppress(ConnectionError, asyncio.IncompleteReadError):
@@ -91,6 +99,7 @@ class _Endpoint:
                         length = int(value)
                 await reader.readexactly(length)
                 self.requests += 1
+                await self._opened.wait()
                 if not self.answers(conn, nth):
                     self.unanswered += 1
                     await reader.read()  # until the client gives up and closes
@@ -126,15 +135,30 @@ async def _ask(client: AsyncOpenAI) -> str | None:
     return reply.choices[0].message.content
 
 
+_STALL_BOUND = 0.5
+
+
 @contextlib.asynccontextmanager
-async def _guarded(first_byte: float | None = 0.5) -> AsyncIterator[httpx.AsyncClient]:
-    client = DefaultAsyncHttpxClient(
-        transport=model_http.FreshPoolTransport(first_byte_timeout=first_byte, keepalive_expiry=30)
-    )
+async def _guarded() -> AsyncIterator[tuple[httpx.AsyncClient, model_http.FreshPoolTransport]]:
+    # Unbounded until a test sets the bound just before the request it expects to stall: a loaded
+    # host can take longer than the bound to answer a healthy request, which is not a stall.
+    transport = model_http.FreshPoolTransport(first_byte_timeout=None, keepalive_expiry=30)
+    client = DefaultAsyncHttpxClient(transport=transport)
     try:
-        yield client
+        yield client, transport
     finally:
         await client.aclose()
+
+
+async def _stall(client: AsyncOpenAI, transport: model_http.FreshPoolTransport) -> BaseException:
+    """Send the request the endpoint leaves unanswered, under the first-byte bound only."""
+    transport.first_byte_timeout = _STALL_BOUND
+    try:
+        with pytest.raises(Exception) as caught:  # the SDK wraps the timeout
+            await asyncio.wait_for(_ask(client), 10)
+    finally:
+        transport.first_byte_timeout = None
+    return caught.value
 
 
 async def test_without_the_guard_a_reused_dead_connection_hangs_the_call() -> None:
@@ -151,29 +175,33 @@ async def test_without_the_guard_a_reused_dead_connection_hangs_the_call() -> No
 
 
 async def test_a_stalled_request_fails_fast_and_the_next_one_gets_a_fresh_connection() -> None:
-    async with _Endpoint(_reused_connections_go_dead) as endpoint, _guarded() as http_client:
+    async with (
+        _Endpoint(_reused_connections_go_dead) as endpoint,
+        _guarded() as (http_client, transport),
+    ):
         client = _client(endpoint.url, http_client)
         assert await _ask(client) == "ok"
         started = time.monotonic()
-        with pytest.raises(Exception) as caught:  # the SDK wraps it
-            await asyncio.wait_for(_ask(client), 5)
-        assert 0.4 < time.monotonic() - started < 2
-        assert isinstance(caught.value.__cause__ or caught.value, httpx.ReadTimeout)
+        caught = await _stall(client, transport)
+        # Ended by the bound, well before the 10 s outer wait would have.
+        assert _STALL_BOUND <= time.monotonic() - started < 5
+        assert isinstance(caught.__cause__ or caught, httpx.ReadTimeout)
         # Never sent again here: the caller's spend accounting decides on a resend.
         assert (endpoint.requests, endpoint.unanswered) == (2, 1)
-        assert await asyncio.wait_for(_ask(client), 3) == "ok"
+        assert await asyncio.wait_for(_ask(client), 10) == "ok"
         assert endpoint.connections == 2
 
 
 async def test_after_a_stall_no_request_lands_on_the_other_dead_connections() -> None:
     # Two idle connections, both dead. Without the new pool the next request picks the other one.
-    async with _Endpoint(_reused_connections_go_dead) as endpoint, _guarded() as http_client:
+    endpoint = _Endpoint(_reused_connections_go_dead, hold_until_connections=2)
+    async with endpoint, _guarded() as (http_client, transport):
         client = _client(endpoint.url, http_client)
         assert await asyncio.gather(_ask(client), _ask(client)) == ["ok", "ok"]
         assert endpoint.connections == 2
-        with pytest.raises(Exception):  # noqa: B017 the SDK wraps the timeout
-            await asyncio.wait_for(_ask(client), 5)
-        assert await asyncio.wait_for(_ask(client), 3) == "ok"
+        await _stall(client, transport)
+        # Unbounded now, so a request on the other dead connection would hang to the outer wait.
+        assert await asyncio.wait_for(_ask(client), 10) == "ok"
         assert (endpoint.connections, endpoint.unanswered) == (3, 1)
 
 
@@ -213,9 +241,10 @@ async def test_install_rides_the_shared_client_and_rotate_drops_its_pool(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(openai_provider, "_http_client", None)
     monkeypatch.setattr(model_http, "_installed", None)
-    assert model_http.install(first_byte_timeout=0.5, keepalive_expiry=30)
+    # Nothing stalls here, so the bound only has to outlast a loaded host.
+    assert model_http.install(first_byte_timeout=30, keepalive_expiry=30)
     shared = openai_provider.shared_http_client()
-    assert model_http.install(first_byte_timeout=0.5, keepalive_expiry=30)
+    assert model_http.install(first_byte_timeout=30, keepalive_expiry=30)
     assert openai_provider.shared_http_client() is shared
     try:
         async with _Endpoint(_always) as endpoint:
