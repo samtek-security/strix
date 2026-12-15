@@ -6,6 +6,7 @@ flow through to the root agent's ``build_strix_agent`` call.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import os
 import types
@@ -26,6 +27,7 @@ from strix.core import runner
 from strix.core.agents import AgentCoordinator
 from strix.core.inputs import make_model_settings
 from strix.runtime import session_manager
+from strix.tools.finish.tool import finish_scan
 from strix.tools.load_skill.tool import load_skill
 from strix.tools.mcp import BearerAuth, McpConnectionConfig, McpConnectionRequest
 from strix.tools.mcp import client as mcp_client
@@ -231,6 +233,29 @@ async def test_root_prompt_options_default_to_none(
     kwargs = captured["kwargs"]
     assert kwargs["instructions_override"] is None
     assert kwargs["system_prompt_context"] == {"scope": "built-in"}
+
+
+@pytest.mark.asyncio
+async def test_root_prompt_override_names_the_root_finish_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    captured = _patch_engine_scaffold(monkeypatch, tmp_path, {"scope": "built-in"})
+    finish_phase = dataclasses.replace(finish_scan, name="finish_phase")
+
+    await runner.run_strix_scan(
+        scan_config={"targets": [], "scan_mode": "deep"},
+        scan_id="scan-phase",
+        image="img",
+        coordinator=AgentCoordinator(),
+        root_instructions_override="CUSTOM SCAN PROMPT",
+        root_finish_tool=finish_phase,
+    )
+
+    kwargs = captured["kwargs"]
+    assert kwargs["finish_tool"] is finish_phase
+    assert "or finish_phase (root)" in kwargs["instructions_override"]
+    assert "or finish_scan (root)" not in kwargs["instructions_override"]
 
 
 @pytest.mark.asyncio
