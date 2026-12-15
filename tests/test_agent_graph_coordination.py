@@ -261,3 +261,78 @@ async def test_agent_finish_without_report_state_still_completes() -> None:
 
     assert result["success"] is True
     assert result["filed_report_ids"] == []
+
+
+# --- agent_finish host check ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_agent_finish_refused_while_the_host_check_objects() -> None:
+    coordinator = await _graph(interactive=False)
+    asked: list[str] = []
+
+    async def precheck(agent_id: str) -> str | None:
+        asked.append(agent_id)
+        return "checks e1-h, e2-v have no verdict yet"
+
+    result = await _call(
+        agent_finish,
+        coordinator,
+        "child",
+        {"result_summary": "done"},
+        parent_id="root",
+        finish_precheck=precheck,
+    )
+
+    assert asked == ["child"]
+    assert result["success"] is False
+    assert result["agent_completed"] is False
+    assert "e1-h, e2-v" in result["error"]
+    assert coordinator.statuses["child"] != "completed"
+    assert coordinator.runtimes["root"].mailbox == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_agent_finish_completes_once_the_host_check_clears() -> None:
+    coordinator = await _graph(interactive=False)
+
+    async def precheck(_agent_id: str) -> str | None:
+        return None
+
+    result = await _call(
+        agent_finish,
+        coordinator,
+        "child",
+        {"result_summary": "done"},
+        parent_id="root",
+        finish_precheck=precheck,
+    )
+
+    assert result["success"] is True
+    assert coordinator.statuses["child"] == "completed"
+    assert len(coordinator.runtimes["root"].mailbox) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("report_state")
+async def test_agent_finish_refused_when_the_host_check_fails() -> None:
+    coordinator = await _graph(interactive=False)
+
+    async def precheck(_agent_id: str) -> str | None:
+        raise RuntimeError("ledger unreadable")
+
+    result = await _call(
+        agent_finish,
+        coordinator,
+        "child",
+        {"result_summary": "done"},
+        parent_id="root",
+        finish_precheck=precheck,
+    )
+
+    assert result["success"] is False
+    assert "RuntimeError" in result["error"]
+    assert "ledger unreadable" not in result["error"]
+    assert coordinator.statuses["child"] != "completed"
