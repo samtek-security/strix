@@ -190,7 +190,6 @@ def test_disabling_strict_leaves_shared_tools_untouched() -> None:
         ("finish_pr_review", '{"success": true, "review_completed": true}', True),
         ("finish_pr_review", '{"success": false, "error": "agents_still_active"}', False),
         ("finish_scan", '{"success": true, "scan_completed": true}', True),
-        # finish_scan is unchanged: a phase_completed key does not complete it.
         ("finish_scan", '{"success": true, "phase_completed": true}', False),
         ("finish_phase", '{"success": true, "phase_completed": true}', True),
         (
@@ -199,8 +198,8 @@ def test_disabling_strict_leaves_shared_tools_untouched() -> None:
             False,
         ),
         ("finish_phase", '{"success": true}', False),
-        # finish_phase completes on its own key, not finish_scan's.
         ("finish_phase", '{"success": true, "scan_completed": true}', False),
+        ("finish_phase", '{"success": true, "review_completed": true}', False),
         ("think", '{"success": true, "review_completed": true}', False),
     ],
 )
