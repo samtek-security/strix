@@ -179,6 +179,13 @@ _REFUSAL_PARK_TIMEOUT_S = 600.0
 _REFUSAL_PARK_POLL_S = 5.0
 
 
+async def _parked_on_refusal(coordinator: AgentCoordinator, agent_id: str) -> bool:
+    async with coordinator._lock:
+        status = coordinator.statuses.get(agent_id)
+        wait_kind = coordinator.wait_kinds.get(agent_id)
+    return status == "waiting" and wait_kind == "provider_refusal"
+
+
 async def _refused_for_good(coordinator: AgentCoordinator, agent_id: str) -> bool:
     async with coordinator._lock:
         error = coordinator.errors.get(agent_id) or ""
@@ -850,6 +857,19 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     first_cycle_input = await _seed_and_prepare_first_input(
         session, initial_input, start_parked=start_parked
     )
+
+    if await _parked_on_refusal(coordinator, agent_id):
+        # A scan restarted while this agent was parked on a refusal. The park's
+        # deadline did not survive the restart, so the agent stops for good rather
+        # than wait with no end; its parent can still reassign the work.
+        await coordinator.set_status(
+            agent_id,
+            "stopped",
+            error=f"{PROVIDER_REFUSAL_ERROR_PREFIX}parked on a refusal when the scan restarted",
+        )
+        await _notify_parent_of_refusal(coordinator, agent_id, parked=False)
+        await coordinator.mark_turn_settled(agent_id)
+        return None
 
     budget_stopped = coordinator.budget_stopped
     reserve_stopped = coordinator.reserve_stopped

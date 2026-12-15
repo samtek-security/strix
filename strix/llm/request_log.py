@@ -1345,6 +1345,8 @@ class RequestLoggingModel(Model):
                         # yield below, and the stream is only closed when it is collected,
                         # minutes later and as an abandonment. Record the failure now.
                         failed_emitted = True
+                        failed = getattr(event, "response", None)
+                        failed_id = getattr(failed, "id", None)
                         emit(
                             replace(
                                 self._event(
@@ -1356,8 +1358,12 @@ class RequestLoggingModel(Model):
                                     request=eager or request(),
                                     reply=reply,
                                     first_event_mono=first_event_mono,
+                                    raw_response=failed,
                                 ),
                                 outcome=terminal[0],
+                                response_id=_str_or_none(failed_id)
+                                if failed_id != FAKE_RESPONSES_ID
+                                else None,
                                 error_type=terminal[1],
                                 error_message=terminal[2],
                             )

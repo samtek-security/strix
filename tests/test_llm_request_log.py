@@ -950,6 +950,9 @@ async def test_a_failed_stream_is_recorded_at_its_terminal_event_not_when_collec
     await anext(stream)
 
     assert [e.outcome for e in captured] == [outcome]
+    assert captured[0].response_id == "resp_failed"
+    assert captured[0].response_bytes
+    assert (captured[0].details or {}).get("response", {}).get("status") == "failed"
     assert captured[0].error_type == code
     assert "usage policy" in str(captured[0].error_message)
 

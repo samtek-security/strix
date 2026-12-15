@@ -294,6 +294,42 @@ async def test_an_interactive_child_stopped_at_the_cap_cannot_be_revived(
     session.close()
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+async def test_a_child_restored_while_parked_on_a_refusal_stops_for_good(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interactive: bool
+) -> None:
+    coordinator = await _graph()
+    await coordinator.park_waiting("child", wait_kind="provider_refusal")
+    session = await _child_session(tmp_path, coordinator)
+    sent = _streams(monkeypatch, _Stream(None))
+
+    loop = asyncio.create_task(
+        execution.run_agent_loop(
+            agent=MagicMock(),
+            initial_input=[],
+            run_config=MagicMock(),
+            context={"parent_id": "root"},
+            max_turns=5,
+            coordinator=coordinator,
+            agent_id="child",
+            interactive=interactive,
+            session=session,
+            start_parked=interactive,
+        )
+    )
+    done, _ = await asyncio.wait({loop}, timeout=2)
+    if not done:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+
+    assert loop in done
+    assert sent == []
+    assert coordinator.statuses["child"] == "stopped"
+    assert coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
+    assert [n["parked"] for n in _notices(coordinator)] == [False]
+    session.close()
+
+
 _SAVED_REFUSAL = {
     "role": "assistant",
     "type": "message",
