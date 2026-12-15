@@ -102,6 +102,10 @@ class LlmSettings(BaseSettings):
         default=120, ge=0, alias="LLM_STREAM_FIRST_EVENT_TIMEOUT"
     )
     stream_total_timeout: int = Field(default=600, ge=0, alias="LLM_STREAM_TOTAL_TIMEOUT")
+    # Native-route requests only: how long to wait for response headers before the
+    # connection pool is replaced and the request sent once more (strix.llm.model_http).
+    first_byte_timeout: int = Field(default=90, ge=0, alias="LLM_FIRST_BYTE_TIMEOUT")
+    keepalive_expiry: int = Field(default=5, ge=0, alias="LLM_KEEPALIVE_EXPIRY")
     max_tool_calls_per_turn: int = Field(
         default=32,
         ge=0,
