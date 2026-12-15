@@ -28,6 +28,7 @@ from openai import (
 
 from strix.config import codex
 from strix.core.agents import TERMINAL_STATUSES, AgentRuntime
+from strix.core.handoff import agent_handoff, render_handoff
 from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
@@ -168,31 +169,57 @@ async def _drop_persisted_refusal(session: Session, pre_run_items: list[Any]) ->
         await replace_session_items(session, kept, expected_len=len(items))
 
 
-async def _restart_after_refusal(
-    coordinator: AgentCoordinator,
-    agent_id: str,
-    session: Session | None,
-    context: dict[str, Any],
-) -> bool:
-    """Restart a sub-agent once from its opening input; a refusal follows the context it built.
+# Refusals an agent may take over its whole life, resumes included. A resumed agent keeps
+# the history the provider refused, so it is likely to be refused again: past this cap it
+# is stopped for good rather than resumed.
+_MAX_PROVIDER_REFUSALS = 4
+# How long a refused sub-agent waits for its parent to resume it before it stops.
+_REFUSAL_PARK_TIMEOUT_S = 600.0
+# A stop does not wake a resumable agent's wait, so the park rechecks its status this often.
+_REFUSAL_PARK_POLL_S = 5.0
 
-    The root is not restarted: its history is the scan's coordination state.
+
+async def _parked_on_refusal(coordinator: AgentCoordinator, agent_id: str) -> bool:
+    async with coordinator._lock:
+        status = coordinator.statuses.get(agent_id)
+        wait_kind = coordinator.wait_kinds.get(agent_id)
+    return status == "waiting" and wait_kind == "provider_refusal"
+
+
+async def _refused_for_good(coordinator: AgentCoordinator, agent_id: str) -> bool:
+    async with coordinator._lock:
+        error = coordinator.errors.get(agent_id) or ""
+        status = coordinator.statuses.get(agent_id)
+    return status in TERMINAL_STATUSES and error.startswith(PROVIDER_REFUSAL_ERROR_PREFIX)
+
+
+async def _park_after_refusal(coordinator: AgentCoordinator, agent_id: str) -> bool:
+    """Park a refused sub-agent, session intact, until its parent messages it.
+
+    True when a message resumed it. False when the wait timed out, the agent was
+    stopped while parked, or the scan is ending; the caller settles each case.
     """
-    if session is None or context.get("parent_id") is None:
+    await coordinator.park_waiting(agent_id, wait_kind="provider_refusal")
+    await coordinator.mark_turn_settled(agent_id)
+    if await _agent_status(coordinator, agent_id) != "waiting":
         return False
-    opening = coordinator.take_refusal_opening(agent_id)
-    if opening is None:
+    await _notify_parent_of_refusal(coordinator, agent_id, parked=True)
+    deadline = time.monotonic() + _REFUSAL_PARK_TIMEOUT_S
+    woke = False
+    while not woke:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or await _agent_status(coordinator, agent_id) != "waiting":
+            return False
+        # Bounded from outside: a stop can turn the wait's own timeout into no timeout.
+        with contextlib.suppress(TimeoutError):
+            woke = await asyncio.wait_for(
+                coordinator.wait_for_message(agent_id), min(remaining, _REFUSAL_PARK_POLL_S)
+            )
+    if coordinator.shutdown_requested or coordinator.budget_stopped:
         return False
-    tools = "list_coverage and list_reports" if context.get("coverage_tools") else "list_reports"
-    note = {
-        "role": "user",
-        "content": (
-            "[Restarted] The model provider refused your earlier turns, so your conversation "
-            "was restarted from your task. What you recorded and filed is kept: check "
-            f"{tools} before repeating work."
-        ),
-    }
-    await replace_session_items(session, [*opening, note])
+    if coordinator.reserve_stopped or not await coordinator.start_cycle(agent_id):
+        return False
+    await coordinator.consume_pending(agent_id, strict=True)
     return True
 
 
@@ -830,11 +857,19 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     first_cycle_input = await _seed_and_prepare_first_input(
         session, initial_input, start_parked=start_parked
     )
-    # Only a seed that just happened is the opening; a resumed session already holds its history.
-    seeded = bool(initial_input) and first_cycle_input == []
-    if session is not None and seeded and context.get("parent_id") is not None:
-        with contextlib.suppress(Exception):
-            coordinator.keep_refusal_opening(agent_id, list(await session.get_items()))
+
+    if await _parked_on_refusal(coordinator, agent_id):
+        # A scan restarted while this agent was parked on a refusal. The park's
+        # deadline did not survive the restart, so the agent stops for good rather
+        # than wait with no end; its parent can still reassign the work.
+        await coordinator.set_status(
+            agent_id,
+            "stopped",
+            error=f"{PROVIDER_REFUSAL_ERROR_PREFIX}parked on a refusal when the scan restarted",
+        )
+        await _notify_parent_of_refusal(coordinator, agent_id, parked=False)
+        await coordinator.mark_turn_settled(agent_id)
+        return None
 
     budget_stopped = coordinator.budget_stopped
     reserve_stopped = coordinator.reserve_stopped
@@ -873,6 +908,10 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     while True:
         if coordinator.shutdown_requested:
             raise asyncio.CancelledError
+        if context.get("parent_id") is not None and await _refused_for_good(coordinator, agent_id):
+            # Ending the loop is what makes the stop final: a parked loop would let a
+            # later message revive the agent past its refusal cap.
+            return result
         resumed_budget = await coordinator.wait_for_restored_budget(agent_id)
         if resumed_budget:
             woke = True
@@ -1678,24 +1717,31 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 if bool(coordinator.shutdown_requested):
                     await coordinator.mark_turn_settled(agent_id)
                     raise asyncio.CancelledError from None
-                if refusal_retries < _MAX_REFUSAL_RETRIES:
+                if session is not None and isinstance(exc, ProviderRefusalError):
+                    try:
+                        await _drop_persisted_refusal(session, pre_run_items)
+                    except Exception:
+                        logger.exception("dropping the refusal failed for %s", agent_id)
+                under_cap = count < _MAX_PROVIDER_REFUSALS
+                if under_cap and refusal_retries < _MAX_REFUSAL_RETRIES:
                     refusal_retries += 1
                     if session is not None:
-                        if isinstance(exc, ProviderRefusalError):
-                            try:
-                                await _drop_persisted_refusal(session, pre_run_items)
-                            except Exception:
-                                logger.exception("dropping the refusal failed for %s", agent_id)
                         input_data = []
                     continue
-                if await _restart_after_refusal(coordinator, agent_id, session, context):
+                if under_cap and session is not None and context.get("parent_id") is not None:
+                    logger.warning(
+                        "agent %s parked after refusals; waiting for its parent to resume it",
+                        agent_id,
+                    )
+                    if await _park_after_refusal(coordinator, agent_id):
+                        refusal_retries = 0
+                        input_data = []
+                        continue
                     if bool(coordinator.shutdown_requested):
-                        await coordinator.mark_turn_settled(agent_id)
                         raise asyncio.CancelledError from None
-                    logger.warning("restarting %s from its opening task after refusals", agent_id)
-                    refusal_retries = 0
-                    input_data = []
-                    continue
+                    if await _agent_status(coordinator, agent_id) != "waiting":
+                        # Stopped while parked, by its parent or the scan; that stop stands.
+                        return None
             if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)
@@ -1716,12 +1762,19 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             if session is not None:
                 await _salvage_stream_to_session(session, pre_run_items, stream, agent_id)
             if refusal is not None:
+                # A sub-agent stops with its session kept, so its parent can reassign the
+                # work from the handoff. The root keeps its old failure: nothing above it
+                # can take the scan over.
+                is_child = context.get("parent_id") is not None
                 await coordinator.set_status(
                     agent_id,
-                    "failed",
+                    "stopped" if is_child else "failed",
                     error=f"{PROVIDER_REFUSAL_ERROR_PREFIX}{request_log.failure_text(exc)}",
                 )
-                await notify_parent_on_terminal(coordinator, agent_id, "failed")
+                if is_child:
+                    await _notify_parent_of_refusal(coordinator, agent_id, parked=False)
+                else:
+                    await notify_parent_on_terminal(coordinator, agent_id, "failed")
                 await coordinator.mark_turn_settled(agent_id)
                 return None
             if isinstance(exc, MaxTurnsExceeded):
@@ -1874,6 +1927,56 @@ _TERMINAL_NOTICE = {
         "on this child; account for its unfinished subtask and continue."
     ),
 }
+
+
+_REFUSAL_PARKED_NOTICE = (
+    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) "
+    "(cap {cap}). It is parked with its conversation intact and will stop on its own in "
+    "{timeout} minutes. Resume it by messaging it with send_message_to_agent; it keeps "
+    "its history, so it may be refused again. Or reassign the work: stop_agent it, then "
+    'create_agent with continues_from="{agent_id}" to start a replacement from the '
+    "handoff below."
+)
+_REFUSAL_STOPPED_NOTICE = (
+    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) "
+    "and it has stopped for good. It will not send a completion report. To continue "
+    'its work, create_agent with continues_from="{agent_id}" to start a replacement '
+    "from the handoff below."
+)
+
+
+async def _notify_parent_of_refusal(
+    coordinator: AgentCoordinator, agent_id: str, *, parked: bool
+) -> None:
+    """Tell the parent a child was refused, with the child's handoff, as a typed notice."""
+    async with coordinator._lock:
+        parent = coordinator.parent_of.get(agent_id)
+        name = coordinator.names.get(agent_id, agent_id)
+        count = coordinator.provider_refusals.get(agent_id, 0)
+    if parent is None:
+        return
+    if not parked and not await coordinator.claim_parent_notice(agent_id):
+        return
+    template = _REFUSAL_PARKED_NOTICE if parked else _REFUSAL_STOPPED_NOTICE
+    text = template.format(
+        name=name,
+        agent_id=agent_id,
+        count=count,
+        cap=_MAX_PROVIDER_REFUSALS,
+        timeout=int(_REFUSAL_PARK_TIMEOUT_S // 60),
+    )
+    await coordinator.send(
+        parent,
+        {
+            "from": agent_id,
+            "type": "provider_refusal",
+            "stop_reason": "provider_refusal",
+            "parked": parked,
+            "priority": "high",
+            "content": f"{text}\n\n{render_handoff(agent_handoff(agent_id))}",
+        },
+        interrupt=False,
+    )
 
 
 _STALL_NOTICE = (

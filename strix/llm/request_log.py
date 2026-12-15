@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-Outcome = Literal["success", "error"]
+Outcome = Literal["success", "error", "refused"]
 Route = Literal["litellm", "openai"]
 
 ERROR_MESSAGE_MAX_CHARS = 2000
@@ -246,9 +246,13 @@ def emit(event: LlmRequestEvent) -> None:
 
 
 def clean_error_message(exc: BaseException) -> str:
+    return _clean_text(str(exc)) or type(exc).__name__
+
+
+def _clean_text(text: str) -> str:
     # Redact before truncation: a literal secret clipped at the cap would no
     # longer match the delivery-time scrub (redaction.enclave_safe).
-    message = redaction.redact_text(str(exc).strip()) or type(exc).__name__
+    message = redaction.redact_text(text.strip())
     if len(message) > ERROR_MESSAGE_MAX_CHARS:
         message = message[: ERROR_MESSAGE_MAX_CHARS - 1] + "…"
     return message
@@ -982,7 +986,7 @@ def _log_line_sink(event: LlmRequestEvent) -> None:
         f"{event.cost_usd:.6f}" if event.cost_usd is not None else "-",
         event.agent_id or "-",
         event.retry_attempt,
-        f" error={event.error_type}: {event.error_message}" if event.outcome == "error" else "",
+        f" error={event.error_type}: {event.error_message}" if event.outcome != "success" else "",
     )
 
 
@@ -1301,6 +1305,7 @@ class RequestLoggingModel(Model):
         raw_response: object = None
         first_event_mono: float | None = None
         finish_reason: str | None = None
+        failed_emitted = False
         reply = HttpReply()
         token = _http_reply.set(reply)
         try:
@@ -1333,10 +1338,43 @@ class RequestLoggingModel(Model):
                         )
                     completed = ModelResponse(output=[], usage=usage, response_id=event.response.id)
                     raw_response = event.response
+                elif not failed_emitted and self._should_emit(None):
+                    terminal = _terminal_failure(event)
+                    if terminal is not None:
+                        # The runner raises on this event while the stream waits at the
+                        # yield below, and the stream is only closed when it is collected,
+                        # minutes later and as an abandonment. Record the failure now.
+                        failed_emitted = True
+                        failed = getattr(event, "response", None)
+                        failed_id = getattr(failed, "id", None)
+                        emit(
+                            replace(
+                                self._event(
+                                    started=started,
+                                    started_mono=started_mono,
+                                    streaming=True,
+                                    response=None,
+                                    exc=None,
+                                    request=eager or request(),
+                                    reply=reply,
+                                    first_event_mono=first_event_mono,
+                                    raw_response=failed,
+                                ),
+                                outcome=terminal[0],
+                                response_id=_str_or_none(failed_id)
+                                if failed_id != FAKE_RESPONSES_ID
+                                else None,
+                                error_type=terminal[1],
+                                error_message=terminal[2],
+                            )
+                        )
                 yield event
         except BaseException as exc:
             # Giving up on a stream left open after its terminal event does not fail the request.
             failure = None if completed is not None and _is_abandonment(exc) else exc
+            if failed_emitted:
+                # Whatever is raised now is that recorded failure surfacing.
+                raise
             if self._should_emit(failure):
                 emit(
                     self._event(
@@ -1355,7 +1393,7 @@ class RequestLoggingModel(Model):
             raise
         finally:
             _reset_http_reply(token)
-        if self._should_emit(None):
+        if not failed_emitted and self._should_emit(None):
             emit(
                 self._event(
                     started=started,
@@ -1370,6 +1408,24 @@ class RequestLoggingModel(Model):
                     raw_response=raw_response,
                 )
             )
+
+
+# response.incomplete is not here: it settles the attempt like response.completed above.
+_TERMINAL_FAILURE_EVENTS = ("response.failed", "error", "response.error")
+# The code a provider's usage-policy check puts on the request it rejects.
+_REFUSAL_CODE = "invalid_prompt"
+
+
+def _terminal_failure(event: object) -> tuple[Outcome, str, str | None] | None:
+    """(outcome, error type, message) for a stream event that ends the attempt in failure."""
+    event_type = getattr(event, "type", None)
+    if event_type not in _TERMINAL_FAILURE_EVENTS:
+        return None
+    error = getattr(getattr(event, "response", None), "error", None) or event
+    code = getattr(error, "code", None)
+    message = getattr(error, "message", None)
+    outcome: Outcome = "refused" if code == _REFUSAL_CODE else "error"
+    return outcome, str(code or event_type), _clean_text(str(message)) if message else None
 
 
 def _reset_http_reply(token: Token[HttpReply | None]) -> None:

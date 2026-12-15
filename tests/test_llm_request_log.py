@@ -25,8 +25,14 @@ from litellm.exceptions import AuthenticationError as LiteLlmAuthenticationError
 from litellm.exceptions import Timeout as LiteLlmTimeout
 from litellm.llms.anthropic.common_utils import AnthropicError
 from openai import APIStatusError, APITimeoutError, PermissionDeniedError
-from openai.types.responses import Response, ResponseCompletedEvent, ResponseCreatedEvent
+from openai.types.responses import (
+    Response,
+    ResponseCompletedEvent,
+    ResponseCreatedEvent,
+    ResponseFailedEvent,
+)
 from openai.types.responses.response import IncompleteDetails
+from openai.types.responses.response_error import ResponseError
 
 from strix.config import codex, models
 from strix.llm import redaction, request_log
@@ -908,6 +914,93 @@ def _openai_status_error(status: int, request_id: str | None, body: str = "") ->
     if status == 403:
         return PermissionDeniedError(body or "denied", response=response, body=None)
     return APIStatusError(body or f"status {status}", response=response, body=None)
+
+
+def _failed_event(code: str) -> ResponseFailedEvent:
+    response = Response(
+        id="resp_failed",
+        created_at=0,
+        model="gpt-5",
+        object="response",
+        output=[],
+        parallel_tool_calls=False,
+        tool_choice="auto",
+        tools=[],
+        status="failed",
+        error=ResponseError(code=code, message="flagged as potentially violating our usage policy"),  # type: ignore[arg-type]
+    )
+    return ResponseFailedEvent(response=response, sequence_number=1, type="response.failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "outcome"), [("invalid_prompt", "refused"), ("server_error", "error")]
+)
+async def test_a_failed_stream_is_recorded_at_its_terminal_event_not_when_collected(
+    captured: list[LlmRequestEvent], code: str, outcome: str
+) -> None:
+    model = request_log.RequestLoggingModel(
+        _Inner(stream_events=[_failed_event(code)]),
+        model_name="gpt-5",
+        provider="openai",
+        base_url=None,
+    )
+    stream = model.stream_response(*_CALL_ARGS, **_CALL_KWARGS)
+    # The runner raises on the failed event and leaves the stream open, as the SDK does.
+    await anext(stream)
+
+    assert [e.outcome for e in captured] == [outcome]
+    assert captured[0].response_id == "resp_failed"
+    assert captured[0].response_bytes
+    assert (captured[0].details or {}).get("response", {}).get("status") == "failed"
+    assert captured[0].error_type == code
+    assert "usage policy" in str(captured[0].error_message)
+
+    await stream.aclose()
+
+    assert len(captured) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_terminal_failure_message_keeps_the_error_message_cap(
+    captured: list[LlmRequestEvent],
+) -> None:
+    event = _failed_event("invalid_prompt")
+    assert event.response.error is not None
+    event.response.error.message = "x" * (request_log.ERROR_MESSAGE_MAX_CHARS * 3)
+    model = request_log.RequestLoggingModel(
+        _Inner(stream_events=[event]), model_name="gpt-5", provider="openai", base_url=None
+    )
+    stream = model.stream_response(*_CALL_ARGS, **_CALL_KWARGS)
+    await anext(stream)
+    await stream.aclose()
+
+    assert len(str(captured[0].error_message)) == request_log.ERROR_MESSAGE_MAX_CHARS
+
+
+def test_a_refused_call_logs_outcome_refused(caplog: pytest.LogCaptureFixture) -> None:
+    event = request_log.LlmRequestEvent(
+        call_id="c1",
+        route="openai",
+        provider="openai",
+        model="gpt-5",
+        api_host="gateway.test",
+        streaming=True,
+        outcome="refused",
+        status_code=200,
+        provider_request_id=None,
+        response_id=None,
+        error_type="invalid_prompt",
+        error_message="no",
+        started_at=datetime(2026, 12, 15, tzinfo=UTC),
+        finished_at=datetime(2026, 12, 15, tzinfo=UTC),
+        duration_ms=4100,
+    )
+    with caplog.at_level(logging.WARNING, logger=request_log.logger.name):
+        request_log._log_line_sink(event)
+
+    assert "outcome=refused" in caplog.text
+    assert "error=invalid_prompt: no" in caplog.text
 
 
 @pytest.mark.asyncio

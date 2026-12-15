@@ -47,7 +47,7 @@ TIERS: tuple[Tier, ...] = ("medium", "large")
 # Why an agent parked. The user can message any agent, so this - not the agent's
 # position in the tree - decides whether waiting is bounded: only an agent waiting
 # on other agents is re-checked on a timer.
-WaitKind = Literal["user", "agents", "stalled"]
+WaitKind = Literal["user", "agents", "stalled", "provider_refusal"]
 
 
 def _settled_event() -> asyncio.Event:
@@ -127,7 +127,6 @@ class AgentCoordinator:
         # Model turns the provider refused, per agent, over the whole run.
         self.provider_refusals: dict[str, int] = {}
         # Each sub-agent's opening input, kept for one restart after repeated refusals.
-        self._refusal_openings: dict[str, list[Any]] = {}
         self.idle_resume_counts: dict[str, int] = {}
         self.wait_kinds: dict[str, WaitKind] = {}
         self.runtimes: dict[str, AgentRuntime] = {}
@@ -787,14 +786,6 @@ class AgentCoordinator:
             self.provider_refusals[agent_id] = count
         await self._maybe_snapshot()
         return count
-
-    def keep_refusal_opening(self, agent_id: str, items: list[Any]) -> None:
-        if items:
-            self._refusal_openings[agent_id] = list(items)
-
-    def take_refusal_opening(self, agent_id: str) -> list[Any] | None:
-        """The agent's opening input, handed out once."""
-        return self._refusal_openings.pop(agent_id, None)
 
     async def reset_recovery(self, agent_id: str) -> None:
         """Clear the nudge budget after real progress (new message or a lifecycle tool)."""
