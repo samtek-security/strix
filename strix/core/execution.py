@@ -179,6 +179,13 @@ _REFUSAL_PARK_TIMEOUT_S = 600.0
 _REFUSAL_PARK_POLL_S = 5.0
 
 
+async def _refused_for_good(coordinator: AgentCoordinator, agent_id: str) -> bool:
+    async with coordinator._lock:
+        error = coordinator.errors.get(agent_id) or ""
+        status = coordinator.statuses.get(agent_id)
+    return status in TERMINAL_STATUSES and error.startswith(PROVIDER_REFUSAL_ERROR_PREFIX)
+
+
 async def _park_after_refusal(coordinator: AgentCoordinator, agent_id: str) -> bool:
     """Park a refused sub-agent, session intact, until its parent messages it.
 
@@ -881,6 +888,10 @@ async def _run_agent_loop(  # noqa: PLR0912, PLR0915
     while True:
         if coordinator.shutdown_requested:
             raise asyncio.CancelledError
+        if context.get("parent_id") is not None and await _refused_for_good(coordinator, agent_id):
+            # Ending the loop is what makes the stop final: a parked loop would let a
+            # later message revive the agent past its refusal cap.
+            return result
         resumed_budget = await coordinator.wait_for_restored_budget(agent_id)
         if resumed_budget:
             woke = True

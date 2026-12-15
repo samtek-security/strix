@@ -724,22 +724,25 @@ async def wait_for_agents(  # noqa: PLR0911
 
 async def _continuation(
     coordinator: Any, parent_id: str, continues_from: str
-) -> tuple[str | None, str, list[str]]:
-    """(error, handoff text, skills) for a child taking over ``continues_from``'s work."""
+) -> tuple[str | None, str, list[str], str | None]:
+    """(error, handoff text, skills, class key) for a child taking over another's work."""
     async with coordinator._lock:
         status = coordinator.statuses.get(continues_from)
         descends = _descends_from(coordinator.parent_of, continues_from, parent_id)
-        skills = list(coordinator.metadata.get(continues_from, {}).get("skills") or [])
+        metadata = coordinator.metadata.get(continues_from, {})
+        skills = list(metadata.get("skills") or [])
+        class_key = metadata.get("class_key")
     if status is None or not descends:
-        return f"continues_from: {continues_from!r} is not one of your descendants", "", []
+        return f"continues_from: {continues_from!r} is not one of your descendants", "", [], None
     if status not in TERMINAL_STATUSES:
         return (
             f"continues_from: {continues_from!r} is {status}; stop it with stop_agent "
             "before handing its work to a new agent",
             "",
             [],
+            None,
         )
-    return None, render_handoff(agent_handoff(continues_from)), skills
+    return None, render_handoff(agent_handoff(continues_from)), skills, class_key
 
 
 @function_tool(timeout=120)
@@ -807,7 +810,8 @@ async def create_agent(  # noqa: PLR0911
         continues_from: The id of a stopped, failed or finished descendant whose
             work this child takes over. The child's task gets that agent's handoff
             (its todos, coverage entries and filed reports), and its skills when you
-            pass none. Stop a running or parked agent with ``stop_agent`` first.
+            pass none, and its class_key when you pass none. Stop a running or
+            parked agent with ``stop_agent`` first.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -832,7 +836,7 @@ async def create_agent(  # noqa: PLR0911
 
     skill_list = list(skills or [])
     if continues_from:
-        error, handoff_text, prior_skills = await _continuation(
+        error, handoff_text, prior_skills, prior_class_key = await _continuation(
             coordinator, parent_id, continues_from
         )
         if error:
@@ -843,6 +847,7 @@ async def create_agent(  # noqa: PLR0911
             )
         task = f"{task}\n\n{handoff_text}"
         skill_list = skill_list or prior_skills
+        class_key = class_key or prior_class_key
     skill_error = validate_requested_skills(skill_list)
     if skill_error:
         return json.dumps(

@@ -259,6 +259,34 @@ async def test_a_child_stopped_during_its_refused_turn_is_not_reported_parked(
     session.close()
 
 
+async def test_an_interactive_child_stopped_at_the_cap_cannot_be_revived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    await coordinator.attach_runtime("child", resumable=True)
+    for _ in range(execution._MAX_PROVIDER_REFUSALS - 1):
+        await coordinator.record_provider_refusal("child")
+    session = await _child_session(tmp_path, coordinator)
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    loop = execution.run_agent_loop(
+        agent=MagicMock(),
+        initial_input=[],
+        run_config=MagicMock(),
+        context={"parent_id": "root"},
+        max_turns=5,
+        coordinator=coordinator,
+        agent_id="child",
+        interactive=True,
+        session=session,
+    )
+    await asyncio.wait_for(loop, 5)
+
+    assert len(sent) == 1
+    assert coordinator.statuses["child"] == "stopped"
+    session.close()
+
+
 _SAVED_REFUSAL = {
     "role": "assistant",
     "type": "message",

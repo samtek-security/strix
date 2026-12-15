@@ -80,7 +80,7 @@ async def _graph() -> AgentCoordinator:
     await coordinator.register("root", "strix", parent_id=None)
     for agent_id in ("a", "b", "running"):
         await coordinator.register_specialist(
-            agent_id, "Mapper", "root", task="t", skills=["xss", "idor"], class_key=None
+            agent_id, "Mapper", "root", task="t", skills=["xss", "idor"], class_key="xss"
         )
     await coordinator.register("other", "Elsewhere", parent_id=None)
     # Same records, different endings: a refusal for one, a plain stop for the other.
@@ -132,6 +132,17 @@ async def test_explicit_skills_win_over_the_predecessors() -> None:
     out, seen = await _create(await _graph(), continues_from="a", skills=["xss"])
 
     assert out["success"] and seen["skills"] == ["xss"]
+
+
+@pytest.mark.usefixtures("recorded")
+async def test_a_replacement_keeps_the_predecessors_class_unless_told_otherwise() -> None:
+    coordinator = await _graph()
+
+    _, inherited = await _create(coordinator, continues_from="a")
+    _, chosen = await _create(coordinator, continues_from="a", class_key="idor")
+
+    assert inherited["class_key"] == "xss"
+    assert chosen["class_key"] == "idor"
 
 
 @pytest.mark.parametrize(
