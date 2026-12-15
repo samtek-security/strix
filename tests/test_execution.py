@@ -28,6 +28,7 @@ from strix.core.interception import AuditUnavailableError, InterceptionDecision,
 from strix.core.runner import _budget_stop_exit_reason
 from strix.core.sessions import seed_initial_input
 from strix.tools.agents_graph.tools import agent_finish, stop_agent
+from strix.tools.finish import tool as finish_tool
 from strix.tools.finish.tool import finish_scan
 
 
@@ -217,6 +218,46 @@ async def test_finish_scan_gate_ignores_sub_agent_caller() -> None:
     assert "active_agents" not in result
     assert result["success"] is False
     assert "root" in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"agent_id": "root", "parent_id": None},
+        {"coordinator": "coord", "agent_id": None, "parent_id": None},
+        {"coordinator": "coord", "agent_id": 7, "parent_id": None},
+        {"coordinator": "coord", "agent_id": "ghost", "parent_id": None},
+        {"coordinator": "coord", "agent_id": "child", "parent_id": None},
+    ],
+    ids=["no-coordinator", "no-agent-id", "non-string-agent-id", "unregistered", "not-a-root"],
+)
+async def test_finish_scan_refuses_a_root_it_cannot_mark_completed(
+    context: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unless the caller is a root its coordinator knows, the children go unchecked and the
+    # root's status stays running, so reporting success would be a false finish (recon#3753).
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("child", "recon", parent_id="root")
+    await coordinator.set_status("child", "running")
+    if context.get("coordinator") == "coord":
+        context = {**context, "coordinator": coordinator}
+    persisted = MagicMock()
+    monkeypatch.setattr(finish_tool, "_do_finish", persisted)
+    ctx = ToolContext(
+        context=context, tool_name="finish_scan", tool_call_id="call-1", tool_arguments="{}"
+    )
+    fields = ("executive_summary", "methodology", "technical_analysis", "recommendations")
+    result = json.loads(
+        await finish_scan.on_invoke_tool(ctx, json.dumps(dict.fromkeys(fields, "x")))
+    )
+
+    assert result["success"] is False
+    assert result["scan_completed"] is False
+    assert "coordinator" in result["error"]
+    persisted.assert_not_called()
+    assert coordinator.statuses["root"] != "completed"
 
 
 @pytest.mark.asyncio

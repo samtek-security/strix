@@ -89,6 +89,7 @@ def render_system_prompt(
     supports_images: bool = True,
     report_tool: str = "create_vulnerability_report",
     coverage_tools: bool = True,
+    root_finish_tool: str = "finish_scan",
 ) -> str:
     """Render the system prompt. Returns empty string on template failure.
 
@@ -124,7 +125,10 @@ def render_system_prompt(
             is_diff_scoped=is_diff_scoped,
         )
         skill_content = load_skills(
-            skills_to_load, supports_images=supports_images, coverage_tools=coverage_tools
+            skills_to_load,
+            supports_images=supports_images,
+            coverage_tools=coverage_tools,
+            root_finish_tool=root_finish_tool,
         )
         env.globals["get_skill"] = lambda name: skill_content.get(name, "")
 
@@ -141,6 +145,7 @@ def render_system_prompt(
             include_scope=include_scope,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
+            root_finish_tool=root_finish_tool,
             **skill_content,
         )
     except Exception:

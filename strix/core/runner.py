@@ -274,6 +274,7 @@ def _compose_root_instructions_override(
     report_tool: str,
     coverage_tools: bool,
     replace_scan_prompt: bool = False,
+    root_finish_tool: str = "finish_scan",
 ) -> str | None:
     if root_instructions_override is None:
         return None
@@ -293,6 +294,7 @@ def _compose_root_instructions_override(
         supports_images=supports_images,
         report_tool=report_tool,
         coverage_tools=coverage_tools,
+        root_finish_tool=root_finish_tool,
     )
     return (
         f"{base_instructions}\n\n"
@@ -997,6 +999,7 @@ async def _run_scan(
             report_tool=report_tool.name,
             coverage_tools=coverage_tools,
             replace_scan_prompt=replace_root_scan_prompt,
+            root_finish_tool=root_finish_tool.name,
         )
 
         root_agent = build_strix_agent(

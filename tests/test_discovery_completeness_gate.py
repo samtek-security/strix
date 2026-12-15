@@ -96,8 +96,11 @@ async def _finish(
         "scan_targets": scan_targets if scan_targets is not None else list(web),
         "scan_web_targets": web,
     }
-    if coordinator is not None:
-        context["coordinator"] = coordinator
+    if coordinator is None:
+        # Every run has one; finish_scan refuses without it.
+        coordinator = AgentCoordinator()
+        await coordinator.register("root", "strix", parent_id=None)
+    context["coordinator"] = coordinator
     args = json.loads(_FINISH_ARGS)
     args.update(sections or {})
     args.update(extra)
