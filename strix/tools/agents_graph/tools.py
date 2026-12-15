@@ -10,7 +10,7 @@ import re
 import uuid
 from collections import Counter
 from datetime import UTC, datetime
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
@@ -26,7 +26,16 @@ from strix.tools.output_store import bound_text
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 _CLASS_KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+# The host's check before a subagent may finish. Given the agent id, it returns why the agent may
+# not finish yet, or None. Unset, agent_finish behaves as it always has.
+FINISH_PRECHECK_KEY = "finish_precheck"
+# When true, stop_agent refuses any target that is not the caller's own descendant.
+STOP_DESCENDANTS_ONLY_KEY = "stop_descendants_only"
 
 
 def _ctx(ctx: RunContextWrapper) -> dict[str, Any]:
@@ -843,6 +852,48 @@ async def create_agent(
     )
 
 
+def _stop_target_refusal(
+    inner: dict[str, Any],
+    parent_of: dict[str, str | None],
+    statuses: dict[str, Status],
+    target: str,
+    me: str,
+) -> str | None:
+    """Why ``target`` cannot be stopped by ``me``: unknown, or outside the host's stop limit."""
+    if target not in statuses:
+        return json.dumps(
+            {"success": False, "error": f"Unknown agent_id: {target}"},
+            ensure_ascii=False,
+            default=str,
+        )
+    if not inner.get(STOP_DESCENDANTS_ONLY_KEY) or _descends_from(parent_of, target, me):
+        return None
+    # A sibling or an ancestor stopping an agent would end work the caller does not own.
+    return json.dumps(
+        {
+            "success": False,
+            "error": (
+                f"Agent {target} is not one of your descendants; you may stop only agents you "
+                "spawned (or their children). Use send_message_to_agent to tell its parent instead."
+            ),
+            "target_agent_id": target,
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+def _descends_from(parent_of: dict[str, str | None], agent_id: str, ancestor: str) -> bool:
+    seen: set[str] = set()
+    current = parent_of.get(agent_id)
+    while current is not None and current not in seen:
+        if current == ancestor:
+            return True
+        seen.add(current)
+        current = parent_of.get(current)
+    return False
+
+
 @function_tool(timeout=30)
 async def agent_finish(
     ctx: RunContextWrapper,
@@ -925,6 +976,21 @@ async def agent_finish(
             ensure_ascii=False,
             default=str,
         )
+
+    precheck: Callable[[str], Awaitable[str | None]] | None = inner.get(FINISH_PRECHECK_KEY)
+    if precheck is not None:
+        try:
+            refusal = await precheck(me)
+        except Exception as exc:
+            # A broken check must not let the agent finish.
+            logger.exception("agent_finish: finish check failed for %s", me)
+            refusal = f"the host could not check this agent's work ({type(exc).__name__})"
+        if refusal:
+            return json.dumps(
+                {"success": False, "agent_completed": False, "error": refusal},
+                ensure_ascii=False,
+                default=str,
+            )
 
     filed_reports = _filed_reports_by(me)
     filed_report_ids = [str(r.get("id")) for r in filed_reports]
@@ -1039,8 +1105,8 @@ async def stop_agent(
     means only the most recent items are included here
     (``evidence_total_items`` has the real count) — a lead confirmed earlier
     in a long session may not appear. Stopping a peer or an ancestor is
-    still allowed, but their evidence is withheld since their
-    session is not yours to read.
+    allowed unless the host limits stops to your own descendants, but
+    their evidence is withheld since their session is not yours to read.
 
     Two flags say whether the evidence is final. ``evidence_writes_final``
     is true only when the turn settled and the target cannot be woken into
@@ -1103,13 +1169,9 @@ async def stop_agent(
             ensure_ascii=False,
             default=str,
         )
-    _, statuses, names, _ = await coordinator.graph_snapshot()
-    if target_agent_id not in statuses:
-        return json.dumps(
-            {"success": False, "error": f"Unknown agent_id: {target_agent_id}"},
-            ensure_ascii=False,
-            default=str,
-        )
+    parent_of, statuses, names, _ = await coordinator.graph_snapshot()
+    if refusal := _stop_target_refusal(inner, parent_of, statuses, target_agent_id, me):
+        return refusal
 
     current_status = statuses[target_agent_id]
     if current_status not in ACTIVE_STATUSES:

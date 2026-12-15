@@ -87,6 +87,7 @@ from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import set_scan_id, setup_scan_logging
+from strix.tools.agents_graph.tools import FINISH_PRECHECK_KEY, STOP_DESCENDANTS_ONLY_KEY
 from strix.tools.auth.tool import HOST_RELOGIN_KEY
 from strix.tools.exploitation.browser_proof import BROWSER_XSS_PROOF_KEY
 from strix.tools.finish.tool import finish_scan
@@ -566,6 +567,8 @@ async def _run_scan(
     browser_xss_proof: Any = None,
     host_relogin: Any = None,
     tier_models: TierModels | None = None,
+    finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
+    stop_descendants_only: bool = False,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
 
@@ -1086,6 +1089,9 @@ async def _run_scan(
             BROWSER_XSS_PROOF_KEY: browser_xss_proof,
             # Recon's host login; request_host_relogin refuses without it.
             HOST_RELOGIN_KEY: host_relogin,
+            # Recon's check before a subagent may finish; agent_finish refuses while it objects.
+            FINISH_PRECHECK_KEY: finish_precheck,
+            STOP_DESCENDANTS_ONLY_KEY: stop_descendants_only,
         }
 
         root_session = open_agent_session(root_id, agents_db)
@@ -1789,6 +1795,8 @@ async def run_recon_scan(
     browser_xss_proof: Any = None,
     host_relogin: Any = None,
     tier_models: TierModels | None = None,
+    finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
+    stop_descendants_only: bool = False,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1835,6 +1843,11 @@ async def run_recon_scan(
     ``tier_models`` names the model (and optionally the reasoning effort) for each child tier
     under ``STRIX_CHILD_MODEL_TIER``. A tier it names no model for runs on the run-wide model,
     with a warning.
+    ``finish_precheck`` is awaited with a subagent's id when it calls ``agent_finish``. Text it
+    returns refuses the finish and is shown to the agent; ``None`` lets it finish. An exception
+    refuses too. Unset, ``agent_finish`` is unchanged.
+    ``stop_descendants_only`` makes ``stop_agent`` refuse a target that is not the caller's own
+    descendant, so a specialist cannot end a sibling's or an ancestor's work.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1877,4 +1890,6 @@ async def run_recon_scan(
         browser_xss_proof=browser_xss_proof,
         host_relogin=host_relogin,
         tier_models=tier_models,
+        finish_precheck=finish_precheck,
+        stop_descendants_only=stop_descendants_only,
     )
