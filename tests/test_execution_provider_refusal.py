@@ -269,19 +269,26 @@ async def test_an_interactive_child_stopped_at_the_cap_cannot_be_revived(
     session = await _child_session(tmp_path, coordinator)
     sent = _streams(monkeypatch, _Stream(_usage_policy()))
 
-    loop = execution.run_agent_loop(
-        agent=MagicMock(),
-        initial_input=[],
-        run_config=MagicMock(),
-        context={"parent_id": "root"},
-        max_turns=5,
-        coordinator=coordinator,
-        agent_id="child",
-        interactive=True,
-        session=session,
+    loop = asyncio.create_task(
+        execution.run_agent_loop(
+            agent=MagicMock(),
+            initial_input=[],
+            run_config=MagicMock(),
+            context={"parent_id": "root"},
+            max_turns=5,
+            coordinator=coordinator,
+            agent_id="child",
+            interactive=True,
+            session=session,
+        )
     )
-    await asyncio.wait_for(loop, 5)
+    # The loop swallows a cancel and returns, so it must end on its own, not on a timeout.
+    done, _ = await asyncio.wait({loop}, timeout=2)
+    if not done:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
 
+    assert loop in done
     assert len(sent) == 1
     assert coordinator.statuses["child"] == "stopped"
     session.close()
