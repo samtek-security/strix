@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -17,6 +16,7 @@ from strix.tools.exploitation import tool as exploitation
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
 REASONS = ("encoded_output", "waf_block_page")
 
@@ -67,7 +67,12 @@ def _keys(run: SimpleNamespace, *keys: dict[str, str]) -> None:
 
 
 def _key(reason: str, technique: str = "reflected", stack: str = "fw:react") -> dict[str, str]:
-    return {"class_key": "xss", "technique": technique, "stack_fingerprint": stack, "fp_reason": reason}
+    return {
+        "class_key": "xss",
+        "technique": technique,
+        "stack_fingerprint": stack,
+        "fp_reason": reason,
+    }
 
 
 async def _invoke(tool: Any, args: dict[str, Any], agent_id: str = "xss-agent") -> dict[str, Any]:
@@ -91,13 +96,24 @@ async def _stack(tokens: list[str]) -> dict[str, Any]:
 
 
 def _lead(item_id: str, **extra: Any) -> dict[str, Any]:
-    return {"item_id": item_id, "status": "lead", "reason": "reflected only", "cwe": "CWE-79", **extra}
+    return {
+        "item_id": item_id,
+        "status": "lead",
+        "reason": "reflected only",
+        "cwe": "CWE-79",
+        **extra,
+    }
 
 
-async def test_queue_finding_checks_the_technique_against_the_callers_class(run: SimpleNamespace) -> None:
+@pytest.mark.usefixtures("run")
+async def test_queue_finding_checks_the_technique_against_the_callers_class() -> None:
     item_id = await _queued("reflected")
     assert exploitation._queue[item_id]["technique"] == "reflected"
-    for technique, agent in (("union", "xss-agent"), ("portal_trick", "xss-agent"), ("reflected", "root")):
+    for technique, agent in (
+        ("union", "xss-agent"),
+        ("portal_trick", "xss-agent"),
+        ("reflected", "root"),
+    ):
         out = await _invoke(
             exploitation.queue_finding,
             {"title": "t", "guard_evidence": "g", "minimal_witness": "w", "technique": technique},
@@ -115,9 +131,13 @@ async def test_a_matching_lead_is_held_until_rebutted(run: SimpleNamespace) -> N
     held = await _invoke(exploitation.promote_finding, _lead(item_id))
     assert held["held"] is True and held["retriable"] is True
     assert [k["fp_reason"] for k in held["earlier"]] == ["waf_block_page", "encoded_output"]
-    assert exploitation._queue[item_id]["status"] == "queued" and not run.state.vulnerability_reports
+    assert (
+        exploitation._queue[item_id]["status"] == "queued" and not run.state.vulnerability_reports
+    )
 
-    filed = await _invoke(exploitation.promote_finding, _lead(item_id, fp_rebuttal="the script ran"))
+    filed = await _invoke(
+        exploitation.promote_finding, _lead(item_id, fp_rebuttal="the script ran")
+    )
     assert filed["success"] and filed["verdict"] == "lead"
     item = exploitation._queue[item_id]
     assert item["held_for"] == ["encoded_output", "waf_block_page"]
@@ -126,7 +146,9 @@ async def test_a_matching_lead_is_held_until_rebutted(run: SimpleNamespace) -> N
     assert exploitation.held_repeats() == {"held": 1, "false_positive": 0, "rebutted": 1}
 
 
-async def test_a_held_lead_resolved_false_positive_records_every_matched_reason(run: SimpleNamespace) -> None:
+async def test_a_held_lead_resolved_false_positive_records_every_matched_reason(
+    run: SimpleNamespace,
+) -> None:
     _keys(run, _key("waf_block_page"), _key("encoded_output"))
     await _stack(["fw:react"])
     item_id = await _queued()
@@ -134,11 +156,19 @@ async def test_a_held_lead_resolved_false_positive_records_every_matched_reason(
 
     out = await _invoke(
         exploitation.promote_finding,
-        {"item_id": item_id, "status": "false_positive", "reason": "block page", "fp_reason": "waf_block_page"},
+        {
+            "item_id": item_id,
+            "status": "false_positive",
+            "reason": "block page",
+            "fp_reason": "waf_block_page",
+        },
     )
     assert out["success"] and out["fp_reason"] == "waf_block_page"
     item = exploitation._queue[item_id]
-    assert item["status"] == "false_positive" and item["held_for"] == ["encoded_output", "waf_block_page"]
+    assert item["status"] == "false_positive" and item["held_for"] == [
+        "encoded_output",
+        "waf_block_page",
+    ]
     on_disk = json.loads(exploitation._queue_path.read_text())[item_id]
     assert on_disk["fp_reason"] == "waf_block_page" and on_disk["technique"] == "reflected"
     assert exploitation.held_repeats() == {"held": 1, "false_positive": 1, "rebutted": 0}
@@ -158,13 +188,15 @@ async def test_nothing_is_held_without_a_full_match(run: SimpleNamespace, case: 
     assert "held_for" not in exploitation._queue[item_id]
 
 
-async def test_an_exploited_claim_is_never_held(run: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_exploited_claim_is_never_held(
+    run: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _keys(run, _key("waf_block_page"))
     await _stack(["fw:react"])
     item_id = await _queued()
     reached: list[str] = []
 
-    async def promote(ctx: Any, item: dict[str, Any], iid: str, **_: Any) -> str:
+    async def promote(_ctx: Any, _item: dict[str, Any], iid: str, **_: Any) -> str:
         reached.append(iid)
         return json.dumps({"success": True, "verdict": "exploited"})
 
@@ -176,34 +208,47 @@ async def test_an_exploited_claim_is_never_held(run: SimpleNamespace, monkeypatc
     assert out["verdict"] == "exploited" and reached == [item_id]
 
 
-async def test_a_structured_false_positive_takes_a_missing_technique_and_refuses_bad_values(
-    run: SimpleNamespace,
-) -> None:
+@pytest.mark.usefixtures("run")
+async def test_a_structured_false_positive_takes_a_missing_technique_and_refuses_bad_values() -> (
+    None
+):
     item_id = await _queued(None)
     base = {"item_id": item_id, "status": "false_positive", "reason": "encoded"}
-    for bad in ({"fp_reason": "looked_fine"}, {"fp_reason": "encoded_output", "technique": "union"},
-                {"technique": "reflected"}):
+    for bad in (
+        {"fp_reason": "looked_fine"},
+        {"fp_reason": "encoded_output", "technique": "union"},
+        {"technique": "reflected"},
+    ):
         out = await _invoke(exploitation.promote_finding, {**base, **bad})
         assert out["success"] is False and out["retriable"] is True, bad
         assert exploitation._queue[item_id]["status"] == "queued"
-    out = await _invoke(exploitation.promote_finding, {**base, "fp_reason": "encoded_output", "technique": "dom"})
+    out = await _invoke(
+        exploitation.promote_finding, {**base, "fp_reason": "encoded_output", "technique": "dom"}
+    )
     assert out["success"]
     assert exploitation._queue[item_id]["technique"] == "dom"
 
 
-async def test_a_queued_technique_is_not_replaced(run: SimpleNamespace) -> None:
+@pytest.mark.usefixtures("run")
+async def test_a_queued_technique_is_not_replaced() -> None:
     item_id = await _queued("reflected")
     out = await _invoke(
         exploitation.promote_finding,
-        {"item_id": item_id, "status": "false_positive", "reason": "r", "fp_reason": "encoded_output",
-         "technique": "dom"},
+        {
+            "item_id": item_id,
+            "status": "false_positive",
+            "reason": "r",
+            "fp_reason": "encoded_output",
+            "technique": "dom",
+        },
     )
     assert out["success"] is False and exploitation._queue[item_id]["technique"] == "reflected"
 
 
+@pytest.mark.usefixtures("run")
 @pytest.mark.parametrize("failure", ["unset path", "failed write"])
 async def test_a_structured_verdict_that_is_not_saved_leaves_the_item_queued(
-    run: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
+    monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     item_id = await _queued()
     before = dict(exploitation._queue[item_id])
@@ -214,7 +259,12 @@ async def test_a_structured_verdict_that_is_not_saved_leaves_the_item_queued(
         monkeypatch.setattr(exploitation, "_persist", lambda: False)
     out = await _invoke(
         exploitation.promote_finding,
-        {"item_id": item_id, "status": "false_positive", "reason": "r", "fp_reason": "encoded_output"},
+        {
+            "item_id": item_id,
+            "status": "false_positive",
+            "reason": "r",
+            "fp_reason": "encoded_output",
+        },
     )
     assert out["success"] is False and out["retriable"] is True
     assert exploitation._queue[item_id] == before
@@ -222,10 +272,12 @@ async def test_a_structured_verdict_that_is_not_saved_leaves_the_item_queued(
         assert exploitation._queue_path.read_text() == on_disk
 
 
-async def test_a_plain_false_positive_is_unchanged(run: SimpleNamespace) -> None:
+@pytest.mark.usefixtures("run")
+async def test_a_plain_false_positive_is_unchanged() -> None:
     item_id = await _queued()
     out = await _invoke(
-        exploitation.promote_finding, {"item_id": item_id, "status": "false_positive", "reason": "r"}
+        exploitation.promote_finding,
+        {"item_id": item_id, "status": "false_positive", "reason": "r"},
     )
     assert out == {"success": True, "verdict": "false_positive", "pending": 0}
     assert "fp_reason" not in exploitation._queue[item_id]
