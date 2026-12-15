@@ -190,6 +190,16 @@ def test_disabling_strict_leaves_shared_tools_untouched() -> None:
         ("finish_pr_review", '{"success": true, "review_completed": true}', True),
         ("finish_pr_review", '{"success": false, "error": "agents_still_active"}', False),
         ("finish_scan", '{"success": true, "scan_completed": true}', True),
+        ("finish_scan", '{"success": true, "phase_completed": true}', False),
+        ("finish_phase", '{"success": true, "phase_completed": true}', True),
+        (
+            "finish_phase",
+            '{"success": false, "phase_completed": false, "error": "no_summary"}',
+            False,
+        ),
+        ("finish_phase", '{"success": true}', False),
+        ("finish_phase", '{"success": true, "scan_completed": true}', False),
+        ("finish_phase", '{"success": true, "review_completed": true}', False),
         ("think", '{"success": true, "review_completed": true}', False),
     ],
 )
