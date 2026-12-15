@@ -61,12 +61,18 @@ class _Endpoint:
         # connections gets them however the event loop schedules the requests.
         self._hold_until = hold_until_connections
         self._opened = asyncio.Event()
+        self._unanswered_seen = asyncio.Event()
         self.connections = 0
         self.requests = 0
         self.unanswered = 0
         self.url = ""
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
+
+    async def saw_unanswered(self) -> None:
+        """Returns once the endpoint has read a request it will not answer. The client can give up
+        before a loaded endpoint gets to it, so a count checked straight after the timeout races."""
+        await asyncio.wait_for(self._unanswered_seen.wait(), 10)
 
     async def __aenter__(self) -> Self:
         self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
@@ -102,6 +108,7 @@ class _Endpoint:
                 await self._opened.wait()
                 if not self.answers(conn, nth):
                     self.unanswered += 1
+                    self._unanswered_seen.set()
                     await reader.read()  # until the client gives up and closes
                     return
                 writer.write(
@@ -186,6 +193,7 @@ async def test_a_stalled_request_fails_fast_and_the_next_one_gets_a_fresh_connec
         # Ended by the bound, well before the 10 s outer wait would have.
         assert _STALL_BOUND <= time.monotonic() - started < 5
         assert isinstance(caught.__cause__ or caught, httpx.ReadTimeout)
+        await endpoint.saw_unanswered()
         # Never sent again here: the caller's spend accounting decides on a resend.
         assert (endpoint.requests, endpoint.unanswered) == (2, 1)
         assert await asyncio.wait_for(_ask(client), 10) == "ok"
@@ -202,6 +210,7 @@ async def test_after_a_stall_no_request_lands_on_the_other_dead_connections() ->
         await _stall(client, transport)
         # Unbounded now, so a request on the other dead connection would hang to the outer wait.
         assert await asyncio.wait_for(_ask(client), 10) == "ok"
+        await endpoint.saw_unanswered()
         assert (endpoint.connections, endpoint.unanswered) == (3, 1)
 
 
