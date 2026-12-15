@@ -240,6 +240,25 @@ async def test_a_stop_while_parked_stands(
     session.close()
 
 
+async def test_a_child_stopped_during_its_refused_turn_is_not_reported_parked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+
+    async def stop() -> None:
+        await coordinator.request_stop("child")
+
+    sent = _streams(monkeypatch, _Stream(_usage_policy()), _Stream(_usage_policy(), on_done=stop))
+
+    assert await asyncio.wait_for(_cycle(coordinator, "child", session), 5) is None
+
+    assert len(sent) == 2
+    assert coordinator.statuses["child"] == "stopped"
+    assert _notices(coordinator) == []
+    session.close()
+
+
 _SAVED_REFUSAL = {
     "role": "assistant",
     "type": "message",
