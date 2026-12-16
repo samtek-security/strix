@@ -30,6 +30,7 @@ from strix.config import codex
 from strix.core.agents import TERMINAL_STATUSES, AgentRuntime
 from strix.core.handoff import agent_handoff, render_handoff
 from strix.core.hooks import (
+    CYCLE_TURNS_USED_KEY,
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
     BudgetExceededError,
@@ -1407,6 +1408,15 @@ async def _run_until_lifecycle(  # noqa: PLR0912
         )
 
 
+def _turns_spent(stream: Any, allowance: int) -> int:
+    """Turns a failed pass used. A resumed stream carries its run's count, so this is the
+    pass's total; a turn the model refused or the stream broke in counts, since it started."""
+    turn = getattr(stream, "current_turn", 0)
+    if type(turn) is not int:
+        return 0
+    return min(max(turn, 0), max(allowance, 0))
+
+
 async def _exhausted_recovery(
     coordinator: AgentCoordinator,
     agent_id: str,
@@ -1552,10 +1562,13 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     image_strips = 0
     compactions = 0
     model_retries = 0
+    # One turn allowance for the whole cycle: a retry gets only the turns earlier passes left.
+    turns_used = 0
     request_log.set_retry_attempt(0)
     while True:
         stream: Any = None
         pre_run_items: list[Any] = []
+        turns_left = max_turns - turns_used
         # Before any pre-stream work (which can itself write to the session via
         # compaction) touches this cycle, so a stop landing right here is never
         # read back as "settled" from the previous cycle's signal.
@@ -1602,12 +1615,13 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 raise coordinator.fatal_error  # noqa: TRY301
             if coordinator.shutdown_requested:
                 raise asyncio.CancelledError  # noqa: TRY301
+            context[CYCLE_TURNS_USED_KEY] = turns_used
             stream = Runner.run_streamed(
                 agent,
                 input=input_data,
                 run_config=_with_image_scrub(run_config, context),
                 context=context,
-                max_turns=max_turns,
+                max_turns=turns_left,
                 session=session,
                 hooks=hooks,
             )
@@ -1710,6 +1724,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             await coordinator.mark_turn_settled(agent_id)
             raise
         except Exception as exc:
+            turns_used += _turns_spent(stream, turns_left)
+            # Every recovery below exists to run another turn, and some cost money first (the
+            # forced compaction's summary) or wake the parent (a refusal park). With no turns
+            # left none of them starts: the error takes the failure path as it is.
+            turns_remain = turns_used < max_turns
             if coordinator.shutdown_requested:
                 # None of the recovery below is worth running once teardown has
                 # started: image-strip recovery mutates the resumable session, and
@@ -1720,7 +1739,12 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 # counting on being left alone.
                 await coordinator.mark_turn_settled(agent_id)
                 raise asyncio.CancelledError from None
-            if image_strips < 3 and session is not None and _is_image_rejection(exc):
+            if (
+                turns_remain
+                and image_strips < 3
+                and session is not None
+                and _is_image_rejection(exc)
+            ):
                 try:
                     stripped = await strip_all_images_from_session(session)
                 except Exception:
@@ -1744,7 +1768,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     input_data = []
                     continue
             if (
-                compactions < _MAX_COMPACTIONS_PER_CYCLE
+                turns_remain
+                and compactions < _MAX_COMPACTIONS_PER_CYCLE
                 and session is not None
                 and is_context_overflow(exc)
             ):
@@ -1797,7 +1822,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             agent_id,
                         )
                 under_cap = (
-                    streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
+                    turns_remain
+                    and streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
                     and total < _MAX_LIFETIME_PROVIDER_REFUSALS
                 )
                 replay = not isinstance(exc, GatewayRefusalError)
@@ -1836,7 +1862,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     if await _agent_status(coordinator, agent_id) != "waiting":
                         # Stopped while parked, by its parent or the scan; that stop stands.
                         return None
-            if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
+            if (
+                turns_remain
+                and model_retries < _MAX_TRANSIENT_MODEL_RETRIES
+                and _is_transient_model_error(exc)
+            ):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)
                 logger.warning(
