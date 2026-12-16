@@ -217,7 +217,9 @@ async def test_only_a_proved_answer_with_its_capture_is_kept_as_proof(
     assert ct.client_trust_proof_gate(queued, _ACCEPTED)[0] == "lead"
 
 
-@pytest.mark.parametrize("message", ["token=abc123 was rejected", "<html>body</html>", "X" * 65])
+@pytest.mark.parametrize(
+    "message", ["token=abc123 was rejected", "<html>body</html>", "abc123secret"]
+)
 async def test_a_host_refusal_shows_only_a_reason_code(queued: dict, message: str) -> None:
     out = await _prove(_Host(error=ValueError(message)))
     assert out["error"].endswith("host_refused")
@@ -375,3 +377,45 @@ async def test_a_browser_proof_is_not_prepared_on_a_client_trust_item(queued: di
     assert out["success"] is False
     assert "client-trust proof" in out["error"]
     assert "browser_proof" not in queued
+
+
+_LEAK = "leakedsecret42"
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        _Host(error=ValueError(_LEAK)),
+        _Host(error=RuntimeError(_LEAK)),
+        _Host(_proved(outcome="inconclusive", reason=_LEAK)),
+        _Host(_proved(reason=_LEAK)),
+        *(_Host(_proved(**{key: f"gw-0123456789ab-{_LEAK}"})) for key in ct._RECORD_KEYS[2:]),
+        *(
+            _Host(_proved(outcome="refused", reason="refused_by_host", **{key: _LEAK}))
+            for key in ct._RECORD_KEYS[2:]
+        ),
+    ],
+)
+async def test_no_host_text_reaches_the_agent_the_queue_or_the_report(
+    queued: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: _Host
+) -> None:
+    # Every place the host's answer or error can surface: the tool's answer, the item's record,
+    # the saved queue and a promotion's outcome and PoC text.
+    seen: dict[str, Any] = {}
+
+    async def fake_promote(*_args: Any, **kwargs: Any) -> str:
+        seen.update(kwargs)
+        return json.dumps({"success": True, "verdict": "exploited"})
+
+    monkeypatch.setattr(ex, "_promote_exploited", fake_promote)
+    tool = ct.prove_client_trust
+    answer = await tool.on_invoke_tool(_ctx(host, tool.name), json.dumps(_ARGS))
+    promoted = await _promote(None)
+    surfaces = [
+        answer,
+        json.dumps(queued.get("client_trust_proof")),
+        (tmp_path / "exploitation_queue.json").read_text(encoding="utf-8"),
+        json.dumps(promoted),
+        json.dumps(seen, default=str),
+    ]
+    assert all(_LEAK not in text for text in surfaces)
