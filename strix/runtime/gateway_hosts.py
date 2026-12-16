@@ -17,8 +17,8 @@ import stat
 
 ENV = "RECON_GATEWAY_HOSTS_FILE"
 MAX_ENTRIES = 64
-# Cloud metadata endpoints outside link-local space, and NAT64 prefixes, which can carry any IPv4
-# address (a link-local one included) inside an IPv6 one.
+# Cloud metadata endpoints outside link-local space. NAT64 prefixes, which can carry a link-local
+# IPv4 address inside an IPv6 one, fall in ::/8 and are refused as reserved.
 _REFUSED = tuple(
     ipaddress.ip_network(n)
     for n in (
@@ -26,8 +26,6 @@ _REFUSED = tuple(
         "fd20:ce::254/128",  # Google, IPv6
         "100.100.100.200/32",  # Alibaba
         "192.0.0.192/32",  # Oracle
-        "64:ff9b::/96",
-        "64:ff9b:1::/48",
     )
 )
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
