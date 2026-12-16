@@ -506,6 +506,10 @@ class AgentCoordinator:
                 return f"{validates} already has a live validator ({other})."
         return None
 
+    def _validates_locked(self, agent_id: str) -> str | None:
+        meta = self.metadata.get(agent_id)
+        return meta.get("validates") if isinstance(meta, dict) else None
+
     def _child_tier_locked(
         self, agent_id: str, parent_id: str | None, requested: str | None
     ) -> Tier | None:
@@ -949,7 +953,7 @@ class AgentCoordinator:
                     return False
                 if self._admission_error_locked(
                     parent, exclude=target_agent_id, allow_completed_parent=from_user
-                ):
+                ) or self._validator_error_locked(parent, self._validates_locked(target_agent_id)):
                     return False
                 grandparent = self.parent_of.get(parent)
                 if (
