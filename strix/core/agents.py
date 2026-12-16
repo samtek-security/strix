@@ -484,9 +484,7 @@ class AgentCoordinator:
             if key:
                 self.metadata[agent_id]["class_key"] = key
             if validates:
-                # Set before the child's first turn, so a budget gate reading it never sees an
-                # untagged validator.
-                self.metadata[agent_id]["validates"] = validates
+                self._hand_candidate_locked(agent_id, validates)
             granted = self._child_tier_locked(agent_id, parent_id, tier)
             if granted:
                 self.metadata[agent_id]["tier"] = granted
@@ -495,7 +493,7 @@ class AgentCoordinator:
 
     def _validator_error_locked(self, parent_id: str, validates: str | None) -> str | None:
         """A host exempts a validator from its discovery stop, so only the root assigns one, and a
-        candidate has at most one live validator at a time."""
+        candidate is handed on only once its holder has ended."""
         if not validates:
             return None
         if self.parent_of.get(parent_id, "") is not None:
@@ -506,9 +504,15 @@ class AgentCoordinator:
                 return f"{validates} already has a live validator ({other})."
         return None
 
-    def _validates_locked(self, agent_id: str) -> str | None:
-        meta = self.metadata.get(agent_id)
-        return meta.get("validates") if isinstance(meta, dict) else None
+    def _hand_candidate_locked(self, agent_id: str, validates: str) -> None:
+        """The only place a validator tag is written: ``agent_id`` now holds the reserve for
+        ``validates``. An earlier holder loses its tag, so however it is revived later (a wake-up,
+        a stop undone by unread mail) it runs as an ordinary agent. Set before the child's first
+        turn, so a budget gate reading it never sees an untagged validator."""
+        for meta in self.metadata.values():
+            if isinstance(meta, dict) and meta.get("validates") == validates:
+                del meta["validates"]
+        self.metadata[agent_id]["validates"] = validates
 
     def _child_tier_locked(
         self, agent_id: str, parent_id: str | None, requested: str | None
@@ -953,7 +957,7 @@ class AgentCoordinator:
                     return False
                 if self._admission_error_locked(
                     parent, exclude=target_agent_id, allow_completed_parent=from_user
-                ) or self._validator_error_locked(parent, self._validates_locked(target_agent_id)):
+                ):
                     return False
                 grandparent = self.parent_of.get(parent)
                 if (

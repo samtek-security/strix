@@ -189,23 +189,16 @@ async def test_a_candidate_gets_a_new_validator_once_its_last_one_has_ended() ->
     assert await _validator(coordinator, "v2", "root") is None
 
 
-@pytest.mark.parametrize(("replaced", "woken"), [(True, False), (False, True)])
-async def test_an_ended_validator_is_not_woken_beside_its_replacement(
-    replaced: bool, woken: bool
-) -> None:
+async def test_a_replaced_validator_revived_by_any_path_holds_no_reserve() -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     assert await _validator(coordinator, "v1", "root") is None
     coordinator.statuses["v1"] = "stopped"
-    runtime = coordinator.runtimes["v1"]
-    runtime.resumable = True
-    runtime.task = asyncio.create_task(asyncio.sleep(5))
-    if replaced:
-        assert await _validator(coordinator, "v2", "root") is None
-    try:
-        sent = await coordinator.send("v1", {"from": "user", "content": "go on"})
-    finally:
-        runtime.task.cancel()
+    assert await _validator(coordinator, "v2", "root") is None
+    coordinator.statuses["v1"] = "waiting"  # a wake-up, or a stop undone by unread mail
 
-    assert sent is woken
-    assert (coordinator.statuses["v1"] != "stopped") is woken
+    holders = [a for a, m in coordinator.metadata.items() if m.get(agents_graph.VALIDATES_TAG)]
+    assert holders == ["v2"]
+    assert (
+        await _validator(coordinator, "v3", "root") == "q-0007 already has a live validator (v2)."
+    )
