@@ -26,9 +26,10 @@ _RESPONSE = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r
 
 
 def target_of(request_line: str) -> dict[str, object]:
-    """Scheme, host and port of a proxy request line; ``invalid`` for anything else."""
+    """Scheme, host and port of a proxy request line; ``invalid`` for anything else. A line cut at
+    the read limit has lost its version and the end of its URL, never the authority before them."""
     parts = request_line.split(" ")
-    if len(parts) != 3:
+    if len(parts) not in (2, 3):
         return {"scheme": "invalid"}
     method, target = parts[0].upper(), parts[1]
     if method == "CONNECT":
@@ -65,17 +66,22 @@ class Recorder:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            head = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout=10)
-            line = head[:_HEAD_LIMIT].decode("ascii", "replace").strip()
+            head = b""
+            # Only the request line's start matters, so a long URL is read up to the limit, not
+            # refused: it is a refusal like any other.
+            async with asyncio.timeout(10):
+                while b"\r\n" not in head and len(head) < _HEAD_LIMIT:
+                    chunk = await reader.read(_HEAD_LIMIT - len(head))
+                    if not chunk:
+                        break
+                    head += chunk
+            if not head:
+                return
+            line = head.split(b"\r\n", 1)[0].decode("ascii", "replace").strip()
             self.record(target_of(line))
             writer.write(_RESPONSE)
             await writer.drain()
-        except (
-            TimeoutError,
-            asyncio.IncompleteReadError,
-            asyncio.LimitOverrunError,
-            ConnectionError,
-        ):
+        except (TimeoutError, ConnectionError):
             pass
         finally:
             writer.close()

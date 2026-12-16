@@ -21,6 +21,7 @@ from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
 from strix.config import load_settings
+from strix.runtime import browser_scope
 from strix.runtime.auth_preflight import purge_auth_state
 from strix.runtime.backends import (
     backend_supports_bind_mounts,
@@ -48,6 +49,12 @@ _CONTAINER_CAIDO_PORT = 48080
 
 
 _SESSION_CACHE: dict[str, dict[str, Any]] = {}
+
+# What each sandbox's browser refusal listener recorded, read as the sandbox is torn down, so the
+# record outlives whichever path tore it down. The engine takes it with take_browser_refusals().
+_BROWSER_REFUSALS: dict[str, bytes] = {}
+_BROWSER_REFUSALS_KEPT = 64
+_BROWSER_REFUSALS_READ_S = 30.0
 
 # Manifest root inside the container; entry keys hang off this path.
 _WORKSPACE_ROOT = "/workspace"
@@ -784,6 +791,29 @@ async def _discard_session(client: Any, session: Any) -> None:
         logger.warning("Discarding a half-started sandbox session failed", exc_info=True)
 
 
+async def _keep_browser_refusals(scan_id: str, client: Any, session: Any) -> None:
+    reader = getattr(client, "browser_refusals", None)
+    if reader is None:
+        return
+    try:
+        record = await asyncio.wait_for(reader(session), _BROWSER_REFUSALS_READ_S)
+    except Exception:  # noqa: BLE001 - a lost record must never stop the teardown
+        logger.warning("cleanup(%s): browser refusal record not read", scan_id, exc_info=True)
+        return
+    if not record:
+        return
+    # A retried scan tears down more than one sandbox; each record is bounded where it is read.
+    kept = _BROWSER_REFUSALS.pop(scan_id, b"")
+    _BROWSER_REFUSALS[scan_id] = (kept + record)[-2 * browser_scope.RECORD_READ_LIMIT :]
+    while len(_BROWSER_REFUSALS) > _BROWSER_REFUSALS_KEPT:
+        del _BROWSER_REFUSALS[next(iter(_BROWSER_REFUSALS))]
+
+
+def take_browser_refusals(scan_id: str) -> bytes:
+    """The refusal records of ``scan_id``'s torn-down sandboxes, once; b"" when there are none."""
+    return _BROWSER_REFUSALS.pop(scan_id, b"")
+
+
 async def cleanup(scan_id: str) -> None:
     """Tear down ``scan_id``'s container and drop its cache entry.
 
@@ -820,6 +850,8 @@ async def cleanup(scan_id: str) -> None:
                 logger.debug("cleanup(%s): purge_auth_state raised", scan_id, exc_info=True)
 
         client = bundle["client"]
+        if session is not None and not pending:
+            await _keep_browser_refusals(scan_id, client, session)
         try:
             await client.delete(bundle["session"])
             logger.info("Cleaned up sandbox session for scan %s", scan_id)

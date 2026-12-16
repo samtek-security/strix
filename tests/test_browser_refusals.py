@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from strix.runtime import session_manager
 from strix.runtime.browser_scope import RECORD_READ_LIMIT, read_record_command
 
 
@@ -66,6 +67,8 @@ def test_requests_are_refused_and_recorded(tmp_path: Path) -> None:
         for request in (
             b"CONNECT evil.test:443 HTTP/1.1\r\n\r\n",
             b"GET http://evil.test/p?k=v HTTP/1.1\r\nHost: evil.test\r\n\r\n",
+            # A request line past the read limit is cut there and still refused and recorded.
+            b"GET http://long.test:8080/" + b"a" * 20000 + b"?k=v HTTP/1.1\r\n\r\n",
         ):
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
             writer.write(request)
@@ -82,8 +85,28 @@ def test_requests_are_refused_and_recorded(tmp_path: Path) -> None:
     assert [(x["outcome"], x["scheme"], x["host"], x.get("port")) for x in lines] == [
         ("refused", "connect", "evil.test", 443),
         ("refused", "http", "evil.test", None),
+        ("refused", "http", "long.test", 8080),
     ]
     assert "k=v" not in record.read_text()
+
+
+def test_a_connection_that_sends_nothing_records_nothing(tmp_path: Path) -> None:
+    listener = _listener()
+    record = tmp_path / "refusals.jsonl"
+
+    async def run() -> None:
+        recorder = listener.Recorder(str(record))
+        server = await asyncio.start_server(recorder.handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        _reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.close()
+        await writer.wait_closed()
+        await asyncio.sleep(0.2)
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(run())
+    assert not record.exists()
 
 
 def test_the_record_file_stops_growing_at_its_cap(
@@ -121,3 +144,64 @@ def test_reading_a_record_is_bounded_and_takes_only_a_regular_file(
         read_record_command(str(path)), capture_output=True, timeout=30, check=False
     )
     assert done.stdout == expected
+
+
+class _RecordingClient:
+    def __init__(self, record: bytes | BaseException) -> None:
+        self.record, self.deleted = record, False
+
+    async def browser_refusals(self, _session: object) -> bytes:
+        assert not self.deleted, "the record has to be read before the sandbox goes"
+        if isinstance(self.record, BaseException):
+            raise self.record
+        return self.record
+
+    async def delete(self, _session: object) -> None:
+        self.deleted = True
+
+
+@pytest.mark.asyncio
+async def test_teardown_keeps_the_record_for_whoever_tears_the_sandbox_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    for record in (b'{"a": 1}\n', b'{"b": 2}\n'):
+        client = _RecordingClient(record)
+        session_manager._SESSION_CACHE["scan-1"] = {"client": client, "session": object()}
+        await session_manager.cleanup("scan-1")
+        assert client.deleted
+    # A retried scan's sandboxes add up; taking the record empties it.
+    assert session_manager.take_browser_refusals("scan-1") == b'{"a": 1}\n{"b": 2}\n'
+    assert session_manager.take_browser_refusals("scan-1") == b""
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_cannot_be_read_never_stops_the_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS_READ_S", 0.05)
+
+    class _Hangs(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            await asyncio.sleep(60)
+            return b""
+
+    for client in (_RecordingClient(RuntimeError("exec failed")), _Hangs(b"")):
+        session_manager._SESSION_CACHE["scan-2"] = {"client": client, "session": object()}
+        await asyncio.wait_for(session_manager.cleanup("scan-2"), 5)
+        assert client.deleted
+    assert session_manager.take_browser_refusals("scan-2") == b""
+
+
+@pytest.mark.asyncio
+async def test_kept_records_are_bounded_in_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    for i in range(session_manager._BROWSER_REFUSALS_KEPT + 3):
+        session_manager._SESSION_CACHE[f"s{i}"] = {
+            "client": _RecordingClient(b"x\n"),
+            "session": object(),
+        }
+        await session_manager.cleanup(f"s{i}")
+    assert len(session_manager._BROWSER_REFUSALS) == session_manager._BROWSER_REFUSALS_KEPT
+    assert session_manager.take_browser_refusals("s0") == b""
