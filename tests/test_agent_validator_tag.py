@@ -144,3 +144,46 @@ async def test_the_tag_is_in_the_childs_metadata_before_its_first_turn(
 
 def test_the_sub_agent_share_is_published() -> None:
     assert hooks.SUBAGENT_BUDGET_FRACTION == hooks._SUBAGENT_BUDGET_RESERVE
+
+
+async def _validator(coordinator: AgentCoordinator, agent_id: str, parent: str) -> str | None:
+    return await coordinator.register_specialist(
+        agent_id,
+        "SQLi Validator",
+        parent,
+        task="t",
+        skills=[],
+        class_key="sqli",
+        validates="q-0007",
+    )
+
+
+async def test_only_the_root_can_create_a_validator() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("spec", "SQLi Specialist", parent_id="root")
+
+    error = await _validator(coordinator, "v1", "spec")
+
+    assert error == "Only the root agent can create a validator."
+    assert "v1" not in coordinator.metadata
+
+
+async def test_concurrent_requests_admit_one_validator_per_candidate() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+
+    errors = await asyncio.gather(*(_validator(coordinator, f"v{n}", "root") for n in range(4)))
+
+    assert errors.count(None) == 1
+    tagged = [a for a, m in coordinator.metadata.items() if m.get(agents_graph.VALIDATES_TAG)]
+    assert len(tagged) == 1
+
+
+async def test_a_candidate_gets_a_new_validator_once_its_last_one_has_ended() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    assert await _validator(coordinator, "v1", "root") is None
+    coordinator.statuses["v1"] = "stopped"
+
+    assert await _validator(coordinator, "v2", "root") is None

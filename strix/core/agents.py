@@ -470,7 +470,9 @@ class AgentCoordinator:
         validates: str | None = None,
     ) -> str | None:
         async with self._lock:
-            error = self._admission_error_locked(parent_id)
+            error = self._admission_error_locked(parent_id) or self._validator_error_locked(
+                parent_id, validates
+            )
             if error:
                 return error
             self.statuses[agent_id] = "running"
@@ -489,6 +491,19 @@ class AgentCoordinator:
             if granted:
                 self.metadata[agent_id]["tier"] = granted
             self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
+        return None
+
+    def _validator_error_locked(self, parent_id: str, validates: str | None) -> str | None:
+        """A host exempts a validator from its discovery stop, so only the root assigns one, and a
+        candidate has at most one live validator at a time."""
+        if not validates:
+            return None
+        if self.parent_of.get(parent_id, "") is not None:
+            return "Only the root agent can create a validator."
+        for other, meta in self.metadata.items():
+            live = self.statuses.get(other) not in TERMINAL_STATUSES
+            if live and isinstance(meta, dict) and meta.get("validates") == validates:
+                return f"{validates} already has a live validator ({other})."
         return None
 
     def _child_tier_locked(
