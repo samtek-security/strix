@@ -282,7 +282,8 @@ RUN apt-get update && \
 # 1.2.0-4.1. Kali still ships 1.2.0-4, and node, curl and python3 here all load
 # the shared libbrotlidec, so every HTTP client in the image would decode a
 # malicious `Content-Encoding: br` response with the vulnerable code. Install
-# the fixed Debian packages, checksummed against the Debian archive index.
+# the fixed Debian packages, checksummed against the Debian archive index. They come from the
+# Debian snapshot archive: the live pool drops a version once a newer one lands, which 404s the build.
 RUN set -eux; \
     ARCH="$(dpkg --print-architecture)"; \
     case "$ARCH" in \
@@ -290,8 +291,8 @@ RUN set -eux; \
         arm64) LIB_SHA="ff90055f0c42dc39fdf8f12d7f68c7da32da2ec90d0a49eb39e80b764988ee02"; PY_SHA="0923c03d9293e45cd8f744f1de5103b97603f0ae0c54b275d8f03ebf87b29750" ;; \
         *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/libbrotli1.deb "https://deb.debian.org/debian/pool/main/b/brotli/libbrotli1_1.2.0-4.1_${ARCH}.deb"; \
-    curl -fsSL -o /tmp/python3-brotli.deb "https://deb.debian.org/debian/pool/main/b/brotli/python3-brotli_1.2.0-4.1_${ARCH}.deb"; \
+    curl -fsSL -o /tmp/libbrotli1.deb "https://snapshot.debian.org/archive/debian/20261025T202701Z/pool/main/b/brotli/libbrotli1_1.2.0-4.1_${ARCH}.deb"; \
+    curl -fsSL -o /tmp/python3-brotli.deb "https://snapshot.debian.org/archive/debian/20261025T202701Z/pool/main/b/brotli/python3-brotli_1.2.0-4.1_${ARCH}.deb"; \
     echo "${LIB_SHA}  /tmp/libbrotli1.deb" | sha256sum -c; \
     echo "${PY_SHA}  /tmp/python3-brotli.deb" | sha256sum -c; \
     dpkg -i /tmp/libbrotli1.deb /tmp/python3-brotli.deb; \
