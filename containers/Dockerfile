@@ -449,6 +449,10 @@ COPY --chmod=0644 containers/proxy-profile.sh /etc/profile.d/proxy.sh
 # The browser calls nothing on its own: flags the wrapper sources, and policy launch arguments cannot override.
 COPY --chmod=0644 containers/chromium-background /etc/chromium.d/recon-background
 COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed/recon.json
+# The browser scope policy's refusal listener (strix/runtime/browser_scope.py). install, not COPY:
+# COPY --chmod would also make the new directory unreadable to the agent.
+RUN --mount=type=bind,source=containers/browser-refusals.py,target=/mnt/browser-refusals.py \
+    install -D -m 0644 /mnt/browser-refusals.py /usr/local/lib/recon/browser-refusals.py
 
 # The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
 # makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a

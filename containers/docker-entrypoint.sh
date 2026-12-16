@@ -154,6 +154,11 @@ echo "✅ CA added to browser trust store"
 
 mkdir -p /workspace/.agent-browser-screenshots
 
+# The browser's scope policy sends every out-of-scope request here; it answers 403 and records it.
+# Stopped, it loses records but never scope: the browser then gets a refused connection.
+/usr/bin/python3 -I /usr/local/lib/recon/browser-refusals.py 48081 \
+  /var/lib/recon-sandbox/browser-refusals.jsonl >/dev/null 2>&1 &
+
 touch /tmp/recon-agent-ready
 echo "✅ Container ready"
 

@@ -372,6 +372,9 @@ class _FakeContainers:
         return self.created
 
 
+_BROWSER_POLICY = '{"URLBlocklist": ["*"]}\n'
+
+
 def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     containers = _FakeContainers()
     client = docker_client.StrixDockerSandboxClient.__new__(docker_client.StrixDockerSandboxClient)
@@ -395,6 +398,7 @@ def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     client.recon_gateway_ca_volume = types.SimpleNamespace(name="recon-ca-s1")
     client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (0, _GATEWAY_PEM))
     client.recon_scan_id = "s1"
+    client.recon_browser_policy = _BROWSER_POLICY if contained else ""
     return client, containers
 
 
@@ -778,6 +782,34 @@ async def test_contained_sandbox_trusts_the_gateway_in_a_root_owned_system_bundl
     assert member.name == "ca-certificates.crt"
     assert (member.uid, member.gid, member.mode) == (0, 0, 0o644)
     assert bundle == _SYSTEM_PEM + _GATEWAY_PEM
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_gets_a_root_owned_browser_scope_policy() -> None:
+    client, containers = _docker_client(contained=True)
+
+    await client._create_container("img", exposed_ports=())
+
+    with tarfile.open(
+        fileobj=io.BytesIO(containers.created.archives["/etc/chromium/policies/managed"])
+    ) as tar:
+        (member,) = tar.getmembers()
+        policy = tar.extractfile(member).read()  # type: ignore[union-attr]
+    assert member.name == "recon-scope.json"
+    assert (member.uid, member.gid, member.mode) == (0, 0, 0o644)
+    assert policy == _BROWSER_POLICY.encode()
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_without_a_browser_scope_policy_is_removed() -> None:
+    client, containers = _docker_client(contained=True)
+    client.recon_browser_policy = ""
+
+    with pytest.raises(RuntimeError, match="browser scope policy"):
+        await client._create_container("img", exposed_ports=())
+
+    assert containers.created.removed is True
+    assert "/etc/chromium/policies/managed" not in containers.created.archives
 
 
 @pytest.mark.asyncio

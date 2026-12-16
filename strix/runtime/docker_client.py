@@ -59,6 +59,8 @@ from docker.types import Mount as DockerSDKMount  # type: ignore[import-untyped,
 from docker.utils import parse_repository_tag  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
 
+from strix.runtime import browser_scope
+
 
 logger = logging.getLogger(__name__)
 
@@ -325,6 +327,25 @@ def _install_gateway_trust(container: Any, gateway: Any) -> None:
         tar.addfile(info, io.BytesIO(bundle))
     if not container.put_archive(posixpath.dirname(_SYSTEM_CA_BUNDLE), out.getvalue()):
         raise RuntimeError("could not install the gateway CA in the sandbox")
+
+
+def _install_browser_policy(container: Any, policy: str) -> None:
+    """Write the engagement's managed browser policy into the created, not yet started, agent.
+
+    Root owns the file and its directory, so the agent cannot change or add to the policy.
+    """
+    if not policy:
+        raise RuntimeError("contained sandbox requires the engagement's browser scope policy")
+    data = policy.encode("ascii")
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo(posixpath.basename(browser_scope.POLICY_PATH))
+        info.size = len(data)
+        info.mode = 0o644
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(data))
+    if not container.put_archive(posixpath.dirname(browser_scope.POLICY_PATH), out.getvalue()):
+        raise RuntimeError("could not install the browser scope policy in the sandbox")
 
 
 def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
@@ -607,6 +628,8 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     recon_internal_network: Any | None = None
     recon_gateway_ca_volume: Any | None = None
     recon_gateway_stage_volume: Any | None = None
+    # The managed Chromium policy for the engagement's scope (browser_scope.policy_json).
+    recon_browser_policy: str = ""
 
     async def _create_container(  # noqa: PLR0912, PLR0915
         self,
@@ -771,6 +794,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         if contained:
             try:
                 _install_gateway_trust(container, self.recon_gateway_container)
+                _install_browser_policy(container, self.recon_browser_policy)
             except Exception:
                 with contextlib.suppress(Exception):
                     container.remove(force=True)
