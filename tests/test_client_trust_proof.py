@@ -448,3 +448,40 @@ async def test_an_unreadable_attempt_survives_a_failed_save(
     assert (await _prove(host))["success"] is False
     assert "client_trust_proof" in queued
     assert ct.client_trust_proof_gate(queued, None)[0] == "lead"
+
+
+def test_the_summary_shows_no_host_text_whatever_record_it_is_given() -> None:
+    record = _proved(**dict.fromkeys(ct._RECORD_KEYS[2:], _LEAK))
+    assert _LEAK not in ct.client_trust_proof_summary({"client_trust_proof": record})
+
+
+@pytest.mark.parametrize("reason", ["control_not_rejected", "pairing_not_accepted", ""])
+def test_a_proof_naming_a_failure_is_not_proof(reason: str) -> None:
+    record = ct._record(_proved(reason=reason))
+    assert record["outcome"] == "inconclusive"
+    assert (
+        ct.client_trust_proof_gate({"client_trust_proof": _proved(reason=reason)}, None)[0]
+        == "lead"
+    )
+
+
+@pytest.mark.parametrize(
+    "saved", [_proved(reason=_LEAK, body=_LEAK), _proved(control_capture_id=_LEAK), _LEAK]
+)
+async def test_a_restored_record_is_listed_only_once_rechecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    item = {"id": "q-0001", "status": "queued", "client_trust_proof": saved}
+    (tmp_path / "exploitation_queue.json").write_text(
+        json.dumps({"q-0001": item}), encoding="utf-8"
+    )
+    ex.hydrate_queue_from_disk(tmp_path)
+    try:
+        tool = ex.list_exploitation_queue
+        listed = await tool.on_invoke_tool(_ctx(None, tool.name), "{}")
+        assert _LEAK not in listed
+        assert "client_trust_proof" in ex._queue["q-0001"]
+        assert ct.client_trust_proof_gate(ex._queue["q-0001"], None)[0] == "lead"
+    finally:
+        ex._queue.clear()
