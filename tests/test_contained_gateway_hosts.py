@@ -19,7 +19,12 @@ class _StopError(Exception):
     pass
 
 
-def _run_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> MagicMock:
+def _run_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    reporter_url: str = "http://control-plane.test:4001",
+    authority_url: str = "",
+) -> MagicMock:
     spec = tmp_path / "gateway.json"
     spec.write_text("{}")
     spec.chmod(0o600)
@@ -54,8 +59,11 @@ def _run_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> MagicMock:
     token = tmp_path / "reporter-token"
     token.write_text("t" * 32)
     token.chmod(0o600)
-    monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_URL", "http://control-plane.test:4001")
+    monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_URL", reporter_url)
     monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE", str(token))
+    authority = tmp_path / "authority-token"
+    authority.write_text("a" * 40)
+    authority.chmod(0o600)
     with pytest.raises((_StopError, ValueError)) as raised:
         asyncio.run(
             backends._contained_docker_backend(
@@ -64,6 +72,8 @@ def _run_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> MagicMock:
                 exposed_ports=(),
                 scan_id=scan_id,
                 gateway_spec_path=str(spec),
+                authority_token_path=str(authority) if authority_url else "",
+                authority_url=authority_url,
             )
         )
     client.raised = raised.value
@@ -79,16 +89,14 @@ def _hosts_file(tmp_path: Any, text: str, mode: int = 0o644) -> str:
 
 def test_the_gateway_gets_each_listed_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     text = (
-        "# lab targets\n"
-        "sqli.bench.test 100.113.176.2\n"
-        "xss.bench.test 100.113.176.2  # same address\n"
+        "# lab targets\nsqli.lab.test 100.113.176.2\nxss.lab.test 100.113.176.2  # same address\n"
     )
     monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, text))
     client = _run_backend(monkeypatch, tmp_path)
     assert isinstance(client.raised, _StopError)
     assert client.containers.run.call_args.kwargs["extra_hosts"] == {
-        "sqli.bench.test": "100.113.176.2",
-        "xss.bench.test": "100.113.176.2",
+        "sqli.lab.test": "100.113.176.2",
+        "xss.lab.test": "100.113.176.2",
     }
 
 
@@ -105,27 +113,30 @@ def test_without_the_file_the_gateway_gets_no_extra_names(
     ("text", "mode"),
     [
         ("models.example.com 100.113.176.2\n", 0o644),
-        ("bench.test.evil.com 100.113.176.2\n", 0o644),
-        ("Sqli.bench.test 100.113.176.2\n", 0o644),
-        ("sqli.bench.test 127.0.0.1\n", 0o644),
-        ("sqli.bench.test 169.254.169.254\n", 0o644),
-        ("sqli.bench.test 100.100.100.200\n", 0o644),
-        ("sqli.bench.test fd00:ec2::254\n", 0o644),
-        ("sqli.bench.test fd20:ce::254\n", 0o644),
-        ("sqli.bench.test 192.0.0.192\n", 0o644),
-        ("sqli.bench.test 64:ff9b::a9fe:a9fe\n", 0o644),
-        ("sqli.bench.test 64:ff9b:1::1\n", 0o644),
-        ("sqli.bench.test ::ffff:100.113.176.2\n", 0o644),
-        ("sqli.bench.test 0.0.0.0\n", 0o644),
-        ("sqli.bench.test 224.0.0.1\n", 0o644),
-        ("sqli.bench.test 240.0.0.1\n", 0o644),
+        ("lab.test.evil.com 100.113.176.2\n", 0o644),
+        ("Sqli.lab.test 100.113.176.2\n", 0o644),
+        ("sqli.lab.test 127.0.0.1\n", 0o644),
+        ("sqli.lab.test 169.254.169.254\n", 0o644),
+        ("sqli.lab.test 100.100.100.200\n", 0o644),
+        ("sqli.lab.test fd00:ec2::254\n", 0o644),
+        ("sqli.lab.test fd20:ce::254\n", 0o644),
+        ("sqli.lab.test 192.0.0.192\n", 0o644),
+        ("sqli.lab.test 64:ff9b::a9fe:a9fe\n", 0o644),
+        ("sqli.lab.test 64:ff9b:1::1\n", 0o644),
+        ("sqli.lab.test ::ffff:100.113.176.2\n", 0o644),
+        ("sqli.lab.test 0.0.0.0\n", 0o644),
+        ("sqli.lab.test 224.0.0.1\n", 0o644),
+        ("sqli.lab.test 240.0.0.1\n", 0o644),
         ("sqli.bench..test 100.113.176.2\n", 0o644),
         ("test 100.113.176.2\n", 0o644),
-        ("sqli.bench.test not-an-address\n", 0o644),
-        ("sqli.bench.test 100.113.176.2 extra\n", 0o644),
-        ("sqli.bench.test 100.113.176.2\nsqli.bench.test 100.113.176.3\n", 0o644),
-        ("sqli.bench.test 100.113.176.2\n", 0o666),
-        ("sqli.bench.test 100.113.176.2\n", 0o664),
+        ("lab.test 100.113.176.2\n", 0o644),
+        ("sqli.bench.test 100.113.176.2\n", 0o644),
+        ("sqli.notlab.test 100.113.176.2\n", 0o644),
+        ("sqli.lab.test not-an-address\n", 0o644),
+        ("sqli.lab.test 100.113.176.2 extra\n", 0o644),
+        ("sqli.lab.test 100.113.176.2\nsqli.lab.test 100.113.176.3\n", 0o644),
+        ("sqli.lab.test 100.113.176.2\n", 0o666),
+        ("sqli.lab.test 100.113.176.2\n", 0o664),
     ],
 )
 def test_a_bad_file_stops_the_run_before_any_docker_resource(
@@ -145,7 +156,7 @@ def test_a_missing_or_linked_file_stops_the_run(
     monkeypatch.setenv(gateway_hosts.ENV, str(tmp_path / "absent"))
     with pytest.raises(ValueError, match="not readable"):
         gateway_hosts.load_from_env()
-    real = _hosts_file(tmp_path, "sqli.bench.test 100.113.176.2\n")
+    real = _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\n")
     link = tmp_path / "link"
     link.symlink_to(real)
     monkeypatch.setenv(gateway_hosts.ENV, str(link))
@@ -154,7 +165,7 @@ def test_a_missing_or_linked_file_stops_the_run(
 
 
 def test_the_file_is_capped(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    text = "".join(f"t{i}.bench.test 100.113.176.2\n" for i in range(gateway_hosts.MAX_ENTRIES + 1))
+    text = "".join(f"t{i}.lab.test 100.113.176.2\n" for i in range(gateway_hosts.MAX_ENTRIES + 1))
     monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, text))
     with pytest.raises(ValueError, match="more than"):
         gateway_hosts.load_from_env()
@@ -168,13 +179,13 @@ def test_a_directory_or_an_oversized_file_stops_the_run(
     monkeypatch.setenv(gateway_hosts.ENV, str(folder))
     with pytest.raises(ValueError, match="not a regular file"):
         gateway_hosts.load_from_env()
-    big = "# " + "x" * (64 * 1024) + "\nsqli.bench.test 100.113.176.2\n"
+    big = "# " + "x" * (64 * 1024) + "\nsqli.lab.test 100.113.176.2\n"
     monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, big))
     with pytest.raises(ValueError, match="larger than"):
         gateway_hosts.load_from_env()
 
 
-@pytest.mark.parametrize("line", ["sqli.bench.test", "sqli.bench.test 100.113.176.2 extra"])
+@pytest.mark.parametrize("line", ["sqli.lab.test", "sqli.lab.test 100.113.176.2 extra"])
 def test_a_line_that_is_not_a_name_and_an_address_is_named(line: str) -> None:
     with pytest.raises(ValueError, match="is not 'name address'"):
         gateway_hosts.parse(line + "\n")
@@ -188,4 +199,50 @@ def test_a_fifo_is_refused_without_waiting_for_a_writer(
     os.mkfifo(fifo, 0o644)
     monkeypatch.setenv(gateway_hosts.ENV, str(fifo))
     with pytest.raises(ValueError, match="not a regular file"):
+        gateway_hosts.load_from_env()
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("RECON_TARGET_HEALTH_REPORTER_URL", "http://sqli.lab.test:4001"),
+        ("RECON_MODEL_HOSTS", "models.example, sqli.lab.test:443"),
+        ("RECON_PENTEST_SUPPORT_HOSTS", "*.lab.test"),
+        ("authority_url", "https://sqli.lab.test:8443"),
+    ],
+)
+def test_a_name_that_is_a_service_host_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, variable: str, value: str
+) -> None:
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\n"))
+    if variable == "RECON_TARGET_HEALTH_REPORTER_URL":
+        client = _run_backend(monkeypatch, tmp_path, reporter_url=value)
+    elif variable == "authority_url":
+        client = _run_backend(monkeypatch, tmp_path, authority_url=value)
+    else:
+        monkeypatch.setenv(variable, value)
+        client = _run_backend(monkeypatch, tmp_path)
+    assert isinstance(client.raised, ValueError)
+    assert "service host" in str(client.raised)
+    client.networks.create.assert_not_called()
+    client.containers.run.assert_not_called()
+
+
+def test_the_authority_url_host_is_a_service_host() -> None:
+    hosts = {"auth.lab.test": "100.113.176.2"}
+    with pytest.raises(ValueError, match="service host"):
+        gateway_hosts._refuse_service_names(hosts, ["https://auth.lab.test:8443"])
+    with pytest.raises(ValueError, match="service host"):
+        gateway_hosts._refuse_service_names(hosts, ["[::1]:80", "AUTH.lab.test."])
+    gateway_hosts._refuse_service_names(hosts, ["other.lab.test", "", "*.example"])
+
+
+def test_a_file_owned_by_another_user_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\n"))
+    monkeypatch.setattr(gateway_hosts.os, "geteuid", lambda: os.getuid() + 1)
+    if os.getuid() == 0:
+        pytest.skip("root owns every file it writes")
+    with pytest.raises(ValueError, match="not owned"):
         gateway_hosts.load_from_env()
