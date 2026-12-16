@@ -838,7 +838,7 @@ async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> 
     ("result", "expected"),
     [
         ((0, (b'{"host": "evil.test"}\n', b"")), b'{"host": "evil.test"}\n'),
-        ((1, (None, b"no file")), b""),
+        ((1, (b"partial", b"no file")), b""),
     ],
 )
 async def test_browser_refusals_are_read_from_the_agent_container(

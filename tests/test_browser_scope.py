@@ -66,6 +66,7 @@ CASES = [
     ("http://[2001:db8::2]/", False),
     ("https://xn--bcher-kva.gov/", True),
     ("ftp://example.gov/", False),
+    ("ftp://www.example.gov:443/", False),
     ("file:///etc/passwd", False),
     ("https://www.example.gov:0/", False),
     ("https://www.example.gov:99999/", False),
