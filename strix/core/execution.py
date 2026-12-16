@@ -1407,6 +1407,15 @@ async def _run_until_lifecycle(  # noqa: PLR0912
         )
 
 
+def _turns_spent(stream: Any, allowance: int) -> int:
+    """Turns a failed pass used. A resumed stream carries its run's count, so this is the
+    pass's total; a turn the model refused or the stream broke in counts, since it started."""
+    turn = getattr(stream, "current_turn", 0)
+    if type(turn) is not int:
+        return 0
+    return min(max(turn, 0), max(allowance, 0))
+
+
 async def _exhausted_recovery(
     coordinator: AgentCoordinator,
     agent_id: str,
@@ -1552,10 +1561,13 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     image_strips = 0
     compactions = 0
     model_retries = 0
+    # One turn allowance for the whole cycle: a retry gets only the turns earlier passes left.
+    turns_used = 0
     request_log.set_retry_attempt(0)
     while True:
         stream: Any = None
         pre_run_items: list[Any] = []
+        turns_left = max_turns - turns_used
         # Before any pre-stream work (which can itself write to the session via
         # compaction) touches this cycle, so a stop landing right here is never
         # read back as "settled" from the previous cycle's signal.
@@ -1580,6 +1592,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 raise coordinator.fatal_error  # noqa: TRY301
             if coordinator.shutdown_requested:
                 raise asyncio.CancelledError  # noqa: TRY301
+            if turns_left < 1:
+                # Before compaction too: its summary is a paid call this cycle has no turns for.
+                raise MaxTurnsExceeded(  # noqa: TRY301
+                    f"Max turns ({max_turns}) exceeded across this cycle's retries"
+                )
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):
@@ -1607,7 +1624,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 input=input_data,
                 run_config=_with_image_scrub(run_config, context),
                 context=context,
-                max_turns=max_turns,
+                max_turns=turns_left,
                 session=session,
                 hooks=hooks,
             )
@@ -1710,6 +1727,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             await coordinator.mark_turn_settled(agent_id)
             raise
         except Exception as exc:
+            turns_used += _turns_spent(stream, turns_left)
             if coordinator.shutdown_requested:
                 # None of the recovery below is worth running once teardown has
                 # started: image-strip recovery mutates the resumable session, and
