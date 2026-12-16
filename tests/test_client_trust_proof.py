@@ -523,3 +523,44 @@ def test_every_read_of_a_stored_record_goes_through_the_loader() -> None:
     assert {use.split(":")[1] for use in key_uses if "runner.py" not in use} == allowed
     # list, prove (x6), gate (x2), summary, promote, browser prepare, listed (x2).
     assert len(calls) >= 14, calls
+
+
+_NINE = (
+    "control_capture_id",
+    "accepted_capture_id",
+    "control_after_capture_id",
+    "pairing_control_capture_id",
+    "pairing_capture_id",
+    "pairing_after_capture_id",
+    "repeat_pairing_control_capture_id",
+    "repeat_pairing_capture_id",
+    "repeat_pairing_after_capture_id",
+)
+
+
+async def test_a_recorded_run_shows_all_nine_captures(
+    queued: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def fake_promote(*_args: Any, **kwargs: Any) -> str:
+        seen.update(kwargs)
+        return json.dumps({"success": True, "verdict": "exploited"})
+
+    monkeypatch.setattr(ex, "_promote_exploited", fake_promote)
+    answer = _proved()
+    await _prove(_Host(answer))
+    saved = json.loads((tmp_path / "exploitation_queue.json").read_text(encoding="utf-8"))
+    for record in (queued["client_trust_proof"], saved["q-0001"]["client_trust_proof"]):
+        assert len({record[key] for key in _NINE}) == 9
+    listed = json.loads(
+        await ex.list_exploitation_queue.on_invoke_tool(_ctx(None, "list_exploitation_queue"), "{}")
+    )
+    assert all(listed["items"][0]["client_trust_proof"][key] == answer[key] for key in _NINE)
+    await _promote(None)
+    assert all(answer[key] in seen["poc_description"] for key in _NINE)
+
+
+@pytest.mark.parametrize("key", _NINE[6:])
+def test_a_proof_without_its_repeat_pairing_is_not_proof(key: str) -> None:
+    assert ct._record(_proved(**{key: ""}))["outcome"] == "inconclusive"
