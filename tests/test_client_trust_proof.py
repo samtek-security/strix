@@ -218,12 +218,46 @@ async def test_the_record_keeps_only_known_keys(queued: dict) -> None:
     assert set(queued["client_trust_proof"]) == set(ct._RECORD_KEYS)
 
 
-async def test_a_host_error_is_refused_and_records_nothing(queued: dict) -> None:
+async def test_a_host_error_is_refused_and_records_a_failed_attempt(queued: dict) -> None:
     out = await _prove(_Host(error=ValueError("client_trust_capture_unbound")))
     assert out["success"] is False
     assert "capture_unbound" in out["error"]
-    assert "client_trust_proof" not in queued
+    assert queued["client_trust_proof"]["outcome"] == "failed"
+    assert ct.client_trust_proof_gate(queued, None)[0] == "lead"
     assert "q-0001" not in ex._in_flight
+
+
+async def test_an_interrupted_attempt_stays_an_unproved_attempt(
+    queued: dict, tmp_path: Path
+) -> None:
+    tool = ct.prove_client_trust
+    host = _Host(error=RuntimeError("timed out"))
+    await tool.on_invoke_tool(_ctx(host, tool.name), json.dumps(_ARGS))
+    assert queued["client_trust_proof"]["reason"] == "attempt_interrupted"
+    saved = json.loads((tmp_path / "exploitation_queue.json").read_text(encoding="utf-8"))
+    assert saved["q-0001"]["client_trust_proof"]["outcome"] == "inconclusive"
+    out = await _promote(None, caido_request_id=_ACCEPTED)
+    assert out["verdict"] == "lead", out
+    assert "attempt_interrupted" in out["reason"]
+
+
+async def test_an_attempt_that_cannot_be_saved_sends_nothing(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _Host()
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+    out = await _prove(host)
+    assert out["success"] is False
+    assert host.calls == []
+    assert "client_trust_proof" not in queued
+
+
+async def test_an_item_holding_a_browser_proof_is_not_proved_this_way(queued: dict) -> None:
+    host = _Host()
+    queued["browser_proof"] = {"proof_id": "x", "outcome": "prepared"}
+    out = await _prove(host)
+    assert out["success"] is False
+    assert host.calls == []
 
 
 @pytest.mark.usefixtures("queued")
@@ -272,7 +306,7 @@ async def test_a_browser_proof_lead_is_not_overturned_by_a_client_trust_proof(
     queued: dict,
 ) -> None:
     await _prove(_Host())
-    queued["browser_proof"] = {"proof_id": "x", "outcome": "prepared"}
-    out = await _promote(None, caido_request_id="gw-other-1")
+    queued["browser_proof"] = {"proof_id": "x", "outcome": "proved", "render_capture_id": "gw-r"}
+    out = await _promote(None, caido_request_id=_ACCEPTED)
     assert out["verdict"] == "lead", out
-    assert "browser execution was not proved" in out["reason"]
+    assert "two kinds of proof" in out["reason"]
