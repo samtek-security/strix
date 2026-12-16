@@ -2,6 +2,7 @@
 name: asset-discovery
 description: Passive asset and attack-surface discovery via certificate transparency, TLS SAN pivoting, passive DNS, and ASN/IP enumeration to find hosts beyond subdomain brute force
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Asset Discovery
 
@@ -56,7 +57,6 @@ CT logs record nearly every publicly-trusted certificate. Query by domain (match
 
 These tools are available in the sandbox and are pipeline-friendly with JSON output:
 
-- **`subfinder`** — passive subdomain aggregation across many sources incl. CT: `subfinder -d example.com -all -recursive -silent -oJ -o subs.jsonl`
 - **`httpx`** — live probing plus cert/SAN grab in one pass: `httpx -l hosts.txt -tls-grab -json` (see methodology).
 - **`naabu`** — port sweep for non-HTTP services: `naabu -list hosts.txt -top-ports 100 -verify -silent`
 - **`curl` + `jq`** — direct **crt.sh** JSON queries for CT (no key needed) and other index APIs.
@@ -64,7 +64,7 @@ These tools are available in the sandbox and are pipeline-friendly with JSON out
 - **`dig`** / **`nslookup`** — forward/reverse (PTR) resolution and CNAME chains.
 - **`whois`** — ASN/netblock lookups (e.g. `whois -h whois.cymru.com`).
 
-Cross-source results — CT + passive DNS + `subfinder` together beat any single source. If you need a tool that is not installed, install it into the sandbox at runtime.
+Cross-source results — CT + passive DNS together beat any single source. If you need a tool that is not installed, install it into the sandbox at runtime.
 
 ## Key Techniques
 
@@ -143,8 +143,8 @@ For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served ce
 4. Internal-looking SANs (`*.internal`, `*.svc.cluster.local`, staging names) are the highest-signal leads.
 5. Wildcard SANs reveal naming conventions — seed targeted guesses instead of blind brute force.
 6. Cluster by function, not product name, so the workflow generalizes to any exposed service.
-7. Keep JSON output throughout so stages chain cleanly (`subfinder` → `dig` → `httpx` → `naabu`).
+7. Keep JSON output throughout so stages chain cleanly (`dig` → `httpx` → `naabu`).
 
 ## Summary
 
-Broad passive discovery — CT + TLS SAN pivoting + passive DNS + ASN/IP mapping, looped until convergence — finds the assets brute force misses, especially internal-named and forgotten services leaked through certificates. Build the inventory with `subfinder`, `httpx`, `naabu`, and CT/DNS/cert queries, probe and classify it generically, then route each interesting asset to the specialist skill for its class.
+Broad passive discovery — CT + TLS SAN pivoting + passive DNS + ASN/IP mapping, looped until convergence — finds the assets brute force misses, especially internal-named and forgotten services leaked through certificates. Build the inventory with `httpx`, `naabu`, and CT/DNS/cert queries, probe and classify it generically, then route each interesting asset to the specialist skill for its class.

@@ -11,16 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = (ROOT / "containers" / "Dockerfile").read_text(encoding="utf-8")
 
 
-def test_vulnx_is_not_built_or_offered():
-    # vulnx search queries a public CVE API on every call, so it has no use where egress is scoped.
+def test_tools_that_only_query_public_hosts_are_not_built_or_offered():
+    # vulnx search queries a public CVE API, and subfinder queries public passive-DNS sources
+    # directly, skipping the proxy. Neither has an in-scope use.
     offered = [
         ROOT / "containers" / "Dockerfile",
         ROOT / "strix" / "agents" / "prompts" / "system_prompt.jinja",
         *sorted((ROOT / "strix" / "skills").rglob("*.md")),
     ]
     assert len(offered) > 20
-    named = [str(p.relative_to(ROOT)) for p in offered if "vulnx" in p.read_text(encoding="utf-8")]
-    assert named == []
+    for tool in ("vulnx", "subfinder"):
+        named = [str(p.relative_to(ROOT)) for p in offered if tool in p.read_text(encoding="utf-8")]
+        assert named == [], tool
 
 
 def test_nuclei_reads_the_shipped_templates_directory():

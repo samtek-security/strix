@@ -45,7 +45,7 @@ check nmap nmap --version
 check ncat ncat --version
 check sqlmap sqlmap --version
 check nuclei nuclei -version
-check subfinder subfinder -version
+if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
 check naabu naabu -version
 check ffuf ffuf -V
 check httpx httpx -version

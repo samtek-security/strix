@@ -58,7 +58,7 @@ RUN apt-get update && \
     less procps htop \
     iproute2 iputils-ping netcat-traditional \
     nmap ncat ndiff \
-    sqlmap nuclei subfinder naabu ffuf \
+    sqlmap nuclei naabu ffuf \
     nodejs npm pipx \
     libcap2-bin \
     gdb \
