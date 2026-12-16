@@ -196,6 +196,8 @@ async def test_a_proved_item_is_not_proved_again() -> None:
         (_proved(accepted_capture_id=7), "inconclusive", "proof_captures_missing"),
         (_proved(control_capture_id=""), "inconclusive", "proof_captures_missing"),
         (_proved(pairing_after_capture_id=None), "inconclusive", "proof_captures_missing"),
+        (_proved(control_capture_id=" "), "inconclusive", "proof_captures_missing"),
+        (_proved(control_capture_id=_ACCEPTED), "inconclusive", "proof_captures_missing"),
         (_proved(outcome="verified"), "failed", "host_answer_unreadable"),
         ("proved", "failed", "host_answer_unreadable"),
         (
@@ -317,6 +319,17 @@ async def test_a_run_without_a_saved_queue_sends_nothing(
     assert out["success"] is False
     assert host.calls == []
     assert "client_trust_proof" not in queued
+
+
+@pytest.mark.parametrize("record", [None, "proved", [], 0])
+def test_an_unreadable_restored_record_is_a_lead(record: Any) -> None:
+    assert ct.client_trust_proof_gate({"client_trust_proof": record}, None)[0] == "lead"
+
+
+@pytest.mark.parametrize("changes", [{"pairing_capture_id": _ACCEPTED}, {"control_capture_id": ""}])
+def test_a_restored_record_with_a_reused_or_blank_capture_is_a_lead(changes: dict) -> None:
+    item = {"client_trust_proof": _proved(**changes)}
+    assert ct.client_trust_proof_gate(item, None)[0] == "lead"
 
 
 def test_an_item_without_an_attempt_keeps_todays_gate() -> None:
