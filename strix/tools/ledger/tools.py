@@ -501,6 +501,10 @@ async def record_execution_verdict(
         block_code: optional block/disposition code.
         receipt_id: retry-only; the receipt ID from a prior attempt.
         idempotency_key: retry-only; the idempotency key from a prior attempt.
+
+    Returns ``receipt_id``, minted as ``receipt-<hex>`` unless you passed one.
+    A clean check verdict cites exactly this id as its provenance, together
+    with the ``case_id`` finalized here, so keep both.
     """
     if outcome not in _VALID_OUTCOMES:
         return _fail(
@@ -512,7 +516,7 @@ async def record_execution_verdict(
     client = _get_agent_client(ctx)
     if client is None:
         return _fail("broker not configured (no engagement_id/token)")
-    rid = receipt_id or uuid.uuid4().hex
+    rid = receipt_id or f"receipt-{uuid.uuid4().hex}"
     ikey = idempotency_key or uuid.uuid4().hex
     try:
         data = client.finalize(
