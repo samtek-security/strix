@@ -110,7 +110,7 @@ def test_without_the_file_the_gateway_gets_no_extra_names(
         ("sqli.bench.test 169.254.169.254\n", 0o644),
         ("sqli.bench.test 100.100.100.200\n", 0o644),
         ("sqli.bench.test fd00:ec2::254\n", 0o644),
-        ("sqli.bench.test ::ffff:127.0.0.1\n", 0o644),
+        ("sqli.bench.test ::ffff:100.113.176.2\n", 0o644),
         ("sqli.bench.test 0.0.0.0\n", 0o644),
         ("sqli.bench.test 224.0.0.1\n", 0o644),
         ("sqli.bench.test 240.0.0.1\n", 0o644),
@@ -120,6 +120,7 @@ def test_without_the_file_the_gateway_gets_no_extra_names(
         ("sqli.bench.test 100.113.176.2 extra\n", 0o644),
         ("sqli.bench.test 100.113.176.2\nsqli.bench.test 100.113.176.3\n", 0o644),
         ("sqli.bench.test 100.113.176.2\n", 0o666),
+        ("sqli.bench.test 100.113.176.2\n", 0o664),
     ],
 )
 def test_a_bad_file_stops_the_run_before_any_docker_resource(
@@ -166,3 +167,9 @@ def test_a_directory_or_an_oversized_file_stops_the_run(
     monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, big))
     with pytest.raises(ValueError, match="larger than"):
         gateway_hosts.load_from_env()
+
+
+@pytest.mark.parametrize("line", ["sqli.bench.test", "sqli.bench.test 100.113.176.2 extra"])
+def test_a_line_that_is_not_a_name_and_an_address_is_named(line: str) -> None:
+    with pytest.raises(ValueError, match="is not 'name address'"):
+        gateway_hosts.parse(line + "\n")
