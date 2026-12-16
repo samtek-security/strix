@@ -467,6 +467,7 @@ class AgentCoordinator:
         skills: list[str],
         class_key: str | None,
         tier: str | None = None,
+        validates: str | None = None,
     ) -> str | None:
         async with self._lock:
             error = self._admission_error_locked(parent_id)
@@ -480,6 +481,10 @@ class AgentCoordinator:
             key = class_key or self.metadata.get(parent_id, {}).get("class_key")
             if key:
                 self.metadata[agent_id]["class_key"] = key
+            if validates:
+                # Set before the child's first turn, so a budget gate reading it never sees an
+                # untagged validator.
+                self.metadata[agent_id]["validates"] = validates
             granted = self._child_tier_locked(agent_id, parent_id, tier)
             if granted:
                 self.metadata[agent_id]["tier"] = granted
