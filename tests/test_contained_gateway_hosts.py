@@ -1,0 +1,168 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""The contained gateway gets lab host names from a reviewed file, and nothing else does."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import docker
+import pytest
+
+from strix.runtime import backends, gateway_hosts, gateway_staging
+
+
+class _StopError(Exception):
+    pass
+
+
+def _run_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> MagicMock:
+    spec = tmp_path / "gateway.json"
+    spec.write_text("{}")
+    spec.chmod(0o600)
+    scan_id = "scan-1"
+    boundary = {
+        "recon.sandbox": "true",
+        "recon.scan_id": scan_id,
+        "recon.owner": "contained-egress",
+    }
+    net = MagicMock()
+    net.attrs = {
+        "Name": f"recon-net-{scan_id}",
+        "Driver": "bridge",
+        "Internal": True,
+        "Labels": {**boundary, "recon.role": "agent-gateway-network"},
+        "Containers": {},
+        "Options": backends.host_isolation.isolated_options(),
+    }
+    volume = MagicMock()
+    volume.attrs = {"Labels": {**boundary, "recon.role": "gateway-ca-volume"}}
+    client = MagicMock()
+    client.version.return_value = {"Version": "29.9.2"}
+    client.networks.create.return_value = net
+    client.volumes.create.return_value = volume
+    client.containers.run.side_effect = _StopError
+    client.networks.list.return_value = []
+    client.containers.list.return_value = []
+    client.volumes.get.side_effect = docker.errors.NotFound("no such volume")
+    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr(gateway_staging, "needs_staging", lambda *_a, **_k: False)
+    monkeypatch.delenv("RECON_GATEWAY_CAPTURE", raising=False)
+    token = tmp_path / "reporter-token"
+    token.write_text("t" * 32)
+    token.chmod(0o600)
+    monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_URL", "http://control-plane.test:4001")
+    monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_TOKEN_FILE", str(token))
+    with pytest.raises((_StopError, ValueError)) as raised:
+        asyncio.run(
+            backends._contained_docker_backend(
+                image="agent:1",
+                manifest=SimpleNamespace(),
+                exposed_ports=(),
+                scan_id=scan_id,
+                gateway_spec_path=str(spec),
+            )
+        )
+    client.raised = raised.value
+    return client
+
+
+def _hosts_file(tmp_path: Any, text: str, mode: int = 0o644) -> str:
+    path = tmp_path / "bench-hosts"
+    path.write_text(text)
+    path.chmod(mode)
+    return str(path)
+
+
+def test_the_gateway_gets_each_listed_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    text = (
+        "# lab targets\n"
+        "sqli.bench.test 100.113.176.2\n"
+        "xss.bench.test 100.113.176.2  # same address\n"
+    )
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, text))
+    client = _run_backend(monkeypatch, tmp_path)
+    assert isinstance(client.raised, _StopError)
+    assert client.containers.run.call_args.kwargs["extra_hosts"] == {
+        "sqli.bench.test": "100.113.176.2",
+        "xss.bench.test": "100.113.176.2",
+    }
+
+
+def test_without_the_file_the_gateway_gets_no_extra_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.delenv(gateway_hosts.ENV, raising=False)
+    client = _run_backend(monkeypatch, tmp_path)
+    assert isinstance(client.raised, _StopError)
+    assert client.containers.run.call_args.kwargs["extra_hosts"] is None
+
+
+@pytest.mark.parametrize(
+    ("text", "mode"),
+    [
+        ("models.example.com 100.113.176.2\n", 0o644),
+        ("bench.test.evil.com 100.113.176.2\n", 0o644),
+        ("Sqli.bench.test 100.113.176.2\n", 0o644),
+        ("sqli.bench.test 127.0.0.1\n", 0o644),
+        ("sqli.bench.test 169.254.169.254\n", 0o644),
+        ("sqli.bench.test 100.100.100.200\n", 0o644),
+        ("sqli.bench.test fd00:ec2::254\n", 0o644),
+        ("sqli.bench.test ::ffff:127.0.0.1\n", 0o644),
+        ("sqli.bench.test 0.0.0.0\n", 0o644),
+        ("sqli.bench.test 224.0.0.1\n", 0o644),
+        ("sqli.bench.test 240.0.0.1\n", 0o644),
+        ("sqli.bench..test 100.113.176.2\n", 0o644),
+        ("test 100.113.176.2\n", 0o644),
+        ("sqli.bench.test not-an-address\n", 0o644),
+        ("sqli.bench.test 100.113.176.2 extra\n", 0o644),
+        ("sqli.bench.test 100.113.176.2\nsqli.bench.test 100.113.176.3\n", 0o644),
+        ("sqli.bench.test 100.113.176.2\n", 0o666),
+    ],
+)
+def test_a_bad_file_stops_the_run_before_any_docker_resource(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, text: str, mode: int
+) -> None:
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, text, mode))
+    client = _run_backend(monkeypatch, tmp_path)
+    assert isinstance(client.raised, ValueError)
+    client.networks.create.assert_not_called()
+    client.volumes.create.assert_not_called()
+    client.containers.run.assert_not_called()
+
+
+def test_a_missing_or_linked_file_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv(gateway_hosts.ENV, str(tmp_path / "absent"))
+    with pytest.raises(ValueError, match="not readable"):
+        gateway_hosts.load_from_env()
+    real = _hosts_file(tmp_path, "sqli.bench.test 100.113.176.2\n")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setenv(gateway_hosts.ENV, str(link))
+    with pytest.raises(ValueError, match="not readable"):
+        gateway_hosts.load_from_env()
+
+
+def test_the_file_is_capped(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    text = "".join(f"t{i}.bench.test 100.113.176.2\n" for i in range(gateway_hosts.MAX_ENTRIES + 1))
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, text))
+    with pytest.raises(ValueError, match="more than"):
+        gateway_hosts.load_from_env()
+
+
+def test_a_directory_or_an_oversized_file_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    folder = tmp_path / "hosts.d"
+    folder.mkdir()
+    monkeypatch.setenv(gateway_hosts.ENV, str(folder))
+    with pytest.raises(ValueError, match="not a regular file"):
+        gateway_hosts.load_from_env()
+    big = "# " + "x" * (64 * 1024) + "\nsqli.bench.test 100.113.176.2\n"
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, big))
+    with pytest.raises(ValueError, match="larger than"):
+        gateway_hosts.load_from_env()

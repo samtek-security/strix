@@ -19,7 +19,7 @@ from stat import S_IMODE, S_ISREG
 from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlsplit
 
-from strix.runtime import gateway_staging, host_isolation, report_network
+from strix.runtime import gateway_hosts, gateway_staging, host_isolation, report_network
 
 
 if TYPE_CHECKING:
@@ -511,6 +511,9 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     if _stat.S_IMODE(_stat_result.st_mode) & 0o077:
         raise ValueError(f"gateway_spec_path {_gsp!r} must not be accessible by group or other")
 
+    # Lab host names the gateway resolves, checked before any Docker resource exists.
+    gw_extra_hosts = gateway_hosts.load_from_env()
+
     # The control-plane authority token the gateway publishes capture receipts under. It must be a
     # private file the worker owns and a URL, and it is always staged: a bind mount would hand the
     # worker's copy to a second container.
@@ -750,6 +753,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             labels=labels,
             volumes=volumes,
             environment=gateway_env,
+            extra_hosts=gw_extra_hosts or None,
         )
     except BaseException:
         _cleanup_boundary()
