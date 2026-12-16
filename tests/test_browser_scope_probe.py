@@ -171,9 +171,14 @@ def test_webrtc_reaches_out_without_its_udp_setting(tmp_path: Path) -> None:
     assert {h for h in hits if h.startswith("out.test")} == set()
 
 
-def test_each_layer_alone_matches_the_gateway_on_ports_and_denies(tmp_path: Path) -> None:
+# The second scope signs sub.in.test's port without listing the host: the gateway still applies
+# that narrower entry, so the browser has to as well.
+@pytest.mark.parametrize("allow_hosts", [[".in.test", "sub.in.test"], [".in.test"]])
+def test_each_layer_alone_matches_the_gateway_on_ports_and_denies(
+    tmp_path: Path, allow_hosts: list[str]
+) -> None:
     scope = {
-        "allow_hosts": [".in.test", "sub.in.test"],
+        "allow_hosts": allow_hosts,
         "deny_hosts": ["deep.sub.in.test", ".internal.in.test"],
         "allow_ports": [
             {"host": ".in.test", "ports": {"ports": [8000]}},

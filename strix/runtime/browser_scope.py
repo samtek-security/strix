@@ -31,6 +31,23 @@ REFUSAL_PORT = 48081
 REFUSAL_ROUTE = f"PROXY 127.0.0.1:{REFUSAL_PORT}"
 # Where the Docker sandbox's entrypoint has the refusal listener record.
 DOCKER_REFUSALS = "/var/lib/recon-sandbox/browser-refusals.jsonl"
+# Reading a record: at most 10000 records of under 200 bytes from the listener, so anything longer
+# was not written by it. A non-regular file or a stalled read gives up rather than hang teardown.
+RECORD_READ_LIMIT = 4 * 1024 * 1024
+
+
+def read_record_command(path: str) -> list[str]:
+    return [
+        "timeout",
+        "10",
+        "sh",
+        "-c",
+        f'test -f "$1" && test ! -L "$1" && exec head -c {RECORD_READ_LIMIT} -- "$1"',
+        "sh",
+        path,
+    ]
+
+
 # Chromium reads at most 1000 entries from either list and ignores the rest. A blocklist cut short
 # would allow what it dropped, so a scope that needs more refuses to start.
 _MAX_LIST_ENTRIES = 1000
@@ -106,15 +123,12 @@ def _filter_host(pattern: tuple[str, bool]) -> str:
     return "." + host
 
 
-def _ports(
-    scope: dict[str, Any], allow: list[tuple[str, bool]]
-) -> dict[tuple[str, bool], list[int] | None]:
-    """The ports each allow pattern's own hosts may use: None for any port. A host takes the most
-    specific signed entry that matches it, an exact entry before a suffix and then the longest,
-    as the gateway's port_allowed does. A spec that signs no ports keeps any port."""
+def _signed_ports(scope: dict[str, Any]) -> list[tuple[tuple[str, bool], list[int] | None]] | None:
+    """The scope's signed port entries as (pattern, ports), ports None for any port; None when the
+    scope signs no ports at all."""
     entries = scope.get("allow_ports")
     if entries is None:
-        return dict.fromkeys(allow)
+        return None
     if not isinstance(entries, list) or not entries:
         raise BrowserScopeError("scope.allow_ports is malformed")
     signed: list[tuple[tuple[str, bool], list[int] | None]] = []
@@ -133,8 +147,20 @@ def _ports(
         ):
             raise BrowserScopeError("scope.allow_ports holds an invalid port")
         signed.append((_pattern(entry.get("host")), sorted(set(nums))))
+    return signed
+
+
+def _ports(
+    signed: list[tuple[tuple[str, bool], list[int] | None]] | None,
+    patterns: list[tuple[str, bool]],
+) -> dict[tuple[str, bool], list[int] | None]:
+    """The ports each pattern's own hosts may use: None for any port. A host takes the most
+    specific signed entry that matches it, an exact entry before a suffix and then the longest,
+    as the gateway's port_allowed does. A spec that signs no ports keeps any port."""
+    if signed is None:
+        return dict.fromkeys(patterns)
     result: dict[tuple[str, bool], list[int] | None] = {}
-    for pattern in allow:
+    for pattern in patterns:
         matches = [(p, ports) for p, ports in signed if _covers(p, pattern)]
         if not matches:
             raise BrowserScopeError(f"allow host {pattern[0]!r} has no signed ports")
@@ -209,8 +235,15 @@ def browser_policy(scope: object, in_scope_route: str) -> dict[str, Any]:
         raise BrowserScopeError("scope.allow_hosts is empty or malformed")
     deny = list(dict.fromkeys(_pattern(e) for e in raw_deny))
     allow = list(dict.fromkeys(_pattern(e) for e in raw_allow))
-    ports = _ports(scope, allow)
-    live = [p for p in allow if not any(_covers(d, p) for d in deny)]
+    signed = _signed_ports(scope)
+    # A signed port entry narrower than an allow pattern sets its own hosts' ports at the gateway,
+    # so the browser needs a rule of its own for it, or it would apply the broader entry's ports.
+    rules = allow + [
+        p for p, _ in signed or [] if p not in allow and any(_covers(a, p) for a in allow)
+    ]
+    rules = list(dict.fromkeys(rules))
+    ports = _ports(signed, rules)
+    live = [p for p in rules if not any(_covers(d, p) for d in deny)]
 
     blocklist = ["*"] + [_filter_host(d) for d in deny]
     allowlist: list[str] = []

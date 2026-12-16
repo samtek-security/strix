@@ -6,10 +6,14 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from strix.runtime.browser_scope import RECORD_READ_LIMIT, read_record_command
 
 
 if TYPE_CHECKING:
@@ -94,3 +98,26 @@ def test_the_record_file_stops_growing_at_its_cap(
     assert len(lines) == 3
     assert lines[-1]["truncated"] is True
     assert recorder.count == 5
+
+
+@pytest.mark.parametrize(
+    ("make", "expected"),
+    [
+        (lambda p: p.write_bytes(b"x" * 10), b"x" * 10),
+        (lambda p: p.write_bytes(b"x" * (RECORD_READ_LIMIT + 5)), b"x" * RECORD_READ_LIMIT),
+        (lambda p: p.mkdir(), b""),
+        (os.mkfifo, b""),
+        (lambda p: p.symlink_to("/etc/hostname"), b""),
+        (lambda _p: None, b""),
+    ],
+    ids=["small", "oversized", "directory", "fifo", "symlink", "missing"],
+)
+def test_reading_a_record_is_bounded_and_takes_only_a_regular_file(
+    tmp_path: Path, make: Any, expected: bytes
+) -> None:
+    path = tmp_path / "record.jsonl"
+    make(path)
+    done = subprocess.run(  # noqa: S603
+        read_record_command(str(path)), capture_output=True, timeout=30, check=False
+    )
+    assert done.stdout == expected

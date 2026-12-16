@@ -167,6 +167,32 @@ def test_a_scope_without_signed_ports_allows_any_port() -> None:
     ]
 
 
+def test_a_signed_port_narrower_than_its_allow_host_gets_its_own_rule() -> None:
+    """The gateway takes a host's ports from the most specific signed entry, listed host or not."""
+    scope = {
+        "allow_hosts": [".example.gov"],
+        "allow_ports": [
+            {"host": ".example.gov", "ports": {"ports": [443]}},
+            {"host": "app.example.gov", "ports": {"ports": [8443]}},
+            {"host": ".other.gov", "ports": {"ports": [443]}},
+        ],
+    }
+    policy = browser_policy(scope, IN)
+    urls = {
+        "https://www.example.gov/": True,
+        "https://app.example.gov/": False,
+        "https://app.example.gov:8443/": True,
+        "https://x.app.example.gov/": True,
+        "https://www.other.gov/": False,
+    }
+    assert _run_pac(_pac(policy), list(urls)) == [
+        IN if ok else REFUSAL_ROUTE for ok in urls.values()
+    ]
+    assert policy["URLBlocklist"] == ["*", ".app.example.gov"]
+    assert "https://.app.example.gov:8443" in policy["URLAllowlist"]
+    assert not any("other.gov" in entry for entry in policy["URLAllowlist"])
+
+
 def test_an_allow_host_inside_a_deny_is_dropped() -> None:
     policy = browser_policy({"allow_hosts": ["a.x.gov", ".b.x.gov"], "deny_hosts": [".x.gov"]}, IN)
     assert policy["URLAllowlist"] == []
