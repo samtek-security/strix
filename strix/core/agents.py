@@ -499,7 +499,8 @@ class AgentCoordinator:
         if self.parent_of.get(parent_id, "") is not None:
             return "Only the root agent can create a validator."
         for other, meta in self.metadata.items():
-            live = self.statuses.get(other) not in TERMINAL_STATUSES
+            # A stopped holder still finishing its turn, or with a child at work, still spends.
+            live = self._occupied_locked(other)
             if live and isinstance(meta, dict) and meta.get("validates") == validates:
                 return f"{validates} already has a live validator ({other})."
         return None

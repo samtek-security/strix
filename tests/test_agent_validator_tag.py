@@ -184,8 +184,26 @@ async def test_a_candidate_gets_a_new_validator_once_its_last_one_has_ended() ->
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     assert await _validator(coordinator, "v1", "root") is None
+    _end(coordinator, "v1")
+
+    assert await _validator(coordinator, "v2", "root") is None
+
+
+def _end(coordinator: AgentCoordinator, agent_id: str) -> None:
+    coordinator.statuses[agent_id] = "stopped"
+    coordinator.runtimes[agent_id].turn_settled.set()
+
+
+async def test_a_stopped_validator_holds_its_candidate_until_its_turn_settles() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    assert await _validator(coordinator, "v1", "root") is None
     coordinator.statuses["v1"] = "stopped"
 
+    assert (
+        await _validator(coordinator, "v2", "root") == "q-0007 already has a live validator (v1)."
+    )
+    coordinator.runtimes["v1"].turn_settled.set()
     assert await _validator(coordinator, "v2", "root") is None
 
 
@@ -193,7 +211,7 @@ async def test_a_replaced_validator_revived_by_any_path_holds_no_reserve() -> No
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
     assert await _validator(coordinator, "v1", "root") is None
-    coordinator.statuses["v1"] = "stopped"
+    _end(coordinator, "v1")
     assert await _validator(coordinator, "v2", "root") is None
     coordinator.statuses["v1"] = "waiting"  # a wake-up, or a stop undone by unread mail
 
