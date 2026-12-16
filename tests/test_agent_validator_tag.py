@@ -1,5 +1,5 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
-"""A child created to validate a queued candidate carries that candidate's id from its first turn."""
+"""A child created to validate a queued candidate carries its id from the first turn."""
 
 from __future__ import annotations
 
@@ -46,9 +46,8 @@ async def _create(spawner: Any, **args: Any) -> dict[str, Any]:
     )
 
 
-async def test_a_validator_is_spawned_with_its_candidate_and_the_candidates_class(
-    queue: dict[str, dict[str, Any]],
-) -> None:
+@pytest.mark.usefixtures("queue")
+async def test_a_validator_is_spawned_with_its_candidate_and_the_candidates_class() -> None:
     seen: dict[str, Any] = {}
 
     async def _spawner(**kwargs: Any) -> dict[str, Any]:
@@ -62,10 +61,9 @@ async def test_a_validator_is_spawned_with_its_candidate_and_the_candidates_clas
     assert seen["class_key"] == "sqli"
 
 
+@pytest.mark.usefixtures("queue")
 @pytest.mark.parametrize("candidate", ["q-0008", "q-0099"])
-async def test_only_a_queued_candidate_can_be_validated(
-    queue: dict[str, dict[str, Any]], candidate: str
-) -> None:
+async def test_only_a_queued_candidate_can_be_validated(candidate: str) -> None:
     async def _spawner(**_: Any) -> dict[str, Any]:
         raise AssertionError("must not spawn")
 
@@ -75,7 +73,8 @@ async def test_only_a_queued_candidate_can_be_validated(
     assert "not a queued exploitation candidate" in result["error"]
 
 
-async def test_a_child_without_a_candidate_carries_no_tag(queue: dict[str, dict[str, Any]]) -> None:
+@pytest.mark.usefixtures("queue")
+async def test_a_child_without_a_candidate_carries_no_tag() -> None:
     seen: dict[str, Any] = {}
 
     async def _spawner(**kwargs: Any) -> dict[str, Any]:

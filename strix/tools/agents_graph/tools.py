@@ -41,11 +41,12 @@ VALIDATES_TAG = "validates"
 
 
 def _queued_candidate(item_id: str) -> dict[str, Any] | None:
-    from strix.tools.exploitation import tool as exploitation
+    from strix.tools.exploitation import tool as exploitation  # noqa: PLC0415
 
     with exploitation._io_lock:
         item = exploitation._queue.get(item_id)
         return dict(item) if item is not None and item.get("status") == "queued" else None
+
 
 # The host's check before a subagent may finish. Given the agent id, it returns why the agent may
 # not finish yet, or None. Unset, agent_finish behaves as it always has.
@@ -756,7 +757,7 @@ async def _continuation(
 
 
 @function_tool(timeout=120)
-async def create_agent(  # noqa: PLR0911
+async def create_agent(  # noqa: PLR0911, PLR0917
     ctx: RunContextWrapper,
     name: str,
     task: str,
