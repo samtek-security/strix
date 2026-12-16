@@ -17,8 +17,19 @@ import stat
 
 ENV = "RECON_GATEWAY_HOSTS_FILE"
 MAX_ENTRIES = 64
-# Cloud metadata endpoints outside link-local space: one in unique-local IPv6, one in shared space.
-_METADATA = frozenset(ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200"))
+# Cloud metadata endpoints outside link-local space, and NAT64 prefixes, which can carry any IPv4
+# address (a link-local one included) inside an IPv6 one.
+_REFUSED = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "fd00:ec2::254/128",  # AWS, IPv6
+        "fd20:ce::254/128",  # Google, IPv6
+        "100.100.100.200/32",  # Alibaba
+        "192.0.0.192/32",  # Oracle
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+    )
+)
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -43,7 +54,7 @@ def _check_address(name: str, text: str) -> str:
         or addr.is_unspecified
         or addr.is_multicast
         or addr.is_reserved
-        or addr in _METADATA
+        or any(addr in net for net in _REFUSED)
     ):
         raise ValueError(f"gateway host {name!r} points at a refused address: {text!r}")
     return str(addr)
