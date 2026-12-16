@@ -337,3 +337,50 @@ async def test_a_downgraded_lead_keeps_its_reason_across_a_resume(queued: dict) 
     again = await _promote(host, caido_request_id="gw-reflection-1")
     assert again["resumed"] is True
     assert queued["verdict_reason"] == "browser execution was not proved (prepared)"
+
+
+async def test_a_form_render_passes_its_fields_and_records_their_names(queued: dict) -> None:
+    host = _Host()
+    await _prepared(host)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/vulnerabilities/csp/",
+        form_fields=[["include", "<svg onload=1>"], ["Submit", "Include"]],
+    )
+    assert out == {"success": True, "outcome": "proved", "render_capture_id": _RENDER}
+    assert host.observed[0]["form"] == [("include", "<svg onload=1>"), ("Submit", "Include")]
+    record = queued["browser_proof"]
+    assert record["render_method"] == "POST"
+    assert record["render_form"] == ["include", "Submit"]
+    assert "<svg" not in json.dumps(record["render_form"])
+    assert "one form POST of fields ['include', 'Submit']" in bp.browser_proof_summary(queued)
+
+
+async def test_a_route_render_sends_no_form_and_records_a_get(queued: dict) -> None:
+    host = _Host()
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert "form" not in host.observed[0]
+    assert queued["browser_proof"]["render_method"] == "GET"
+    assert queued["browser_proof"]["render_form"] == []
+    assert "Rendered at '/#/search?q=x'" in bp.browser_proof_summary(queued)
+
+
+async def test_form_fields_that_are_not_a_list_spend_nothing(queued: dict) -> None:
+    host = _Host()
+    await _prepared(host)
+    tool = bp.observe_browser_xss_proof
+    args = {"item_id": "q-0001", "proof_id": "xattempt1", "render_route": "/csp"}
+    out = await tool.on_invoke_tool(_ctx(host, tool.name), json.dumps({**args, "form_fields": "include=x"}))
+    assert "error" in out.lower()
+    assert host.observed == []
+    assert queued["browser_proof"]["outcome"] == "prepared"
