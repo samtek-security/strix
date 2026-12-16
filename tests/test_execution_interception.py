@@ -275,6 +275,7 @@ async def test_gateway_tool_uses_only_its_bound_one_shot_ticket() -> None:
                 "session_id": "s1",
                 "elapsed_ms": 1,
                 "response_raw": b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                "capture_id": "gw-replayed",
             }
 
     client = Client()
@@ -287,10 +288,27 @@ async def test_gateway_tool_uses_only_its_bound_one_shot_ticket() -> None:
         context=context, tool_name="repeat_request", tool_call_id="one", tool_arguments="{}"
     )
     result = json.loads(await proxy_tools.repeat_request.on_invoke_tool(ctx, json.dumps(arguments)))
-    assert result["success"] is True
+    assert result["success"] is True and result["capture_id"] == "gw-replayed"
     assert client.calls[0]["ticket"] == "ticket-one"
     second = json.loads(await proxy_tools.repeat_request.on_invoke_tool(ctx, json.dumps(arguments)))
     assert second["success"] is False and len(client.calls) == 1
+
+
+def test_replay_result_names_the_replayed_capture_only_when_the_gateway_did() -> None:
+    replay = {
+        "status": "DONE",
+        "session_id": "s1",
+        "elapsed_ms": 1,
+        "response_raw": b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+    }
+    without = json.loads(proxy_tools._format_replay_tool_result(replay))
+    assert without["success"] is True and "capture_id" not in without
+    replayed = "gw-" + "a" * 12 + "-" + "b" * 32
+    named = json.loads(proxy_tools._format_replay_tool_result({**replay, "capture_id": replayed}))
+    assert named["capture_id"] == replayed
+    for absent in (None, "", 7, ["x"]):
+        out = json.loads(proxy_tools._format_replay_tool_result({**replay, "capture_id": absent}))
+        assert "capture_id" not in out
 
 
 @pytest.mark.asyncio
