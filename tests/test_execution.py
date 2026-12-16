@@ -916,9 +916,13 @@ async def test_structured_provider_refusal_fails_interactive_agent(
 ) -> None:
     refusal = "This request was blocked under the provider's usage policy."
     stream = _StructuredRefusalStream(refusal)
-    monkeypatch.setattr(
-        "strix.core.execution.Runner.run_streamed", lambda *_args, **_kwargs: stream
-    )
+    sent: list[Any] = []
+
+    def run_streamed(*_args: Any, **kwargs: Any) -> Any:
+        sent.append(kwargs["input"])
+        return stream
+
+    monkeypatch.setattr("strix.core.execution.Runner.run_streamed", run_streamed)
     coordinator = AgentCoordinator()
     await coordinator.register("root", "strix", parent_id=None)
 
@@ -939,7 +943,9 @@ async def test_structured_provider_refusal_fails_interactive_agent(
     assert result is None
     assert coordinator.statuses["root"] == "failed"
     assert coordinator.errors["root"] == f"{execution.PROVIDER_REFUSAL_ERROR_PREFIX}{refusal}"
-    assert coordinator.provider_refusals == {"root": execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS}
+    # No session, so nothing to change the refused request: it is sent once, never resent (#4090).
+    assert sent == ["task"]
+    assert coordinator.provider_refusals == {"root": 1}
 
 
 @pytest.mark.asyncio
