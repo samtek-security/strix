@@ -1592,11 +1592,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 raise coordinator.fatal_error  # noqa: TRY301
             if coordinator.shutdown_requested:
                 raise asyncio.CancelledError  # noqa: TRY301
-            if turns_left < 1:
-                # Before compaction too: its summary is a paid call this cycle has no turns for.
-                raise MaxTurnsExceeded(  # noqa: TRY301
-                    f"Max turns ({max_turns}) exceeded across this cycle's retries"
-                )
             if session is not None:
                 max_images = context.get("max_context_images")
                 if isinstance(max_images, int):
@@ -1728,6 +1723,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             raise
         except Exception as exc:
             turns_used += _turns_spent(stream, turns_left)
+            # Every recovery below exists to run another turn, and some cost money first (the
+            # forced compaction's summary) or wake the parent (a refusal park). With no turns
+            # left none of them starts: the error takes the failure path as it is.
+            turns_remain = turns_used < max_turns
             if coordinator.shutdown_requested:
                 # None of the recovery below is worth running once teardown has
                 # started: image-strip recovery mutates the resumable session, and
@@ -1738,7 +1737,12 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 # counting on being left alone.
                 await coordinator.mark_turn_settled(agent_id)
                 raise asyncio.CancelledError from None
-            if image_strips < 3 and session is not None and _is_image_rejection(exc):
+            if (
+                turns_remain
+                and image_strips < 3
+                and session is not None
+                and _is_image_rejection(exc)
+            ):
                 try:
                     stripped = await strip_all_images_from_session(session)
                 except Exception:
@@ -1762,7 +1766,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     input_data = []
                     continue
             if (
-                compactions < _MAX_COMPACTIONS_PER_CYCLE
+                turns_remain
+                and compactions < _MAX_COMPACTIONS_PER_CYCLE
                 and session is not None
                 and is_context_overflow(exc)
             ):
@@ -1815,7 +1820,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             agent_id,
                         )
                 under_cap = (
-                    streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
+                    turns_remain
+                    and streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
                     and total < _MAX_LIFETIME_PROVIDER_REFUSALS
                 )
                 replay = not isinstance(exc, GatewayRefusalError)
@@ -1854,7 +1860,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     if await _agent_status(coordinator, agent_id) != "waiting":
                         # Stopped while parked, by its parent or the scan; that stop stands.
                         return None
-            if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
+            if (
+                turns_remain
+                and model_retries < _MAX_TRANSIENT_MODEL_RETRIES
+                and _is_transient_model_error(exc)
+            ):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)
                 logger.warning(

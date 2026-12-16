@@ -11,7 +11,6 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from agents.exceptions import MaxTurnsExceeded
 from agents.memory import SQLiteSession
 from agents.models._response_terminal import response_terminal_failure_error
 from litellm.exceptions import ContextWindowExceededError
@@ -226,18 +225,32 @@ async def test_a_transient_retry_gets_only_the_turns_left(
     assert allowances == [_MAX_TURNS, _MAX_TURNS - 5]
 
 
-async def test_retries_across_paths_stop_the_cycle_once_the_allowance_is_spent(
+def _recoveries(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """Record every recovery the cycle starts: an image strip or a forced compaction."""
+    seen: dict[str, list[Any]] = {"strip": [], "compact": []}
+
+    async def strip(_session: Any) -> bool:
+        seen["strip"].append(True)
+        return True
+
+    async def compact(*_args: Any, force: bool = False, **_kwargs: Any) -> bool:
+        seen["compact"].append(force)
+        return force
+
+    monkeypatch.setattr(execution, "strip_all_images_from_session", strip)
+    monkeypatch.setattr(execution, "_compact_session", compact)
+    monkeypatch.setattr(execution, "_TRANSIENT_MODEL_RETRY_BASE_DELAY_S", 0.0)
+    monkeypatch.setattr(execution, "_TRANSIENT_MODEL_RETRY_MAX_DELAY_S", 0.0)
+    return seen
+
+
+async def test_retries_across_paths_stop_once_the_allowance_is_spent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An SDK run that hits its own cap reports one turn past it; only the allowance counts."""
     coordinator = await _graph()
     session = await _session(tmp_path, coordinator)
-    compactions = _no_compaction(monkeypatch, forced=True)
-
-    async def strip(_session: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(execution, "strip_all_images_from_session", strip)
+    seen = _recoveries(monkeypatch)
     allowances = _streams(
         monkeypatch,
         _Stream(4, _image_rejection()),
@@ -245,13 +258,55 @@ async def test_retries_across_paths_stop_the_cycle_once_the_allowance_is_spent(
         _Stream(1),
     )
 
-    with pytest.raises(MaxTurnsExceeded, match="across this cycle's retries"):
+    with pytest.raises(ContextWindowExceededError):
         await _cycle(coordinator, session)
     assert allowances == [_MAX_TURNS, _MAX_TURNS - 4]
-    assert coordinator.statuses["child"] == "stopped"
-    # The forced compaction ran for the overflow; no proactive one ran on the pass that
-    # had no turns left, since its summary is a paid call.
-    assert compactions.count(False) == 2
+    assert seen["strip"] == [True]
+    assert True not in seen["compact"]  # the overflow came on the last turn: no paid summary
+    assert coordinator.statuses["child"] == "failed"
+    session.close()
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (_image_rejection, False),
+        (_overflow, False),
+        (_usage_policy, True),
+        (lambda: execution.GatewayRefusalError("vertex refused the call"), True),
+        (lambda: APIError("stream dropped", _REQUEST, body=None), False),
+    ],
+    ids=["image", "overflow", "refusal", "gateway-refusal", "transient"],
+)
+async def test_a_failure_on_the_last_turn_starts_no_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Any, refused: bool
+) -> None:
+    coordinator = await _graph()
+    session = await _session(tmp_path, coordinator)
+    seen = _recoveries(monkeypatch)
+    before = await session.get_items()
+    allowances = _streams(monkeypatch, _Stream(_MAX_TURNS, error()), _Stream(1))
+
+    cycle = asyncio.create_task(_cycle(coordinator, session))
+    done, _ = await asyncio.wait({cycle}, timeout=5)
+    assert done, "the child parked or retried with no turns left"
+
+    assert allowances == [_MAX_TURNS]
+    assert seen["strip"] == []
+    assert True not in seen["compact"]
+    assert coordinator.statuses["child"] in ("stopped", "failed")
+    assert "child" not in coordinator.wait_kinds
+    if refused:
+        # Told it stopped, not invited to resume a child with no turns left.
+        assert cycle.result() is None
+        assert coordinator.statuses["child"] == "stopped"
+        notices = [
+            m for m in coordinator.runtimes["root"].mailbox if m.get("type") == "provider_refusal"
+        ]
+        assert len(notices) == 1
+    # No skip note for a turn that will never run.
+    assert "[Step refused]" not in str(await session.get_items())
+    assert len(await session.get_items()) <= len(before)
     session.close()
 
 
