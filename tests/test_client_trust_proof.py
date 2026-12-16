@@ -468,7 +468,7 @@ def test_a_proof_naming_a_failure_is_not_proof(reason: str) -> None:
 @pytest.mark.parametrize(
     "saved", [_proved(reason=_LEAK, body=_LEAK), _proved(control_capture_id=_LEAK), _LEAK]
 )
-async def test_a_restored_record_is_listed_only_once_rechecked(
+async def test_a_restored_record_is_listed_only_through_the_loader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: Any
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -485,3 +485,41 @@ async def test_a_restored_record_is_listed_only_once_rechecked(
         assert ct.client_trust_proof_gate(ex._queue["q-0001"], None)[0] == "lead"
     finally:
         ex._queue.clear()
+
+
+def test_every_read_of_a_stored_record_goes_through_the_loader() -> None:
+    # The record key may be named only by the loader, the writer and the presence check; every
+    # other function reaches the record by calling them. Found by walking the whole package.
+    import ast  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    import strix  # noqa: PLC0415
+
+    allowed = {"has_record", "stored_record", "_store"}
+    key_uses: list[str] = []
+    calls: list[str] = []
+    for path in sorted(Path(strix.__file__).parent.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(func):
+                named = (isinstance(node, ast.Constant) and node.value == ct.RECORD_KEY) or (
+                    isinstance(node, ast.Name | ast.Attribute)
+                    and (getattr(node, "id", None) or getattr(node, "attr", None)) == "RECORD_KEY"
+                )
+                if named:
+                    key_uses.append(f"{path.name}:{func.name}")
+                if isinstance(node, ast.Call):
+                    callee = node.func
+                    name = getattr(callee, "id", None) or getattr(callee, "attr", None)
+                    if name in {*allowed, "has_client_trust_record", "listed_item"}:
+                        calls.append(f"{path.name}:{func.name}")
+    # The runner's context key shares the string and is not a record read.
+    outside = sorted(
+        use for use in key_uses if use.split(":")[1] not in allowed and "runner.py" not in use
+    )
+    assert outside == []
+    assert {use.split(":")[1] for use in key_uses if "runner.py" not in use} == allowed
+    # list, prove (x6), gate (x2), summary, promote, browser prepare, listed (x2).
+    assert len(calls) >= 14, calls
