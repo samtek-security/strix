@@ -19,7 +19,8 @@ FETCH = re.compile(
     r"|\bapt(-get)? install\b|\buv pip install\b"
     r"|\b(curl|wget)\b[^`\n]*https?://[^/\s]*"
     r"(github|githubusercontent|gitlab|pypi|npmjs|crates\.io|ghcr\.io|gcr\.io|docker\.io)"
-    r"|\bdownload\b[^.\n]*\b(at runtime|as needed)\b",
+    r"|\b(download|install)\b[^.\n]*\b(at runtime|as needed|when you need)\b"
+    r"|\binstall\b[^.\n]*\b(pip|pipx|npm)\b",
     re.IGNORECASE,
 )
 # Install instructions that predate this check, rewritten under samtek-security/recon#4022.
@@ -113,11 +114,16 @@ def test_the_pattern_catches_the_instructions_that_tripped_the_stop() -> None:
         "curl -s https://raw.githubusercontent.com/danielmiessler/SecLists/master/x.txt",
         "git clone https://github.com/x/y",
         "pipx install impacket",
+        "- wordlists - Currently empty, but you should download wordlists here when you need.",
+        "- You can install any additional tools/packages with user-level installs (pip, npm).",
+        "If you need a tool that is not installed, install it into the sandbox at runtime.",
     ):
         assert FETCH.search(line), line
     for line in (
         "- https://github.com/projectdiscovery/nuclei",
         "ffuf -u https://target.tld/FUZZ",
         "Review file handling: upload, download, processing",
+        "**pre-installed** — import them directly, no install step needed:",
+        "- Nothing can be installed: package indexes are out of scope.",
     ):
         assert not FETCH.search(line), line

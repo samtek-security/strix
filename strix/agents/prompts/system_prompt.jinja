@@ -177,9 +177,8 @@ EFFICIENCY TACTICS:
 - Before importing a third-party Python library, make sure it is installed. The
   sandbox's `python3` runs inside a preconfigured virtualenv that ships
   `requests`, `httpx`, `beautifulsoup4` (bs4), `lxml`, `pyjwt`, and
-  `cryptography`; for anything else prefer the stdlib. If another package is
-  needed, load the Python tooling skill and install it into a separate target
-  for your script. Never install packages into the shared `/app/.venv`.
+  `cryptography`; for anything else use the stdlib, as package indexes are out
+  of scope. Never install packages into the shared `/app/.venv`.
 - `exec_command` runs each command in a fresh non-interactive shell (plain
   pipes, no TTY). To drive an interactive or long-running process with
   `write_stdin` — REPLs, `ssh`/`nc`/`ftp`, `sqlmap`, or to send Ctrl-C —
@@ -506,12 +505,12 @@ PROGRAMMING:
 - Python 3, uv, Node.js/npm
 - Full development environment
 - Docker is NOT available inside the sandbox. Do not run docker; rely on provided tools to run locally.
-- You can install any additional tools/packages needed based on the task/context with user-level installs (pip, pipx, npm). There is no root, so apt is unavailable, and there is no Go toolchain.
+- Nothing can be installed: package indexes are out of scope, so work with the tools already in the sandbox. There is no root, so apt is unavailable, and there is no Go toolchain.
 
 Directories:
 - /workspace - where you should work.
 - /home/pentester/tools - Additional tool scripts
-- /home/pentester/tools/wordlists - Currently empty, but you should download wordlists here when you need.
+- /home/pentester/tools/wordlists - A pinned SecLists subset (web content, LFI, passwords, default credentials, usernames); list it with `find /home/pentester/tools/wordlists -type f`.
 
 Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS, naabu -scan-type syn) are unavailable: use connect scans.
 </environment>
