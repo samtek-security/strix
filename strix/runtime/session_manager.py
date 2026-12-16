@@ -54,7 +54,7 @@ _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 # record outlives whichever path tore it down. The engine takes it with take_browser_refusals().
 _BROWSER_REFUSALS: dict[str, bytes] = {}
 _BROWSER_REFUSALS_KEPT = 64
-_BROWSER_REFUSALS_READ_S = 30.0
+_BROWSER_REFUSALS_READ_S = 3.0
 
 # Manifest root inside the container; entry keys hang off this path.
 _WORKSPACE_ROOT = "/workspace"
@@ -791,20 +791,32 @@ async def _discard_session(client: Any, session: Any) -> None:
         logger.warning("Discarding a half-started sandbox session failed", exc_info=True)
 
 
-async def _keep_browser_refusals(scan_id: str, client: Any, session: Any) -> None:
-    reader = getattr(client, "browser_refusals", None)
-    if reader is None:
-        return
+async def _read_browser_refusals(scan_id: str, bundle: dict[str, Any], deadline: float) -> bytes:
+    """The live sandbox's record, read at most once: whoever reads it marks the bundle, so the
+    teardown that follows a collection does not keep a second copy."""
+    session = bundle.get("session")
+    pending = isinstance(session, DeferredSandboxSession) and session.pending
+    reader = getattr(bundle.get("client"), "browser_refusals", None)
+    if reader is None or session is None or pending or bundle.get("_browser_refusals_read"):
+        return b""
+    bundle["_browser_refusals_read"] = True
     try:
-        record = await asyncio.wait_for(reader(session), _BROWSER_REFUSALS_READ_S)
-    except Exception:  # noqa: BLE001 - a lost record must never stop the teardown
-        logger.warning("cleanup(%s): browser refusal record not read", scan_id, exc_info=True)
-        return
+        return bytes(await asyncio.wait_for(reader(session), deadline))
+    except Exception:  # noqa: BLE001 - a lost record must never stop the caller
+        logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
+        return b""
+
+
+def _keep(scan_id: str, record: bytes) -> None:
     if not record:
         return
-    # A retried scan tears down more than one sandbox; each record is bounded where it is read.
-    kept = _BROWSER_REFUSALS.pop(scan_id, b"")
-    _BROWSER_REFUSALS[scan_id] = (kept + record)[-2 * browser_scope.RECORD_READ_LIMIT :]
+    combined = _BROWSER_REFUSALS.pop(scan_id, b"") + record.rstrip(b"\n") + b"\n"
+    limit = 2 * browser_scope.RECORD_READ_LIMIT
+    if len(combined) > limit:
+        # Cut at a line boundary, and say so: the oldest records are gone.
+        tail = combined[-limit:]
+        combined = b'{"truncated": true}\n' + tail[tail.find(b"\n") + 1 :]
+    _BROWSER_REFUSALS[scan_id] = combined
     while len(_BROWSER_REFUSALS) > _BROWSER_REFUSALS_KEPT:
         del _BROWSER_REFUSALS[next(iter(_BROWSER_REFUSALS))]
 
@@ -812,6 +824,16 @@ async def _keep_browser_refusals(scan_id: str, client: Any, session: Any) -> Non
 def take_browser_refusals(scan_id: str) -> bytes:
     """The refusal records of ``scan_id``'s torn-down sandboxes, once; b"" when there are none."""
     return _BROWSER_REFUSALS.pop(scan_id, b"")
+
+
+async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> bytes:
+    """Every refusal record of ``scan_id`` not yet collected: those kept from torn-down sandboxes
+    and the live sandbox's own, which its teardown then does not keep again."""
+    kept = take_browser_refusals(scan_id)
+    bundle = _SESSION_CACHE.get(scan_id)
+    live = await _read_browser_refusals(scan_id, bundle, deadline) if bundle else b""
+    joined = b"\n".join(part.rstrip(b"\n") for part in (kept, live) if part)
+    return joined + b"\n" if joined else b""
 
 
 async def cleanup(scan_id: str) -> None:
@@ -850,8 +872,8 @@ async def cleanup(scan_id: str) -> None:
                 logger.debug("cleanup(%s): purge_auth_state raised", scan_id, exc_info=True)
 
         client = bundle["client"]
-        if session is not None and not pending:
-            await _keep_browser_refusals(scan_id, client, session)
+        # Short, so the delete below still fits a caller's own cleanup deadline.
+        _keep(scan_id, await _read_browser_refusals(scan_id, bundle, _BROWSER_REFUSALS_READ_S))
         try:
             await client.delete(bundle["session"])
             logger.info("Cleaned up sandbox session for scan %s", scan_id)

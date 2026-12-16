@@ -32,14 +32,15 @@ REFUSAL_ROUTE = f"PROXY 127.0.0.1:{REFUSAL_PORT}"
 # Where the Docker sandbox's entrypoint has the refusal listener record.
 DOCKER_REFUSALS = "/var/lib/recon-sandbox/browser-refusals.jsonl"
 # Reading a record: at most 10000 records of under 200 bytes from the listener, so anything longer
-# was not written by it. A non-regular file or a stalled read gives up rather than hang teardown.
+# was not written by it. A non-regular file or a stalled read gives up within 3 s, so a teardown
+# that reads it still fits its own deadline.
 RECORD_READ_LIMIT = 4 * 1024 * 1024
 
 
 def read_record_command(path: str) -> list[str]:
     return [
         "timeout",
-        "10",
+        "3",
         "sh",
         "-c",
         f'test -f "$1" && test ! -L "$1" && exec head -c {RECORD_READ_LIMIT} -- "$1"',

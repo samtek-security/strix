@@ -205,3 +205,49 @@ async def test_kept_records_are_bounded_in_number(monkeypatch: pytest.MonkeyPatc
         await session_manager.cleanup(f"s{i}")
     assert len(session_manager._BROWSER_REFUSALS) == session_manager._BROWSER_REFUSALS_KEPT
     assert session_manager.take_browser_refusals("s0") == b""
+
+
+@pytest.mark.asyncio
+async def test_a_collected_record_is_not_kept_again_by_the_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-3": b'{"kept": 1}\n'})
+    client = _RecordingClient(b'{"live": 1}\n')
+    session_manager._SESSION_CACHE["scan-3"] = {"client": client, "session": object()}
+    collected = await session_manager.collect_browser_refusals("scan-3")
+    assert collected == b'{"kept": 1}\n{"live": 1}\n'
+    await session_manager.cleanup("scan-3")
+    assert client.deleted
+    assert session_manager.take_browser_refusals("scan-3") == b""
+
+
+@pytest.mark.asyncio
+async def test_a_hung_record_read_leaves_the_delete_inside_a_ten_second_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The elapsed-stop path gives the whole cleanup 10 s; the record read must not use it up."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _Hangs(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            await asyncio.sleep(60)
+            return b""
+
+    client = _Hangs(b"")
+    session_manager._SESSION_CACHE["scan-4"] = {"client": client, "session": object()}
+    await asyncio.wait_for(session_manager.cleanup("scan-4"), 10)
+    assert client.deleted
+
+
+def test_trimming_kept_records_keeps_whole_lines_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    monkeypatch.setattr(session_manager.browser_scope, "RECORD_READ_LIMIT", 20)
+    for i in range(5):
+        session_manager._keep("scan-5", b'{"n": %d}\n' % i)
+    lines = session_manager.take_browser_refusals("scan-5").splitlines()
+    assert lines[0] == b'{"truncated": true}'
+    # Every line left parses, and what is left is the newest records, in order.
+    kept = [json.loads(x)["n"] for x in lines[1:]]
+    assert kept == list(range(5 - len(kept), 5)) and 0 < len(kept) < 5

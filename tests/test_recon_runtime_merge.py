@@ -855,5 +855,5 @@ async def test_browser_refusals_are_read_from_the_agent_container(
     assert await client.browser_refusals(session) == expected
     ((command, kwargs),) = calls
     assert kwargs == {"demux": True, "stdin": False}
-    assert command[:2] == ["timeout", "10"]
+    assert command[:2] == ["timeout", "3"]
     assert command[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl"
