@@ -10,6 +10,17 @@ if [ ! -f /app/certs/ca.p12 ]; then
   exit 1
 fi
 
+# Caido registers an OAuth client with its cloud (api.caido.io) at every start, and 0.56 has no flag
+# or setting to turn that off (--no-sync does not). Through the sandbox's proxy that call reaches the
+# egress gateway, which denies it as out of scope and counts it toward the engagement's RoE-violation
+# stop before the agent has acted. Caido's own client therefore gets a proxy that refuses every
+# connection, so the call fails inside the container. Its proxy listener forwards without the
+# environment's proxy, so traffic sent through Caido is unaffected.
+CAIDO_NO_EGRESS=http://127.0.0.1:9
+
+env http_proxy="$CAIDO_NO_EGRESS" https_proxy="$CAIDO_NO_EGRESS" all_proxy="$CAIDO_NO_EGRESS" \
+    HTTP_PROXY="$CAIDO_NO_EGRESS" HTTPS_PROXY="$CAIDO_NO_EGRESS" ALL_PROXY="$CAIDO_NO_EGRESS" \
+    no_proxy= NO_PROXY= \
 caido-cli --listen 0.0.0.0:${CAIDO_PORT} \
           --allow-guests \
           --no-logging \
