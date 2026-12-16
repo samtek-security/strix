@@ -134,10 +134,10 @@ def load_from_env(service_hosts: Iterable[str] = ()) -> dict[str, str]:
     if stat.S_IMODE(info.st_mode) & 0o022:
         os.close(fd)
         raise ValueError(f"{ENV} {path!r} must not be writable by group or other")
-    with os.fdopen(fd, encoding="utf-8") as handle:
-        text = handle.read(64 * 1024 + 1)
-    if len(text) > 64 * 1024:
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read(64 * 1024 + 1)
+    if len(data) > 64 * 1024:
         raise ValueError(f"{ENV} {path!r} is larger than 64 KiB")
-    hosts = parse(text)
+    hosts = parse(data.decode("utf-8"))
     _refuse_service_names(hosts, service_hosts)
     return hosts
