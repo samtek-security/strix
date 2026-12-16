@@ -301,6 +301,24 @@ def test_a_record_read_back_unproved_is_a_lead_whatever_capture_it_holds() -> No
     assert ct.client_trust_proof_gate(item, _ACCEPTED)[0] == "lead"
 
 
+@pytest.mark.parametrize("missing", ["control_capture_id", "pairing_after_capture_id"])
+def test_a_restored_record_missing_a_capture_is_a_lead(missing: str) -> None:
+    record = _proved()
+    del record[missing]
+    assert ct.client_trust_proof_gate({"client_trust_proof": record}, None)[0] == "lead"
+
+
+async def test_a_run_without_a_saved_queue_sends_nothing(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _Host()
+    monkeypatch.setattr(ex, "_queue_path", None)
+    out = await _prove(host)
+    assert out["success"] is False
+    assert host.calls == []
+    assert "client_trust_proof" not in queued
+
+
 def test_an_item_without_an_attempt_keeps_todays_gate() -> None:
     assert ct.client_trust_proof_gate({"id": "q-1"}, "gw-1") == ("none", None)
 
