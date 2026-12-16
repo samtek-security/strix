@@ -799,12 +799,14 @@ async def _read_browser_refusals(scan_id: str, bundle: dict[str, Any], deadline:
     reader = getattr(bundle.get("client"), "browser_refusals", None)
     if reader is None or session is None or pending or bundle.get("_browser_refusals_read"):
         return b""
-    bundle["_browser_refusals_read"] = True
     try:
-        return bytes(await asyncio.wait_for(reader(session), deadline))
+        record = bytes(await asyncio.wait_for(reader(session), deadline))
     except Exception:  # noqa: BLE001 - a lost record must never stop the caller
+        # Left unmarked, so the teardown that follows tries again.
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         return b""
+    bundle["_browser_refusals_read"] = True
+    return record
 
 
 def _keep(scan_id: str, record: bytes) -> None:
@@ -829,9 +831,10 @@ def take_browser_refusals(scan_id: str) -> bytes:
 async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> bytes:
     """Every refusal record of ``scan_id`` not yet collected: those kept from torn-down sandboxes
     and the live sandbox's own, which its teardown then does not keep again."""
-    kept = take_browser_refusals(scan_id)
     bundle = _SESSION_CACHE.get(scan_id)
     live = await _read_browser_refusals(scan_id, bundle, deadline) if bundle else b""
+    # Taken only now: a caller cancelled during the live read leaves them for the next collection.
+    kept = take_browser_refusals(scan_id)
     joined = b"\n".join(part.rstrip(b"\n") for part in (kept, live) if part)
     return joined + b"\n" if joined else b""
 

@@ -251,3 +251,46 @@ def test_trimming_kept_records_keeps_whole_lines_and_says_so(
     # Every line left parses, and what is left is the newest records, in order.
     kept = [json.loads(x)["n"] for x in lines[1:]]
     assert kept == list(range(5 - len(kept), 5)) and 0 < len(kept) < 5
+
+
+@pytest.mark.asyncio
+async def test_a_failed_live_read_is_tried_again_at_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _FailsOnce(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                raise OSError("daemon busy")
+            return b'{"live": 1}\n'
+
+    client = _FailsOnce(b"")
+    session_manager._SESSION_CACHE["scan-6"] = {"client": client, "session": object()}
+    assert await session_manager.collect_browser_refusals("scan-6") == b""
+    await session_manager.cleanup("scan-6")
+    assert session_manager.take_browser_refusals("scan-6") == b'{"live": 1}\n'
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_collection_leaves_the_kept_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-7": b'{"kept": 1}\n'})
+
+    class _Slow(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            await asyncio.sleep(60)
+            return b""
+
+    session_manager._SESSION_CACHE["scan-7"] = {"client": _Slow(b""), "session": object()}
+    task = asyncio.ensure_future(session_manager.collect_browser_refusals("scan-7"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    session_manager._SESSION_CACHE.pop("scan-7")
+    assert session_manager.take_browser_refusals("scan-7") == b'{"kept": 1}\n'

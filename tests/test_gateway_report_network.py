@@ -396,7 +396,6 @@ def test_the_agent_is_never_attached_to_the_report_network(
     report.connect.assert_called_once_with(gateway)
 
 
-
 def test_the_agent_gets_a_browser_policy_routed_to_the_gateway(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -430,4 +429,28 @@ def test_a_scope_the_browser_cannot_hold_removes_the_gateway_and_refuses(
     with pytest.raises(BrowserScopeError):
         _run_backend(tmp_path)
 
+    gateway.remove.assert_called_once_with(force=True)
+
+
+def test_a_spec_changed_after_the_gateway_read_it_refuses_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The browser and the gateway must hold the same scope: a spec rewritten while the gateway
+    starts (here, wider than the one the gateway read) stops the run before the agent exists."""
+    client, gateway = _start(monkeypatch, tmp_path, report=_network(), egress=MagicMock())
+    agent = MagicMock(side_effect=_StopAtAgentError)
+    monkeypatch.setattr(docker_client, "ReconDockerSandboxClient", agent)
+
+    def gateway_starts(*_a: Any, **_k: Any) -> MagicMock:
+        (tmp_path / "gateway.json").write_text(
+            '{"scope": {"allow_hosts": ["app.example.gov", "other.example.gov"]}}'
+        )
+        return gateway
+
+    client.containers.run.side_effect = gateway_starts
+
+    with pytest.raises(RuntimeError, match="spec changed"):
+        _run_backend(tmp_path)
+
+    agent.assert_not_called()
     gateway.remove.assert_called_once_with(force=True)
