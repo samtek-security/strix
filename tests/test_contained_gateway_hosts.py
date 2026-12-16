@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -80,11 +82,74 @@ def _run_backend(
     return client
 
 
+_PINNED: dict[str, pytest.MonkeyPatch] = {}
+
+
+@pytest.fixture(autouse=True)
+def _checked_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that was checked: the lab address is cleared and _hosts_file pins what it writes."""
+    monkeypatch.setenv(gateway_hosts.ADDRESSES_ENV, "100.113.176.2")
+    # A well-formed pin no file matches, for the tests that never get as far as hashing.
+    monkeypatch.setenv(gateway_hosts.SHA256_ENV, "0" * 64)
+    _PINNED["mp"] = monkeypatch
+
+
 def _hosts_file(tmp_path: Any, text: str, mode: int = 0o644) -> str:
     path = tmp_path / "bench-hosts"
     path.write_text(text)
     path.chmod(mode)
+    _PINNED["mp"].setenv(gateway_hosts.SHA256_ENV, hashlib.sha256(path.read_bytes()).hexdigest())
     return str(path)
+
+
+def test_a_file_edited_after_the_run_was_checked_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    path = _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\n")
+    monkeypatch.setenv(gateway_hosts.ENV, path)
+    assert gateway_hosts.load_from_env() == {"sqli.lab.test": "100.113.176.2"}
+    with Path(path).open("a") as handle:
+        handle.write("xss.lab.test 100.113.176.2\n")
+    with pytest.raises(ValueError, match="not the file this run was checked against"):
+        gateway_hosts.load_from_env()
+    client = _run_backend(monkeypatch, tmp_path)
+    assert isinstance(client.raised, ValueError)
+    client.containers.run.assert_not_called()
+
+
+@pytest.mark.parametrize("pin", ["", "0" * 63, "A" * 64])
+def test_a_file_with_no_usable_pin_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, pin: str
+) -> None:
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\n"))
+    monkeypatch.setenv(gateway_hosts.SHA256_ENV, pin)
+    with pytest.raises(ValueError, match="names no SHA-256"):
+        gateway_hosts.load_from_env()
+
+
+def test_an_address_outside_the_cleared_lab_set_stops_the_run_whatever_the_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # The pin matches this very file, so only the address check stands between it and the scan.
+    monkeypatch.setenv(
+        gateway_hosts.ENV,
+        _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\nxss.lab.test 198.51.100.7\n"),
+    )
+    with pytest.raises(ValueError, match=r"198\.51\.100\.7, not a cleared lab address"):
+        gateway_hosts.load_from_env()
+    client = _run_backend(monkeypatch, tmp_path)
+    assert isinstance(client.raised, ValueError)
+    client.containers.run.assert_not_called()
+
+
+@pytest.mark.parametrize("cleared", ["", " , ", "not-an-address"])
+def test_a_file_with_no_cleared_addresses_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, cleared: str
+) -> None:
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, "sqli.lab.test 100.113.176.2\n"))
+    monkeypatch.setenv(gateway_hosts.ADDRESSES_ENV, cleared)
+    with pytest.raises(ValueError, match=gateway_hosts.ADDRESSES_ENV):
+        gateway_hosts.load_from_env()
 
 
 def test_the_gateway_gets_each_listed_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
