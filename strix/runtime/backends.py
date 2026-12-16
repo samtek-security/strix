@@ -19,7 +19,7 @@ from stat import S_IMODE, S_ISREG
 from typing import TYPE_CHECKING, Any, Self
 from urllib.parse import urlsplit
 
-from strix.runtime import gateway_staging, host_isolation, report_network
+from strix.runtime import gateway_hosts, gateway_staging, host_isolation, report_network
 
 
 if TYPE_CHECKING:
@@ -537,6 +537,15 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
 
     # Checked before any Docker resource exists (fail-closed).
     reporter_url, reporter_token_host = _reporter_settings()
+    # Lab host names the gateway resolves. None may shadow a host the gateway already talks to.
+    gw_extra_hosts = gateway_hosts.load_from_env(
+        [
+            reporter_url,
+            _aurl,
+            *os.environ.get("RECON_MODEL_HOSTS", "").replace(",", " ").split(),
+            *os.environ.get("RECON_PENTEST_SUPPORT_HOSTS", "").replace(",", " ").split(),
+        ]
+    )
     capture_enabled = os.environ.get("RECON_GATEWAY_CAPTURE", "").strip().lower() in (
         "1",
         "true",
@@ -750,6 +759,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             labels=labels,
             volumes=volumes,
             environment=gateway_env,
+            extra_hosts=gw_extra_hosts or None,
         )
     except BaseException:
         _cleanup_boundary()
