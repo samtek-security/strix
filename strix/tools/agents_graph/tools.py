@@ -827,7 +827,8 @@ async def create_agent(  # noqa: PLR0911, PLR0917
         validates: The id of a queued exploitation candidate (``q-NNNN``) this child
             confirms or refutes, and nothing else. Pass it when told to validate queued
             candidates: a validator keeps running after discovery is stopped, within its
-            candidate's share of the budget. Its class_key defaults to the candidate's.
+            candidate's share of the budget. Without a class_key it takes the candidate's,
+            before any class from ``continues_from``.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -851,6 +852,7 @@ async def create_agent(  # noqa: PLR0911, PLR0917
         )
 
     skill_list = list(skills or [])
+    requested_class_key = class_key
     if continues_from:
         error, handoff_text, prior_skills, prior_class_key = await _continuation(
             coordinator, parent_id, continues_from
@@ -885,7 +887,8 @@ async def create_agent(  # noqa: PLR0911, PLR0917
                 ensure_ascii=False,
                 default=str,
             )
-        class_key = class_key or item.get("class_key")
+        # A validator books to its candidate's class over a continued agent's.
+        class_key = requested_class_key or item.get("class_key") or class_key
 
     key = (class_key or "").strip().lower()
     if key and not _CLASS_KEY_RE.fullmatch(key):

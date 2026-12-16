@@ -62,6 +62,27 @@ async def test_a_validator_is_spawned_with_its_candidate_and_the_candidates_clas
 
 
 @pytest.mark.usefixtures("queue")
+@pytest.mark.parametrize(("given", "booked"), [(None, "sqli"), ("idor", "idor")])
+async def test_a_continued_validator_books_to_its_candidates_class_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, given: str | None, booked: str
+) -> None:
+    async def _continuation(*_: Any) -> tuple[None, str, list[str], str]:
+        return None, "handoff", [], "xss"
+
+    monkeypatch.setattr(agents_graph, "_continuation", _continuation)
+    seen: dict[str, Any] = {}
+
+    async def _spawner(**kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        return {"success": True, "agent_id": "child"}
+
+    result = await _create(_spawner, validates="q-0007", continues_from="old1", class_key=given)
+
+    assert result["success"] is True
+    assert seen["class_key"] == booked
+
+
+@pytest.mark.usefixtures("queue")
 @pytest.mark.parametrize("candidate", ["q-0008", "q-0099"])
 async def test_only_a_queued_candidate_can_be_validated(candidate: str) -> None:
     async def _spawner(**_: Any) -> dict[str, Any]:
