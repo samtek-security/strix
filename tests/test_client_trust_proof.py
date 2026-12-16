@@ -192,8 +192,10 @@ async def test_a_proved_item_is_not_proved_again() -> None:
 @pytest.mark.parametrize(
     ("answer", "outcome", "reason"),
     [
-        (_proved(accepted_capture_id=""), "inconclusive", "accepted_capture_missing"),
-        (_proved(accepted_capture_id=7), "inconclusive", "accepted_capture_missing"),
+        (_proved(accepted_capture_id=""), "inconclusive", "proof_captures_missing"),
+        (_proved(accepted_capture_id=7), "inconclusive", "proof_captures_missing"),
+        (_proved(control_capture_id=""), "inconclusive", "proof_captures_missing"),
+        (_proved(pairing_after_capture_id=None), "inconclusive", "proof_captures_missing"),
         (_proved(outcome="verified"), "failed", "host_answer_unreadable"),
         ("proved", "failed", "host_answer_unreadable"),
         (
@@ -223,6 +225,7 @@ async def test_a_host_error_is_refused_and_records_a_failed_attempt(queued: dict
     assert out["success"] is False
     assert "capture_unbound" in out["error"]
     assert queued["client_trust_proof"]["outcome"] == "failed"
+    assert queued["client_trust_proof"]["reason"] == "client_trust_capture_unbound"
     assert ct.client_trust_proof_gate(queued, None)[0] == "lead"
     assert "q-0001" not in ex._in_flight
 
@@ -310,3 +313,21 @@ async def test_a_browser_proof_lead_is_not_overturned_by_a_client_trust_proof(
     out = await _promote(None, caido_request_id=_ACCEPTED)
     assert out["verdict"] == "lead", out
     assert "two kinds of proof" in out["reason"]
+
+
+async def test_a_browser_proof_is_not_prepared_on_a_client_trust_item(queued: dict) -> None:
+    from strix.tools.exploitation import browser_proof as bp  # noqa: PLC0415
+
+    class _BrowserHost:
+        def prepare(self, _item_id: str) -> Any:
+            raise AssertionError("prepared on an item holding a client-trust proof")
+
+    await _prove(_Host())
+    tool = bp.prepare_browser_xss_proof
+    context = {bp.BROWSER_XSS_PROOF_KEY: _BrowserHost()}
+    ctx = ToolContext(context=context, tool_name=tool.name, tool_call_id="c", tool_arguments="{}")
+    args = {"item_id": "q-0001", "input_name": "q", "source_kind": "dom"}
+    out = json.loads(await tool.on_invoke_tool(ctx, json.dumps(args)))
+    assert out["success"] is False
+    assert "client-trust proof" in out["error"]
+    assert "browser_proof" not in queued
