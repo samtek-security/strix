@@ -291,7 +291,8 @@ async def test_a_failure_on_the_last_turn_starts_no_recovery(
     session = await _session(tmp_path, coordinator)
     seen = _recoveries(monkeypatch)
     before = await session.get_items()
-    allowances = _streams(monkeypatch, _Stream(_MAX_TURNS, error()), _Stream(1))
+    exc = error()
+    allowances = _streams(monkeypatch, _Stream(_MAX_TURNS, exc), _Stream(1))
 
     cycle = asyncio.create_task(_cycle(coordinator, session))
     done, _ = await asyncio.wait({cycle}, timeout=5)
@@ -300,7 +301,6 @@ async def test_a_failure_on_the_last_turn_starts_no_recovery(
     assert allowances == [_MAX_TURNS]
     assert seen["strip"] == []
     assert True not in seen["compact"]
-    assert coordinator.statuses["child"] in ("stopped", "failed")
     assert "child" not in coordinator.wait_kinds
     if refused:
         # Told it stopped, not invited to resume a child with no turns left.
@@ -310,6 +310,10 @@ async def test_a_failure_on_the_last_turn_starts_no_recovery(
             m for m in coordinator.runtimes["root"].mailbox if m.get("type") == "provider_refusal"
         ]
         assert len(notices) == 1
+    else:
+        # The error the last turn ended on is what the cycle raises, unchanged.
+        assert cycle.exception() is exc
+        assert coordinator.statuses["child"] == "failed"
     # No skip note for a turn that will never run.
     assert "[Step refused]" not in str(await session.get_items())
     assert len(await session.get_items()) <= len(before)
