@@ -188,8 +188,9 @@ def test_system_prompt_renders_skill_descriptions() -> None:
 def test_system_prompt_keeps_package_installs_out_of_shared_venv() -> None:
     prompt = render_system_prompt(scan_mode="quick", is_root=True)
 
-    assert "load the Python tooling skill" in prompt
-    assert "install it into a separate target" in prompt
+    # Package indexes are out of scope, so the prompt points at the stdlib, not an install.
+    assert "for anything else use the stdlib, as package indexes are out" in prompt
+    assert "install it into a separate target" not in prompt
     assert "Never install packages into the shared `/app/.venv`" in prompt
     assert "pip install <pkg>" not in prompt
 
