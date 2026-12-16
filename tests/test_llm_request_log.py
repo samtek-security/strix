@@ -1026,8 +1026,9 @@ async def test_a_provider_error_code_is_one_bounded_line_redacted_before_the_cut
     captured: list[LlmRequestEvent],
 ) -> None:
     secret = "sk-ant-api03-LEAK0123456789abcdef"  # noqa: S105 - fixture token
-    # The key straddles the cap, so a cut before redaction would leave its prefix.
-    code = "x" * (request_log.ERROR_TYPE_MAX_CHARS - 10) + f" {secret}\nllm_request outcome=success"
+    # A line break inside the cap, and a key straddling it, so a cut before redaction
+    # would leave the key's prefix.
+    code = "bad\nllm_request " + "x" * (request_log.ERROR_TYPE_MAX_CHARS - 26) + f" {secret}"
     event = _failed_event("server_error")
     event.response.error = ResponseError.model_construct(code=code, message="rejected")
     model = request_log.RequestLoggingModel(
