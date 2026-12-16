@@ -1,0 +1,278 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
+"""Client-trust proof tool: only a host-proved bracket promotes a candidate that attempted one."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from agents.tool_context import ToolContext
+
+from strix.report.state import ReportState, set_global_report_state
+from strix.tools.exploitation import client_trust_proof as ct
+from strix.tools.exploitation import tool as ex
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_FIELDS = {
+    "impact": "I",
+    "technical_analysis": "TA",
+    "poc_script_code": "submit phrase=success token=<computed>",
+    "remediation_steps": "check the token on the server",
+    "assumptions": "A",
+    "counterevidence": "C",
+    "severity_change_conditions": "S",
+    "fix_effort": "low",
+    "cvss_breakdown": {
+        "attack_vector": "N",
+        "attack_complexity": "L",
+        "privileges_required": "N",
+        "user_interaction": "N",
+        "scope": "U",
+        "confidentiality": "N",
+        "integrity": "L",
+        "availability": "N",
+    },
+    "cwe": "CWE-602",
+}
+_ACCEPTED = "gw-0123456789ab-" + "2" * 32
+_ARGS = {
+    "item_id": "q-0001",
+    "form_capture_id": "gw-0123456789ab-" + "0" * 32,
+    "token_field": "token",
+    "computed_value": "38581812b435834ebf84ebcc2c6424d6",
+    "recipe_field": "phrase",
+    "recipe_steps": ["rot13", "md5"],
+    "accepted_marker": "Well done!",
+    "rejected_marker": "Invalid token.",
+}
+
+
+def _proved(**changes: Any) -> dict[str, Any]:
+    captures = {
+        key: f"gw-0123456789ab-{n}" + "0" * 31 for n, key in enumerate(ct._RECORD_KEYS[2:], start=1)
+    }
+    return {
+        "outcome": "proved",
+        "reason": "computed_value_accepted",
+        **captures,
+        "accepted_capture_id": _ACCEPTED,
+        **changes,
+    }
+
+
+class _Host:
+    def __init__(self, answer: Any = None, error: Exception | None = None) -> None:
+        self.answer = _proved() if answer is None else answer
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+        self.in_flight_seen: list[bool] = []
+
+    async def prove(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        self.in_flight_seen.append(kwargs["item_id"] in ex._in_flight)
+        if self.error is not None:
+            raise self.error
+        return self.answer
+
+
+def _ctx(host: Any, name: str) -> ToolContext:
+    context = {ct.CLIENT_TRUST_PROOF_KEY: host, "sandbox_session": "SESSION", "caido_client": "C"}
+    return ToolContext(context=context, tool_name=name, tool_call_id="c", tool_arguments="{}")
+
+
+async def _call(tool: Any, host: Any, **args: Any) -> dict[str, Any]:
+    return json.loads(await tool.on_invoke_tool(_ctx(host, tool.name), json.dumps(args)))
+
+
+async def _prove(host: Any, **changes: Any) -> dict[str, Any]:
+    return await _call(ct.prove_client_trust, host, **{**_ARGS, **changes})
+
+
+async def _promote(host: Any, **extra: Any) -> dict[str, Any]:
+    return await _call(
+        ex.promote_finding, host, item_id="q-0001", status="exploited", **_FIELDS, **extra
+    )
+
+
+@pytest.fixture
+def queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.chdir(tmp_path)  # ReportState writes recon_runs/ under the current directory
+    ex.hydrate_queue_from_disk(tmp_path)
+    ex._queue["q-0001"] = {
+        "id": "q-0001",
+        "title": "Client-computed token on the phrase form",
+        "guard_evidence": "token = md5(rot13(phrase)) in the page script",
+        "minimal_witness": "POST phrase=success token=<computed>",
+        "confidence": "high",
+        "endpoint": "/vulnerabilities/javascript/",
+        "status": "queued",
+    }
+    rs = ReportState("run")
+    set_global_report_state(rs)
+    yield ex._queue["q-0001"]
+    set_global_report_state(None)
+    ex._queue.clear()
+
+
+async def test_without_a_host_the_tool_refuses_and_leaves_the_item(queued: dict) -> None:
+    out = await _prove(None)
+    assert out["success"] is False
+    assert "not available" in out["error"]
+    assert "client_trust_proof" not in queued
+
+
+async def test_the_host_gets_the_agent_form_and_the_run_session(
+    queued: dict, tmp_path: Path
+) -> None:
+    host = _Host()
+    out = await _prove(host)
+    assert out == {"success": True, "outcome": "proved", "accepted_capture_id": _ACCEPTED}
+    call = host.calls[0]
+    assert call["recipe_steps"] == ("rot13", "md5")
+    assert (call["session"], call["bundles"]) == ("SESSION", "C")
+    assert {k: call[k] for k in _ARGS if k != "recipe_steps"} == {
+        k: v for k, v in _ARGS.items() if k != "recipe_steps"
+    }
+    assert host.in_flight_seen == [True]
+    assert "q-0001" not in ex._in_flight
+    assert queued["client_trust_proof"] == _proved()
+    # Recon's findings gate reads the record from disk, so the capture ids must survive redaction.
+    saved = json.loads((tmp_path / "exploitation_queue.json").read_text(encoding="utf-8"))
+    assert saved["q-0001"]["client_trust_proof"] == _proved()
+
+
+@pytest.mark.parametrize(
+    ("changes", "named"),
+    [
+        ({"form_capture_id": ""}, "form_capture_id"),
+        ({"token_field": "t" * 201}, "token_field"),
+        ({"computed_value": "c" * 1025}, "computed_value"),
+        ({"rejected_marker": ""}, "rejected_marker"),
+        ({"recipe_steps": []}, "recipe_steps"),
+        ({"recipe_steps": ["md5"] * 17}, "recipe_steps"),
+        ({"recipe_steps": ["md5", ""]}, "recipe_steps"),
+    ],
+)
+async def test_a_malformed_form_description_sends_nothing(
+    queued: dict, changes: dict, named: str
+) -> None:
+    host = _Host()
+    out = await _prove(host, **changes)
+    assert out["success"] is False
+    assert named in out["error"]
+    assert host.calls == []
+    assert "client_trust_proof" not in queued
+
+
+async def test_a_resolved_or_busy_item_sends_nothing(queued: dict) -> None:
+    host = _Host()
+    ex._in_flight.add("q-0001")
+    try:
+        assert (await _prove(host))["success"] is False
+    finally:
+        ex._in_flight.discard("q-0001")
+    queued["status"] = "lead"
+    assert (await _prove(host))["success"] is False
+    assert host.calls == []
+
+
+@pytest.mark.usefixtures("queued")
+async def test_a_proved_item_is_not_proved_again() -> None:
+    host = _Host()
+    await _prove(host)
+    again = await _prove(host)
+    assert again["success"] is False
+    assert len(host.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "outcome", "reason"),
+    [
+        (_proved(accepted_capture_id=""), "inconclusive", "accepted_capture_missing"),
+        (_proved(accepted_capture_id=7), "inconclusive", "accepted_capture_missing"),
+        (_proved(outcome="verified"), "failed", "host_answer_unreadable"),
+        ("proved", "failed", "host_answer_unreadable"),
+        (
+            _proved(outcome="inconclusive", reason="pairing_not_accepted"),
+            "inconclusive",
+            "pairing_not_accepted",
+        ),
+    ],
+)
+async def test_only_a_proved_answer_with_its_capture_is_kept_as_proof(
+    queued: dict, answer: Any, outcome: str, reason: str
+) -> None:
+    out = await _prove(_Host(answer))
+    assert (out["outcome"], out["reason"]) == (outcome, reason)
+    assert "accepted_capture_id" not in out
+    assert queued["client_trust_proof"]["accepted_capture_id"] == ""
+    assert ct.client_trust_proof_gate(queued, _ACCEPTED)[0] == "lead"
+
+
+async def test_the_record_keeps_only_known_keys(queued: dict) -> None:
+    await _prove(_Host(_proved(body="secret page", fields={"token": "x"})))
+    assert set(queued["client_trust_proof"]) == set(ct._RECORD_KEYS)
+
+
+async def test_a_host_error_is_refused_and_records_nothing(queued: dict) -> None:
+    out = await _prove(_Host(error=ValueError("client_trust_capture_unbound")))
+    assert out["success"] is False
+    assert "capture_unbound" in out["error"]
+    assert "client_trust_proof" not in queued
+    assert "q-0001" not in ex._in_flight
+
+
+@pytest.mark.usefixtures("queued")
+async def test_an_unproved_attempt_files_a_lead_whatever_was_cited() -> None:
+    await _prove(_Host(_proved(outcome="inconclusive", reason="control_not_rejected")))
+    out = await _promote(None, caido_request_id=_ACCEPTED)
+    assert out["verdict"] == "lead", out
+    assert out["downgraded_from"] == "exploited"
+    assert "control_not_rejected" in out["reason"]
+
+
+async def test_a_proved_item_cites_only_its_accepted_capture(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _prove(_Host())
+    seen: dict[str, Any] = {}
+
+    async def fake_promote(*_args: Any, **kwargs: Any) -> str:
+        seen.update(kwargs)
+        return json.dumps({"success": True, "verdict": "exploited"})
+
+    monkeypatch.setattr(ex, "_promote_exploited", fake_promote)
+    wrong = await _promote(None, caido_request_id="gw-other-1")
+    assert wrong["success"] is False
+    assert _ACCEPTED in wrong["errors"][0]
+    assert seen == {}
+    assert queued["status"] == "queued"
+
+    out = await _promote(None)
+    assert out["verdict"] == "exploited"
+    assert seen["caido_request_id"] == _ACCEPTED
+    assert "derived the token itself" in seen["poc_description"]
+    assert _ACCEPTED in seen["poc_description"]
+
+
+def test_a_record_read_back_unproved_is_a_lead_whatever_capture_it_holds() -> None:
+    item = {"client_trust_proof": _proved(outcome="inconclusive")}
+    assert ct.client_trust_proof_gate(item, _ACCEPTED)[0] == "lead"
+
+
+def test_an_item_without_an_attempt_keeps_todays_gate() -> None:
+    assert ct.client_trust_proof_gate({"id": "q-1"}, "gw-1") == ("none", None)
+
+
+async def test_a_browser_proof_lead_is_not_overturned_by_a_client_trust_proof(
+    queued: dict,
+) -> None:
+    await _prove(_Host())
+    queued["browser_proof"] = {"proof_id": "x", "outcome": "prepared"}
+    out = await _promote(None, caido_request_id="gw-other-1")
+    assert out["verdict"] == "lead", out
+    assert "browser execution was not proved" in out["reason"]
