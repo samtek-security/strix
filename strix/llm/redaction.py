@@ -615,10 +615,13 @@ def enclave_safe(event: LlmRequestEvent) -> LlmRequestEvent:
 
     Fails closed: if scrubbing raises, the free-form fields are dropped rather
     than delivered raw. Scalar telemetry (status, timing, sizes, tokens, cost)
-    and the error type (a class name) are never touched.
+    is never touched. The error type is scrubbed too: a stream's terminal
+    failure fills it from the provider's own error code, not a class name.
     """
     try:
         changed: dict[str, Any] = {}
+        if event.error_type is not None:
+            changed["error_type"] = redact_text(event.error_type)
         if event.error_message is not None:
             changed["error_message"] = redact_text(event.error_message)
         if event.response_headers:
@@ -637,6 +640,7 @@ def enclave_safe(event: LlmRequestEvent) -> LlmRequestEvent:
     except Exception:  # noqa: BLE001 - fail closed: never deliver an unredacted event
         return replace(
             event,
+            error_type=REDACTED if event.error_type is not None else None,
             error_message=REDACTED,
             response_headers=None,
             details=None,

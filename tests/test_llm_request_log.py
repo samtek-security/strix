@@ -962,6 +962,32 @@ async def test_a_failed_stream_is_recorded_at_its_terminal_event_not_when_collec
 
 
 @pytest.mark.asyncio
+async def test_a_provider_error_code_reaches_no_sink_unredacted(
+    captured: list[LlmRequestEvent],
+) -> None:
+    secret = "sk-ant-api03-LEAK0123456789abcdef"  # noqa: S105 - fixture token
+    event = _failed_event("server_error")
+    # The SDK builds streamed events unvalidated, so a code outside its list arrives as sent.
+    event.response.error = ResponseError.model_construct(
+        code=f"key {secret} rejected", message="rejected"
+    )
+    model = request_log.RequestLoggingModel(
+        _Inner(stream_events=[event]),
+        model_name="gpt-5",
+        provider="openai",
+        base_url=None,
+    )
+    stream = model.stream_response(*_CALL_ARGS, **_CALL_KWARGS)
+    await anext(stream)
+    await stream.aclose()
+
+    assert [e.outcome for e in captured] == ["error"]
+    assert captured[0].error_type is not None
+    assert redaction.REDACTED in captured[0].error_type
+    assert secret not in str(captured[0].to_dict())
+
+
+@pytest.mark.asyncio
 async def test_a_terminal_failure_message_keeps_the_error_message_cap(
     captured: list[LlmRequestEvent],
 ) -> None:
@@ -1753,8 +1779,8 @@ def test_enclave_safe_fails_closed_when_redaction_raises(
     assert "sk-ant-api03-LEAK0123456789abcdef" not in blob
     assert safe.error_message == redaction.REDACTED
     assert safe.details is None
-    # The triage handles still survive the fail-closed path.
-    assert safe.error_type == "Boom"
+    # The error type can carry a provider's own code, so it cannot pass unscrubbed.
+    assert safe.error_type == redaction.REDACTED
     assert safe.status_code == 500
 
 

@@ -185,6 +185,17 @@ def test_a_directory_or_an_oversized_file_stops_the_run(
         gateway_hosts.load_from_env()
 
 
+def test_the_size_limit_counts_bytes_not_characters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # Two bytes a character: under 64 Ki characters, over 64 KiB on disk.
+    wide = "# " + "\u00e9" * (33 * 1024) + "\nsqli.lab.test 100.113.176.2\n"
+    assert len(wide) < 64 * 1024 < len(wide.encode("utf-8"))
+    monkeypatch.setenv(gateway_hosts.ENV, _hosts_file(tmp_path, wide))
+    with pytest.raises(ValueError, match="larger than"):
+        gateway_hosts.load_from_env()
+
+
 @pytest.mark.parametrize("line", ["sqli.lab.test", "sqli.lab.test 100.113.176.2 extra"])
 def test_a_line_that_is_not_a_name_and_an_address_is_named(line: str) -> None:
     with pytest.raises(ValueError, match="is not 'name address'"):
