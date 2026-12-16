@@ -468,6 +468,11 @@ async def repeat_request(
             - ``headers`` — dict of headers to add/update.
             - ``body`` — replace the body string entirely.
             - ``cookies`` — dict of cookies to add/update.
+
+    Through the Recon gateway, a replay the gateway captured also returns
+    ``capture_id``: the capture of the replayed exchange. To cite what the
+    replay sent and got back, promote with ``caido_request_id`` set to that
+    ``capture_id``, not the original ``request_id``.
     """
     client = await _ctx_client(ctx)
     if client is None:
@@ -542,6 +547,9 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
     }
     if replay.get("error"):
         payload["error"] = replay["error"]
+    capture_id = replay.get("capture_id")
+    if isinstance(capture_id, str) and capture_id:
+        payload["capture_id"] = capture_id
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
