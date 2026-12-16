@@ -831,3 +831,28 @@ async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> 
 
     assert containers.created.removed is True
     assert containers.created.archives == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ((0, (b'{"host": "evil.test"}\n', b"")), b'{"host": "evil.test"}\n'),
+        ((1, (None, b"no file")), b""),
+    ],
+)
+async def test_browser_refusals_are_read_from_the_agent_container(
+    result: tuple[int, Any], expected: bytes
+) -> None:
+    client, _containers = _docker_client(contained=True)
+    calls: list[Any] = []
+    agent = types.SimpleNamespace(exec_run=lambda cmd, **kw: calls.append((cmd, kw)) or result)
+    client.docker_client.containers.get = lambda cid: agent if cid == "c1" else None
+    session = types.SimpleNamespace(
+        _inner=types.SimpleNamespace(state=types.SimpleNamespace(container_id="c1"))
+    )
+
+    assert await client.browser_refusals(session) == expected
+    assert calls == [
+        (["cat", "/var/lib/recon-sandbox/browser-refusals.jsonl"], {"demux": True, "stdin": False})
+    ]

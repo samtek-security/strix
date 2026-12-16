@@ -815,6 +815,21 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             cast("StrixDockerSandboxSession", inner).sandbox_network = network
         return session
 
+    async def browser_refusals(self, session: SandboxSession) -> bytes:
+        """What the browser's refusal listener recorded in this session's container, b"" for none.
+
+        The agent can write that file too, so a record shows at most an attempt, never a reach.
+        """
+        container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
+        if not container_id:
+            return b""
+        container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
+        code, output = await asyncio.to_thread(
+            container.exec_run, ["cat", browser_scope.DOCKER_REFUSALS], demux=True, stdin=False
+        )
+        out = output[0] if isinstance(output, tuple) else output
+        return bytes(out or b"") if code == 0 else b""
+
     def gateway_capture_client(self) -> Any:
         """Reuse the shared :class:`GatewayCaptureClient` for the contained docker gateway.
 

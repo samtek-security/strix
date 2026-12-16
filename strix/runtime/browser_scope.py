@@ -29,6 +29,8 @@ from typing import Any
 POLICY_PATH = "/etc/chromium/policies/managed/recon-scope.json"
 REFUSAL_PORT = 48081
 REFUSAL_ROUTE = f"PROXY 127.0.0.1:{REFUSAL_PORT}"
+# Where the Docker sandbox's entrypoint has the refusal listener record.
+DOCKER_REFUSALS = "/var/lib/recon-sandbox/browser-refusals.jsonl"
 # Chromium reads at most 1000 entries from either list and ignores the rest. A blocklist cut short
 # would allow what it dropped, so a scope that needs more refuses to start.
 _MAX_LIST_ENTRIES = 1000
