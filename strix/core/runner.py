@@ -90,6 +90,7 @@ from strix.telemetry.logging import set_scan_id, setup_scan_logging
 from strix.tools.agents_graph.tools import FINISH_PRECHECK_KEY, STOP_DESCENDANTS_ONLY_KEY
 from strix.tools.auth.tool import HOST_RELOGIN_KEY
 from strix.tools.exploitation.browser_proof import BROWSER_XSS_PROOF_KEY
+from strix.tools.exploitation.client_trust_proof import CLIENT_TRUST_PROOF_KEY
 from strix.tools.finish.tool import finish_scan
 from strix.tools.output_store import (
     WORKSPACE_SPILL_DIR,
@@ -567,6 +568,7 @@ async def _run_scan(
     pre_agent: PreAgentHook | None = None,
     post_scan: PostScanHook | None = None,
     browser_xss_proof: Any = None,
+    client_trust_proof: Any = None,
     host_relogin: Any = None,
     tier_models: TierModels | None = None,
     finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
@@ -1090,6 +1092,8 @@ async def _run_scan(
             ELAPSED_BUDGET_KEY: elapsed_budget_from(scan_config),
             # Recon's host proof object; the browser proof tools refuse without it.
             BROWSER_XSS_PROOF_KEY: browser_xss_proof,
+            # Recon's host client-trust executor; prove_client_trust refuses without it.
+            CLIENT_TRUST_PROOF_KEY: client_trust_proof,
             # Recon's host login; request_host_relogin refuses without it.
             HOST_RELOGIN_KEY: host_relogin,
             # Recon's check before a subagent may finish; agent_finish refuses while it objects.
@@ -1796,6 +1800,7 @@ async def run_recon_scan(
     pre_agent: PreAgentHook | None = None,
     post_scan: PostScanHook | None = None,
     browser_xss_proof: Any = None,
+    client_trust_proof: Any = None,
     host_relogin: Any = None,
     tier_models: TierModels | None = None,
     finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
@@ -1841,6 +1846,8 @@ async def run_recon_scan(
     ``browser_xss_proof`` is the host object behind ``prepare_browser_xss_proof`` and
     ``observe_browser_xss_proof``. It holds every nonce and runs the render observer; ``None``
     leaves both tools refusing.
+    ``client_trust_proof`` is the host object behind ``prove_client_trust``. It derives the token,
+    draws every control and sends every write; ``None`` leaves the tool refusing.
     ``host_relogin`` is the host object behind ``request_host_relogin``: it signs a signed-out role
     in again with the brokered credentials. ``None`` leaves the tool refusing.
     ``tier_models`` names the model (and optionally the reasoning effort) for each child tier
@@ -1891,6 +1898,7 @@ async def run_recon_scan(
         pre_agent=pre_agent,
         post_scan=post_scan,
         browser_xss_proof=browser_xss_proof,
+        client_trust_proof=client_trust_proof,
         host_relogin=host_relogin,
         tier_models=tier_models,
         finish_precheck=finish_precheck,
