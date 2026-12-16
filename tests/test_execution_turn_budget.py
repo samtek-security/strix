@@ -19,6 +19,7 @@ from openai.types.responses.response_error import ResponseError
 
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
+from strix.core.hooks import CYCLE_TURNS_USED_KEY, TURN_LIMIT_KEY, ReportUsageHooks
 
 
 if TYPE_CHECKING:
@@ -48,13 +49,18 @@ class _Stream:
         return []
 
 
-def _streams(monkeypatch: pytest.MonkeyPatch, *streams: _Stream) -> list[int | None]:
-    """Serve ``streams`` in turn; returns the max_turns each call was given."""
+def _streams(
+    monkeypatch: pytest.MonkeyPatch, *streams: _Stream, offsets: list[Any] | None = None
+) -> list[int | None]:
+    """Serve ``streams`` in turn; returns the max_turns each call was given, and records the
+    turns-used offset each call's context carried into ``offsets``."""
     queue = list(streams)
     allowances: list[int | None] = []
 
     def run_streamed(*_args: Any, **kwargs: Any) -> _Stream:
         allowances.append(kwargs.get("max_turns"))
+        if offsets is not None:
+            offsets.append(kwargs["context"].get(CYCLE_TURNS_USED_KEY))
         return queue.pop(0)
 
     monkeypatch.setattr("strix.core.execution.Runner.run_streamed", run_streamed)
@@ -315,3 +321,67 @@ def test_a_pass_is_charged_its_own_turns_and_never_more_than_it_was_allowed() ->
     assert execution._turns_spent(_Stream(3), 5) == 3
     assert execution._turns_spent(_Stream(6), 5) == 5
     assert execution._turns_spent(SimpleNamespace(current_turn="3"), 5) == 0
+
+
+async def test_each_pass_tells_the_turn_warnings_what_earlier_passes_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _session(tmp_path, coordinator)
+    _recoveries(monkeypatch)
+    offsets: list[Any] = []
+    done = _Stream(1)
+    _streams(
+        monkeypatch,
+        _Stream(3, _usage_policy()),
+        _Stream(4, _image_rejection()),
+        done,
+        offsets=offsets,
+    )
+
+    # A context carried over from an earlier cycle starts this one back at zero.
+    assert await _cycle(coordinator, session, **{CYCLE_TURNS_USED_KEY: 9}) is done
+    assert offsets == [0, 3, 7]
+    session.close()
+
+
+def _warn_context(requests: int, **context: Any) -> MagicMock:
+    ctx = MagicMock()
+    ctx.context = {"agent_id": "child", "parent_id": "root", **context}
+    ctx.usage = MagicMock()
+    ctx.usage.requests = requests
+    return ctx
+
+
+async def test_the_turn_warning_counts_the_turns_earlier_passes_used() -> None:
+    """60 of 100 turns spent before a retry: the retry's 10th turn is the cycle's 70th."""
+    hooks = ReportUsageHooks(model="test-model", max_turns=100)
+    items: list[Any] = []
+    await hooks.on_llm_start(
+        _warn_context(9, **{CYCLE_TURNS_USED_KEY: 60}), MagicMock(), None, items
+    )
+    assert len(items) == 1
+    assert "Turn budget: 70/100 used" in items[0]["content"]
+
+    fresh: list[Any] = []
+    await hooks.on_llm_start(_warn_context(9), MagicMock(), None, fresh)
+    assert fresh == []
+
+
+async def test_the_soft_turn_limit_counts_the_turns_earlier_passes_used() -> None:
+    hooks = ReportUsageHooks(model="test-model", max_turns=100)
+    items: list[Any] = []
+    context = {TURN_LIMIT_KEY: 30, CYCLE_TURNS_USED_KEY: 15}
+    await hooks.on_llm_start(_warn_context(4, **context), MagicMock(), None, items)
+    assert any("You have used 20 of your 30-turn limit" in item["content"] for item in items)
+
+
+@pytest.mark.parametrize("earlier", [-5, "60", None, True])
+async def test_an_unusable_offset_counts_as_none(earlier: Any) -> None:
+    hooks = ReportUsageHooks(model="test-model", max_turns=100)
+    items: list[Any] = []
+    await hooks.on_llm_start(
+        _warn_context(69, **{CYCLE_TURNS_USED_KEY: earlier}), MagicMock(), None, items
+    )
+    assert len(items) == 1
+    assert "Turn budget: 70/100 used" in items[0]["content"]

@@ -30,6 +30,7 @@ from strix.config import codex
 from strix.core.agents import TERMINAL_STATUSES, AgentRuntime
 from strix.core.handoff import agent_handoff, render_handoff
 from strix.core.hooks import (
+    CYCLE_TURNS_USED_KEY,
     SUBAGENT_TURN_LIMITS_KEY,
     TURN_LIMIT_KEY,
     BudgetExceededError,
@@ -1614,6 +1615,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 raise coordinator.fatal_error  # noqa: TRY301
             if coordinator.shutdown_requested:
                 raise asyncio.CancelledError  # noqa: TRY301
+            context[CYCLE_TURNS_USED_KEY] = turns_used
             stream = Runner.run_streamed(
                 agent,
                 input=input_data,

@@ -32,6 +32,9 @@ LLM_TURN_KEY = "llm_turn"
 # ``run_strix_scan(subagent_turn_limits=...)``, and the limit it gives one sub-agent.
 SUBAGENT_TURN_LIMITS_KEY = "subagent_turn_limits"
 TURN_LIMIT_KEY = "turn_limit"
+# Turns earlier passes of this cycle used. A retry restarts the SDK's usage count, and the turn
+# warnings add this back so they track the cycle's one allowance.
+CYCLE_TURNS_USED_KEY = "cycle_turns_used"
 _TURN_LIMIT_WARN_BEFORE = 10
 _TURN_LIMIT_REPEAT = 5
 
@@ -46,6 +49,7 @@ _TURN_LIMIT_REPEAT = 5
 # scan), keeping its session, context and sandbox alive, and continues with that
 # same call when the operator raises the limit or resumes.
 __all__ = [
+    "CYCLE_TURNS_USED_KEY",
     "LLM_TURN_KEY",
     "ROOT_WIND_DOWN_FRACTION",
     "SUBAGENT_TURN_LIMITS_KEY",
@@ -110,6 +114,15 @@ def recomputed_budget_flags(
     budget_stopped = cost >= max_budget_usd
     reserve_stopped = cost >= max_budget_usd * _SUBAGENT_BUDGET_RESERVE
     return budget_stopped, reserve_stopped
+
+
+def _cycle_turn(context: RunContextWrapper[dict[str, Any]]) -> int | None:
+    """This turn's number within the cycle: the SDK's count for this pass, plus earlier passes."""
+    requests = getattr(getattr(context, "usage", None), "requests", None)
+    if not isinstance(requests, int):
+        return None
+    earlier = context.context.get(CYCLE_TURNS_USED_KEY)
+    return requests + 1 + (earlier if type(earlier) is int and earlier > 0 else 0)
 
 
 def _crossed_stage(fraction: float, bands: tuple[float, ...]) -> int | None:
@@ -284,11 +297,9 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
     ) -> None:
         if not self._max_turns:
             return
-        usage = getattr(context, "usage", None)
-        requests = getattr(usage, "requests", None)
-        if not isinstance(requests, int):
+        turns_used = _cycle_turn(context)
+        if turns_used is None:
             return
-        turns_used = requests + 1
         stage = _crossed_stage(turns_used / self._max_turns, _TURN_WARN_BANDS)
         if stage is None:
             return
@@ -308,10 +319,9 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
     ) -> None:
         """A soft limit, never a stop: warn 10 turns before it, then every few turns past it."""
         limit = context.context.get(TURN_LIMIT_KEY)
-        requests = getattr(getattr(context, "usage", None), "requests", None)
-        if not isinstance(limit, int) or not isinstance(requests, int):
+        turns_used = _cycle_turn(context)
+        if not isinstance(limit, int) or turns_used is None:
             return
-        turns_used = requests + 1
         if turns_used == limit - _TURN_LIMIT_WARN_BEFORE:
             content = (
                 f"[NOTICE] You have used {turns_used} of your {limit}-turn limit. Start "
