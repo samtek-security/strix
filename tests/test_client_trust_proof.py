@@ -419,3 +419,32 @@ async def test_no_host_text_reaches_the_agent_the_queue_or_the_report(
         json.dumps(seen, default=str),
     ]
     assert all(_LEAK not in text for text in surfaces)
+
+
+@pytest.mark.parametrize("key", ["reason", *ct._RECORD_KEYS[2:]])
+async def test_a_restored_record_is_read_through_the_same_checks(
+    queued: dict, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def fake_promote(*_args: Any, **kwargs: Any) -> str:
+        seen.update(kwargs)
+        return json.dumps({"success": True, "verdict": "exploited"})
+
+    monkeypatch.setattr(ex, "_promote_exploited", fake_promote)
+    outcome = "inconclusive" if key == "reason" else "proved"
+    queued["client_trust_proof"] = _proved(outcome=outcome, **{key: _LEAK})
+    out = await _promote(None)
+    assert out["verdict"] == "lead", out
+    assert _LEAK not in json.dumps(out) + json.dumps(seen, default=str)
+
+
+async def test_an_unreadable_attempt_survives_a_failed_save(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _Host()
+    queued["client_trust_proof"] = None
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+    assert (await _prove(host))["success"] is False
+    assert "client_trust_proof" in queued
+    assert ct.client_trust_proof_gate(queued, None)[0] == "lead"
