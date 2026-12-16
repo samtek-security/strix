@@ -431,3 +431,56 @@ async def test_refusal_counts_survive_a_snapshot_round_trip() -> None:
 
     assert snap["provider_refusals"] == {"child": 2}
     assert restored.provider_refusals == {"child": 2}
+
+
+async def test_a_gateway_refusal_is_not_replayed_at_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = SQLiteSession("root", tmp_path / "agents.db")
+    await session.add_items(_OPENING + _PROGRESS)
+    sent = _streams(monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")))
+
+    assert await _cycle(coordinator, "root", session) is None
+
+    assert len(sent) == 1
+    assert coordinator.provider_refusals == {"root": 1}
+    assert coordinator.errors["root"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
+    session.close()
+
+
+async def test_any_other_provider_refusal_is_still_replayed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = SQLiteSession("root", tmp_path / "agents.db")
+    await session.add_items(_OPENING + _PROGRESS)
+    sent = _streams(monkeypatch, _Stream(execution.ProviderRefusalError("refused")))
+
+    assert await _cycle(coordinator, "root", session) is None
+
+    assert len(sent) == 2
+    session.close()
+
+
+async def test_a_child_refused_by_a_gateway_parks_without_a_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    done = _Stream(None)
+    sent = _streams(
+        monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")), done
+    )
+
+    cycle = asyncio.create_task(_cycle(coordinator, "child", session))
+    await _parked(coordinator)
+
+    assert len(sent) == 1
+    assert coordinator.statuses["child"] == "waiting"
+    assert await session.get_items() == _OPENING + _PROGRESS
+
+    await _resume(coordinator)
+    assert await asyncio.wait_for(cycle, 5) is done
+    assert len(sent) == 2
+    session.close()
