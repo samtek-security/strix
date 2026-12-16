@@ -124,8 +124,15 @@ class AgentCoordinator:
         self.errors: dict[str, str] = {}
         self.recovery_counts: dict[str, int] = {}
         self.turn_retries = turn_retry.RetryLedger()
-        # Model turns the provider refused, per agent, over the whole run.
+        # Model turns the provider refused, per agent, over the whole run (resumes
+        # included); never reset, so a report built from it matches what the model
+        # gateway itself counted. recon_engine.activities reads this snapshot key.
         self.provider_refusals: dict[str, int] = {}
+        # The same turns, but only since this agent's last non-refused one; cleared by
+        # reset_provider_refusal_streak. An agent refused on, say, every other turn
+        # never strings several in a row, yet still bills a refused call every time,
+        # which is what the lifetime count above is for.
+        self.provider_refusal_streak: dict[str, int] = {}
         # Each sub-agent's opening input, kept for one restart after repeated refusals.
         self.idle_resume_counts: dict[str, int] = {}
         self.wait_kinds: dict[str, WaitKind] = {}
@@ -779,13 +786,37 @@ class AgentCoordinator:
         await self._maybe_snapshot()
         return count
 
-    async def record_provider_refusal(self, agent_id: str) -> int:
-        """Count a model turn the provider refused; return the agent's new total."""
+    async def record_provider_refusal(self, agent_id: str) -> tuple[int, int]:
+        """Count a model turn the provider refused; return (streak, lifetime total).
+
+        Both go up together; only the streak is ever cleared
+        (``reset_provider_refusal_streak``), by a turn the provider did not refuse.
+        The lifetime total is what a report built from this snapshot reads, so it
+        has to keep matching what the model gateway itself counted even once a
+        stuck agent is allowed to carry on past an occasional refusal.
+        """
         async with self._lock:
-            count = self.provider_refusals.get(agent_id, 0) + 1
-            self.provider_refusals[agent_id] = count
+            streak = self.provider_refusal_streak.get(agent_id, 0) + 1
+            self.provider_refusal_streak[agent_id] = streak
+            total = self.provider_refusals.get(agent_id, 0) + 1
+            self.provider_refusals[agent_id] = total
         await self._maybe_snapshot()
-        return count
+        return streak, total
+
+    async def reset_provider_refusal_streak(self, agent_id: str) -> None:
+        """Clear the refusal streak after a turn the provider did not refuse.
+
+        A long, otherwise healthy run can cross any fixed number of refusals
+        if they are only ever counted cumulatively; what actually means an
+        agent is stuck is an unbroken run of them, so a genuine success
+        between refusals starts that count over. The lifetime total this does
+        not touch is what still bounds overall spend - see
+        _MAX_LIFETIME_PROVIDER_REFUSALS in execution.py.
+        """
+        async with self._lock:
+            if self.provider_refusal_streak.pop(agent_id, None) is None:
+                return
+        await self._maybe_snapshot()
 
     async def reset_recovery(self, agent_id: str) -> None:
         """Clear the nudge budget after real progress (new message or a lifecycle tool)."""
@@ -1572,6 +1603,7 @@ class AgentCoordinator:
             "turn_retries": self.turn_retries.counts(),
             "turn_stalls": dict(self.turn_retries.stalls),
             "provider_refusals": dict(self.provider_refusals),
+            "provider_refusal_streak": dict(self.provider_refusal_streak),
             "held_retries": cast(
                 "dict[str, Any]", redaction.redact_structure(dict(self.turn_retries.held))
             ),
@@ -1617,6 +1649,11 @@ class AgentCoordinator:
             self.provider_refusals = {
                 str(aid): n
                 for aid, n in snap.get("provider_refusals", {}).items()
+                if isinstance(n, int)
+            }
+            self.provider_refusal_streak = {
+                str(aid): n
+                for aid, n in snap.get("provider_refusal_streak", {}).items()
                 if isinstance(n, int)
             }
             self.turn_retries.restore(
