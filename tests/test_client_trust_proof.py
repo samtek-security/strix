@@ -235,9 +235,9 @@ async def test_a_host_error_is_refused_and_records_a_failed_attempt(queued: dict
 async def test_an_interrupted_attempt_stays_an_unproved_attempt(
     queued: dict, tmp_path: Path
 ) -> None:
-    tool = ct.prove_client_trust
-    host = _Host(error=RuntimeError("timed out"))
-    await tool.on_invoke_tool(_ctx(host, tool.name), json.dumps(_ARGS))
+    out = await _prove(_Host(error=RuntimeError("timed out with Bearer secret-token-123")))
+    assert out["success"] is False
+    assert "secret-token" not in json.dumps(out)
     assert queued["client_trust_proof"]["reason"] == "attempt_interrupted"
     saved = json.loads((tmp_path / "exploitation_queue.json").read_text(encoding="utf-8"))
     assert saved["q-0001"]["client_trust_proof"]["outcome"] == "inconclusive"
