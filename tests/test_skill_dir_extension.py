@@ -47,7 +47,7 @@ def test_no_registration_leaves_builtin_only() -> None:
     assert registered_skill_dirs() == ()
     builtin = get_strix_resource_path("skills")
     assert skill_search_dirs() == (builtin,)
-    assert {"nmap", "subfinder"}.issubset(
+    assert {"nmap", "naabu"}.issubset(
         {skill["name"] for skill in get_available_skills()["tooling"]}
     )
 

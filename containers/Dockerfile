@@ -12,7 +12,6 @@ ENV GOBIN=/out/bin
 RUN mkdir -p /out/bin && \
     go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
     go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
-    go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/vulnx/v2/cmd/vulnx@v2.0.2 && \
     go install -v -trimpath -ldflags="-s -w" github.com/jaeles-project/gospider@v1.1.6 && \
     go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1
 
@@ -59,7 +58,7 @@ RUN apt-get update && \
     less procps htop \
     iproute2 iputils-ping netcat-traditional \
     nmap ncat ndiff \
-    sqlmap nuclei subfinder naabu ffuf \
+    sqlmap nuclei naabu ffuf \
     nodejs npm pipx \
     libcap2-bin \
     gdb \
@@ -149,10 +148,13 @@ RUN set -eux; \
     rm -rf /home/pentester/nuclei-templates; \
     mv /tmp/nuclei-templates-10.4.8 /home/pentester/nuclei-templates; \
     rm -f /tmp/nuclei-templates.tgz
-# Disable runtime template refresh so the vendored pack stays the pin.
+# Disable runtime template refresh so the vendored pack stays the pin. nuclei otherwise looks for
+# templates under $HOME/.local, which is empty here and under the HOME=/tmp the engine runs with, so
+# a scan with no -t loaded no templates at all.
 ENV DISABLE_NUCLEI_TEMPLATES_AUTO_UPDATE=true \
     DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true \
-    DISABLE_NUCLEI_TEMPLATES_GITHUB_DOWNLOAD=true
+    DISABLE_NUCLEI_TEMPLATES_GITHUB_DOWNLOAD=true \
+    NUCLEI_TEMPLATES_DIR=/home/pentester/nuclei-templates
 
 RUN pipx install arjun && \
     pipx install dirsearch && \
