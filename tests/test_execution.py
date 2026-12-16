@@ -939,7 +939,7 @@ async def test_structured_provider_refusal_fails_interactive_agent(
     assert result is None
     assert coordinator.statuses["root"] == "failed"
     assert coordinator.errors["root"] == f"{execution.PROVIDER_REFUSAL_ERROR_PREFIX}{refusal}"
-    assert coordinator.provider_refusals == {"root": 2}
+    assert coordinator.provider_refusals == {"root": execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS}
 
 
 @pytest.mark.asyncio

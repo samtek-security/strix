@@ -146,7 +146,6 @@ def _structured_provider_refusal(result: Any) -> str | None:
 _USAGE_POLICY_MARKERS = ("invalid_prompt", "usage policy")
 # Errors tagged so the engine can count a refusal apart from other agent failures.
 PROVIDER_REFUSAL_ERROR_PREFIX = "provider_refusal: "
-_MAX_REFUSAL_RETRIES = 1
 
 
 def _provider_refusal(exc: BaseException) -> str | None:
@@ -166,19 +165,80 @@ def _is_refusal_item(item: Any) -> bool:
     return any(isinstance(part, dict) and part.get("type") == "refusal" for part in content)
 
 
-async def _drop_persisted_refusal(session: Session, pre_run_items: list[Any]) -> None:
-    """Take the refusal the SDK saved out of this run's history, so a retry replays the turn."""
+async def _drop_persisted_refusal(session: Session, pre_run_items: list[Any]) -> bool:
+    """Take the refusal the SDK saved out of this run's history, so a retry replays the
+    turn without it.
+
+    Returns True once the session holds no refusal item - whether there was nothing to
+    drop or the rewrite applied - and False only when replace_session_items skipped the
+    rewrite because a concurrent writer changed the session: the refusal is then still
+    there despite this returning normally, and the caller must not treat it as dropped.
+    """
     items = list(await session.get_items())
     start = len(pre_run_items) if items[: len(pre_run_items)] == pre_run_items else 0
     kept = items[:start] + [item for item in items[start:] if not _is_refusal_item(item)]
-    if len(kept) != len(items):
-        await replace_session_items(session, kept, expected_len=len(items))
+    if len(kept) == len(items):
+        return True
+    return await replace_session_items(session, kept, expected_len=len(items))
 
 
-# Refusals an agent may take over its whole life, resumes included. A resumed agent keeps
-# the history the provider refused, so it is likely to be refused again: past this cap it
-# is stopped for good rather than resumed.
-_MAX_PROVIDER_REFUSALS = 4
+_REFUSAL_SKIP_NOTE = (
+    "[Step refused] The model provider refused your last step under its usage policy. "
+    "That step is now recorded as refused (refusal {count}/{cap} in a row) and will not "
+    "be sent again as it was. Move on to a different page or task; come back to this one "
+    "only with a materially different request."
+)
+
+
+async def _refusal_skip_input(
+    *, session: Session | None, input_data: Any, count: int, cap: int
+) -> list[dict[str, str]]:
+    """Input for the turn right after a refusal: the same session, a plain, fixed note in
+    place of the dropped refusal, telling the agent the step is recorded and to move on.
+
+    Same model, same route - no other provider is ever substituted for a refused one. The
+    note never carries the provider's own refusal text: that text can come from whatever
+    the target page put in front of the model, so it is logged, not replayed into the
+    conversation as if it were a trusted instruction. Without a session to hold it, the
+    turn's own input is the only record of the original task, so it is kept and the note
+    appended to it rather than replaced by the note alone.
+    """
+    item = {"role": "user", "content": _REFUSAL_SKIP_NOTE.format(count=count, cap=cap)}
+    if session is not None:
+        await session.add_items([cast("TResponseInputItem", item)])
+        return []
+    if isinstance(input_data, list):
+        return [*input_data, item]
+    if input_data:
+        return [{"role": "user", "content": input_data}, item]
+    return [item]
+
+
+# Refusals an agent may take in a row, with no non-refused turn in between, before it
+# stops for good rather than carrying on. Counted per agent, a resume included, and reset
+# by AgentCoordinator.reset_provider_refusal_streak on any turn the provider did not refuse
+# - a long, healthy run that occasionally hits one refused step among many good ones never
+# spends down a fixed lifetime budget on refusals unrelated to each other, which is what
+# previously stopped a mapper for good on its 4th refusal and ended mapping with it, with
+# no page left to map ever requested again (#3968). Each refusal under this cap gets a
+# fresh turn immediately (the refused content dropped, the agent told to move on - see
+# _refusal_skip_input below), so 4 is 4 genuinely distinct, differently-directed attempts
+# coming back empty, not 4 retries of the identical request: enough to tell "stuck" from
+# "unlucky" without burning an unbounded number of billed, refused calls on a target that
+# is never going to answer. Unchanged from the cap this fork used before #3968; only its
+# accounting (in a row, not ever) changed.
+_MAX_CONSECUTIVE_PROVIDER_REFUSALS = 4
+# A second, lifetime bound (never reset): a streak cap alone lets an agent refused on, say,
+# every other turn run up an unbounded, fully billed refusal count without ever stringing
+# _MAX_CONSECUTIVE_PROVIDER_REFUSALS of them in a row. Vertex (and any other metered
+# provider) bills a refused call the same as an answered one, so that pattern is not free.
+# Sized off the Dec 16 2026 benchmark baseline, 105 refused of 434 calls (about 24%): at
+# that rate an agent would need on the order of 80 calls - already a long individual task -
+# to rack up 20 refusals by chance alone, so a healthy agent running at or near the system's
+# own baseline essentially never reaches this; a pattern refused well above baseline (the
+# alternating case this exists for) is cut off within a few dozen calls rather than running
+# to the scale of a whole engagement.
+_MAX_LIFETIME_PROVIDER_REFUSALS = 20
 # How long a refused sub-agent waits for its parent to resume it before it stops.
 _REFUSAL_PARK_TIMEOUT_S = 600.0
 # A stop does not wake a resumable agent's wait, so the park rechecks its status this often.
@@ -1492,7 +1552,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     image_strips = 0
     compactions = 0
     model_retries = 0
-    refusal_retries = 0
     request_log.set_retry_attempt(0)
     while True:
         stream: Any = None
@@ -1713,35 +1772,63 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     continue
             refusal = _provider_refusal(exc)
             if refusal is not None:
-                count = await coordinator.record_provider_refusal(agent_id)
+                streak, total = await coordinator.record_provider_refusal(agent_id)
                 logger.warning(
-                    "agent %s refused by the model provider (%d so far): %s",
+                    "agent %s refused by the model provider (%d in a row, %d this run): %s",
                     agent_id,
-                    count,
+                    streak,
+                    total,
                     refusal,
                 )
                 if bool(coordinator.shutdown_requested):
                     await coordinator.mark_turn_settled(agent_id)
                     raise asyncio.CancelledError from None
+                cleanup_ok = True
                 if session is not None and isinstance(exc, ProviderRefusalError):
                     try:
-                        await _drop_persisted_refusal(session, pre_run_items)
+                        cleanup_ok = await _drop_persisted_refusal(session, pre_run_items)
                     except Exception:
-                        logger.exception("dropping the refusal failed for %s", agent_id)
-                under_cap = count < _MAX_PROVIDER_REFUSALS
+                        cleanup_ok = False
+                        logger.exception("dropping the refusal raised for %s", agent_id)
+                    if not cleanup_ok:
+                        logger.warning(
+                            "refusal cleanup for %s did not take; not auto-continuing with "
+                            "the refused content still in its session history",
+                            agent_id,
+                        )
+                under_cap = (
+                    streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
+                    and total < _MAX_LIFETIME_PROVIDER_REFUSALS
+                )
                 replay = not isinstance(exc, GatewayRefusalError)
-                if replay and under_cap and refusal_retries < _MAX_REFUSAL_RETRIES:
-                    refusal_retries += 1
-                    if session is not None:
-                        input_data = []
+                skip_input: list[dict[str, str]] | None = None
+                if replay and under_cap and cleanup_ok:
+                    try:
+                        skip_input = await _refusal_skip_input(
+                            session=session,
+                            input_data=input_data,
+                            count=streak,
+                            cap=_MAX_CONSECUTIVE_PROVIDER_REFUSALS,
+                        )
+                    except Exception:
+                        # Can't trust what the next turn would see without this -
+                        # fall through to park/stop below rather than retry blind.
+                        logger.exception("writing the refusal note failed for %s", agent_id)
+                if skip_input is not None:
+                    # Keep going on its own: the step just refused is recorded above and
+                    # dropped from history; this agent (root or child, no parent needed)
+                    # picks its own next step rather than resending the identical request.
+                    input_data = skip_input
                     continue
                 if under_cap and session is not None and context.get("parent_id") is not None:
+                    # Reached only for a billed gateway refusal (replay is False): the same
+                    # turn sent again is refused and billed again, so it is not replayed on
+                    # its own - a human or the parent agent has to say what changes first.
                     logger.warning(
                         "agent %s parked after refusals; waiting for its parent to resume it",
                         agent_id,
                     )
                     if await _park_after_refusal(coordinator, agent_id):
-                        refusal_retries = 0
                         input_data = []
                         continue
                     if bool(coordinator.shutdown_requested):
@@ -1809,7 +1896,17 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 raise
             return None
         else:
-            await coordinator.mark_turn_settled(agent_id)
+            # A turn the provider did not refuse is the only signal that this agent is
+            # not stuck, so it is what resets the consecutive-refusal streak above. The
+            # lifetime count (coordinator.provider_refusals) is untouched. A protected
+            # snapshot write failing here is meant to be fatal (AgentCoordinator._maybe_
+            # snapshot re-raises for exactly that case), so it still propagates - only
+            # mark_turn_settled is guaranteed, in a finally, so a caller waiting on
+            # settlement never stalls the whole run over a storage error either way.
+            try:
+                await coordinator.reset_provider_refusal_streak(agent_id)
+            finally:
+                await coordinator.mark_turn_settled(agent_id)
             return cast("RunResultBase | None", stream)
 
 
@@ -1937,16 +2034,16 @@ _TERMINAL_NOTICE = {
 
 
 _REFUSAL_PARKED_NOTICE = (
-    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) "
-    "(cap {cap}). It is parked with its conversation intact and will stop on its own in "
-    "{timeout} minutes. Resume it by messaging it with send_message_to_agent; it keeps "
-    "its history, so it may be refused again. Or reassign the work: stop_agent it, then "
-    'create_agent with continues_from="{agent_id}" to start a replacement from the '
-    "handoff below."
+    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) this "
+    "run (lifetime cap {cap}). It is parked with its conversation intact and will stop on "
+    "its own in {timeout} minutes. Resume it by messaging it with send_message_to_agent; "
+    "it keeps its history, so it may be refused again. Or reassign the work: stop_agent "
+    'it, then create_agent with continues_from="{agent_id}" to start a replacement from '
+    "the handoff below."
 )
 _REFUSAL_STOPPED_NOTICE = (
-    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) "
-    "and it has stopped for good. It will not send a completion report. To continue "
+    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) this "
+    "run and it has stopped for good. It will not send a completion report. To continue "
     'its work, create_agent with continues_from="{agent_id}" to start a replacement '
     "from the handoff below."
 )
@@ -1969,7 +2066,7 @@ async def _notify_parent_of_refusal(
         name=name,
         agent_id=agent_id,
         count=count,
-        cap=_MAX_PROVIDER_REFUSALS,
+        cap=_MAX_LIFETIME_PROVIDER_REFUSALS,
         timeout=int(_REFUSAL_PARK_TIMEOUT_S // 60),
     )
     await coordinator.send(
