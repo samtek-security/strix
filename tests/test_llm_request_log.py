@@ -33,6 +33,11 @@ from openai.types.responses import (
 )
 from openai.types.responses.response import IncompleteDetails
 from openai.types.responses.response_error import ResponseError
+from openai.types.responses.response_usage import (
+    InputTokensDetails,
+    OutputTokensDetails,
+    ResponseUsage,
+)
 
 from strix.config import codex, models
 from strix.llm import redaction, request_log
@@ -985,6 +990,57 @@ async def test_a_provider_error_code_reaches_no_sink_unredacted(
     assert captured[0].error_type is not None
     assert redaction.REDACTED in captured[0].error_type
     assert secret not in str(captured[0].to_dict())
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stream_keeps_the_usage_the_provider_billed(
+    captured: list[LlmRequestEvent],
+) -> None:
+    event = _failed_event("invalid_prompt")
+    event.response.usage = ResponseUsage(
+        input_tokens=1200,
+        input_tokens_details=InputTokensDetails(cached_tokens=200, cache_write_tokens=0),
+        output_tokens=30,
+        output_tokens_details=OutputTokensDetails(reasoning_tokens=0),
+        total_tokens=1230,
+    )
+    model = request_log.RequestLoggingModel(
+        _Inner(stream_events=[event]), model_name="gpt-5", provider="openai", base_url=None
+    )
+    stream = model.stream_response(*_CALL_ARGS, **_CALL_KWARGS)
+    await anext(stream)
+    await stream.aclose()
+
+    assert [e.outcome for e in captured] == ["refused"]
+    got = captured[0]
+    assert (got.input_tokens, got.output_tokens, got.cached_input_tokens, got.total_tokens) == (
+        1200,
+        30,
+        200,
+        1230,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_provider_error_code_is_one_bounded_line_redacted_before_the_cut(
+    captured: list[LlmRequestEvent],
+) -> None:
+    secret = "sk-ant-api03-LEAK0123456789abcdef"  # noqa: S105 - fixture token
+    # The key straddles the cap, so a cut before redaction would leave its prefix.
+    code = "x" * (request_log.ERROR_TYPE_MAX_CHARS - 10) + f" {secret}\nllm_request outcome=success"
+    event = _failed_event("server_error")
+    event.response.error = ResponseError.model_construct(code=code, message="rejected")
+    model = request_log.RequestLoggingModel(
+        _Inner(stream_events=[event]), model_name="gpt-5", provider="openai", base_url=None
+    )
+    stream = model.stream_response(*_CALL_ARGS, **_CALL_KWARGS)
+    await anext(stream)
+    await stream.aclose()
+
+    error_type = str(captured[0].error_type)
+    assert len(error_type) <= request_log.ERROR_TYPE_MAX_CHARS
+    assert "\n" not in error_type
+    assert "sk-ant" not in error_type
 
 
 @pytest.mark.asyncio

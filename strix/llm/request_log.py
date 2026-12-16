@@ -68,6 +68,7 @@ Outcome = Literal["success", "error", "refused"]
 Route = Literal["litellm", "openai"]
 
 ERROR_MESSAGE_MAX_CHARS = 2000
+ERROR_TYPE_MAX_CHARS = 120
 
 
 @dataclass(frozen=True)
@@ -1015,6 +1016,20 @@ def _openai_error_headers(exc: BaseException) -> Mapping[str, Any] | None:
         return _headers_mapping(headers)
 
 
+def _failed_usage(failed: object) -> dict[str, int | None]:
+    """The usage a ``response.failed`` event reports: the provider may bill a failed attempt."""
+    usage = getattr(failed, "usage", None)
+    if usage is None:
+        return {}
+    details = getattr(usage, "input_tokens_details", None)
+    return {
+        "input_tokens": _int_or_none(getattr(usage, "input_tokens", None)),
+        "output_tokens": _int_or_none(getattr(usage, "output_tokens", None)),
+        "cached_input_tokens": _int_or_none(getattr(details, "cached_tokens", None)),
+        "total_tokens": _int_or_none(getattr(usage, "total_tokens", None)),
+    }
+
+
 def _openai_usage(response: ModelResponse) -> dict[str, int | None]:
     usage = response.usage
     details = usage.input_tokens_details
@@ -1347,6 +1362,7 @@ class RequestLoggingModel(Model):
                         failed_emitted = True
                         failed = getattr(event, "response", None)
                         failed_id = getattr(failed, "id", None)
+                        failed_usage = _failed_usage(failed)
                         emit(
                             replace(
                                 self._event(
@@ -1366,6 +1382,10 @@ class RequestLoggingModel(Model):
                                 else None,
                                 error_type=terminal[1],
                                 error_message=terminal[2],
+                                input_tokens=failed_usage.get("input_tokens"),
+                                output_tokens=failed_usage.get("output_tokens"),
+                                cached_input_tokens=failed_usage.get("cached_input_tokens"),
+                                total_tokens=failed_usage.get("total_tokens"),
                             )
                         )
                 yield event
@@ -1425,7 +1445,17 @@ def _terminal_failure(event: object) -> tuple[Outcome, str, str | None] | None:
     code = getattr(error, "code", None)
     message = getattr(error, "message", None)
     outcome: Outcome = "refused" if code == _REFUSAL_CODE else "error"
-    return outcome, str(code or event_type), _clean_text(str(message)) if message else None
+    error_type = (_clean_code(str(code)) if code else "") or str(event_type)
+    return outcome, error_type, _clean_text(str(message)) if message else None
+
+
+def _clean_code(code: str) -> str:
+    # The provider writes this code. Redact before truncating, as _clean_text does, and fold
+    # line breaks so it cannot start a new line in the log.
+    text = " ".join(redaction.redact_text(code).split())
+    if len(text) > ERROR_TYPE_MAX_CHARS:
+        text = text[: ERROR_TYPE_MAX_CHARS - 1] + "…"
+    return text
 
 
 def _reset_http_reply(token: Token[HttpReply | None]) -> None:
