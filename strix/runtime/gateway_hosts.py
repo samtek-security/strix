@@ -89,7 +89,7 @@ def parse(text: str) -> dict[str, str]:
 def _host_of(entry: str) -> str:
     """The host in a URL, ``host:port`` or bare host entry, lowercased. An IPv6 literal is
     returned as is: it can never equal a lab name."""
-    entry = entry.strip().lower().rstrip(".")
+    entry = entry.strip().lower()
     if "://" in entry:
         return (urlsplit(entry).hostname or "").rstrip(".")
     if entry.count(":") == 1:
