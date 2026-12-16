@@ -64,7 +64,7 @@ These tools are available in the sandbox and are pipeline-friendly with JSON out
 - **`dig`** / **`nslookup`** — forward/reverse (PTR) resolution and CNAME chains.
 - **`whois`** — ASN/netblock lookups (e.g. `whois -h whois.cymru.com`).
 
-Cross-source results — CT + passive DNS together beat any single source. If you need a tool that is not installed, install it into the sandbox at runtime.
+Cross-source results — CT + passive DNS together beat any single source. If a tool is not installed, work without it: the sandbox reaches only in-scope hosts.
 
 ## Key Techniques
 

@@ -1,0 +1,1 @@
+This image includes a subset of SecLists (MIT), fetched at commit c1c46f91759826d6a5f67871525e662a2f3817e8 from https://github.com/danielmiessler/SecLists. The files and their SHA-256 digests are listed in wordlists.sha256 in the image source; they are installed under /home/pentester/tools/wordlists.
