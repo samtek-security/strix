@@ -469,7 +469,9 @@ async def test_a_child_refused_by_a_gateway_parks_without_a_replay(
     coordinator = await _graph()
     session = await _child_session(tmp_path, coordinator)
     done = _Stream(None)
-    sent = _streams(monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")), done)
+    sent = _streams(
+        monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")), done
+    )
 
     cycle = asyncio.create_task(_cycle(coordinator, "child", session))
     await _parked(coordinator)
