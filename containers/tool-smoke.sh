@@ -50,7 +50,7 @@ check naabu naabu -version
 check ffuf ffuf -V
 check httpx httpx -version
 check katana katana -version
-check vulnx vulnx version
+if command -v vulnx >/dev/null 2>&1; then echo "FAIL  vulnx: must not be installed, its search reaches a public API"; fail=1; else echo "ok    vulnx absent"; fi
 check gospider gospider --version
 if command -v interactsh-client >/dev/null 2>&1; then echo "FAIL  interactsh-client: must not be installed (recon#3451)"; fail=1; else echo "ok    interactsh-client absent"; fi
 check arjun arjun --help
