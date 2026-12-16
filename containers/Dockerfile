@@ -156,6 +156,20 @@ ENV DISABLE_NUCLEI_TEMPLATES_AUTO_UPDATE=true \
     DISABLE_NUCLEI_TEMPLATES_GITHUB_DOWNLOAD=true \
     NUCLEI_TEMPLATES_DIR=/home/pentester/nuclei-templates
 
+# A SecLists subset pinned to one commit, each file checked against wordlists.sha256. The sandbox reaches
+# only the target, so the agent cannot fetch lists at runtime; the attempts tripped the RoE stop.
+ARG SECLISTS_COMMIT=c1c46f91759826d6a5f67871525e662a2f3817e8
+RUN --mount=type=bind,source=containers/wordlists.sha256,target=/mnt/wordlists.sha256 \
+    set -eu; \
+    dest=/home/pentester/tools/wordlists; \
+    while read -r sum path; do \
+        install -d "$dest/$(dirname "$path")"; \
+        curl -fsSL -o "$dest/$path" "https://raw.githubusercontent.com/danielmiessler/SecLists/${SECLISTS_COMMIT}/$path"; \
+    done < /mnt/wordlists.sha256; \
+    cd "$dest"; \
+    sha256sum -c --quiet /mnt/wordlists.sha256; \
+    test "$(find . -type f | wc -l)" -eq "$(wc -l < /mnt/wordlists.sha256)"
+
 RUN pipx install arjun && \
     pipx install dirsearch && \
     pipx inject dirsearch 'setuptools<81' && \
@@ -410,7 +424,8 @@ RUN --mount=type=bind,source=containers/notices,target=/mnt/notices \
     --mount=type=bind,source=strix/tools/proxy/caido_api.py,target=/mnt/caido_api.py \
     set -eu; \
     cp -R /mnt/notices /tmp/standalone-notices; \
-    tools="gitleaks opengrep trivy trufflehog uv"; \
+    test "$(cat /mnt/notices/seclists/VERSION)" = "$SECLISTS_COMMIT"; \
+    tools="gitleaks opengrep seclists trivy trufflehog uv"; \
     install -d -o pentester -g pentester /opt/recon-python; \
     if [ "$SANDBOX_CAIDO" = 1 ]; then \
         tools="caido-cli $tools"; \

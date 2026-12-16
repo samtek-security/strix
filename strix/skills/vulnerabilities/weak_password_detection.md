@@ -2,6 +2,7 @@
 name: weak-password-detection
 description: Weak password detection, credential stuffing, and brute-force testing using common passwords, system-generated credentials, and HTTP fuzzing / NSE brute-force tooling
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Weak Password Detection / Credential Brute-Force
 
@@ -153,11 +154,14 @@ NIST SP 800-63B-4 recommends allowing a maximum of at least 64 characters and re
 
 ### Wordlists
 
-No password wordlists ship in the sandbox by default — download what you need into `/home/pentester/tools/wordlists` at runtime:
-- Common passwords (e.g. `rockyou.txt`) from its upstream source
-- SecLists `Passwords/` and `Passwords/Default-Credentials/` (vendor defaults) from https://github.com/danielmiessler/SecLists
-- Custom lists from target-specific scraping
-- Breach compilation subsets filtered by target relevance
+The sandbox reaches only the in-scope target, so nothing can be downloaded at runtime and every attempt to reach another host counts toward the engagement's automatic stop. A pinned SecLists subset ships in `/home/pentester/tools/wordlists`:
+- `Passwords/Common-Credentials/10k-most-common.txt` and `top-passwords-shortlist.txt`
+- `Passwords/Default-Credentials/default-passwords.csv` (vendor defaults)
+- `Usernames/top-usernames-shortlist.txt` and `Usernames/Names/names.txt`
+- `Discovery/Web-Content/common.txt`, `raft-small-words.txt` and `api/api-endpoints.txt`
+- `Fuzzing/LFI/LFI-Jhaddix.txt`
+
+Build target-specific lists from what the target itself serves (names, product terms, usernames seen in responses) and combine them with these.
 
 ## Validation
 
