@@ -122,6 +122,12 @@ class ProviderRefusalError(AgentsException):
     """Raised when a provider returns a structured refusal instead of an exception."""
 
 
+class GatewayRefusalError(ProviderRefusalError):
+    """A refusal a model gateway reported after it billed the refused call. The same turn sent
+    again is refused and billed again, so it is not replayed; the parking that follows any
+    refusal still applies."""
+
+
 def _structured_provider_refusal(result: Any) -> str | None:
     for item in getattr(result, "new_items", ()) or ():
         raw_item = getattr(item, "raw_item", None)
@@ -1723,7 +1729,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     except Exception:
                         logger.exception("dropping the refusal failed for %s", agent_id)
                 under_cap = count < _MAX_PROVIDER_REFUSALS
-                if under_cap and refusal_retries < _MAX_REFUSAL_RETRIES:
+                replay = not isinstance(exc, GatewayRefusalError)
+                if replay and under_cap and refusal_retries < _MAX_REFUSAL_RETRIES:
                     refusal_retries += 1
                     if session is not None:
                         input_data = []
