@@ -467,9 +467,12 @@ class AgentCoordinator:
         skills: list[str],
         class_key: str | None,
         tier: str | None = None,
+        validates: str | None = None,
     ) -> str | None:
         async with self._lock:
-            error = self._admission_error_locked(parent_id)
+            error = self._admission_error_locked(parent_id) or self._validator_error_locked(
+                parent_id, validates
+            )
             if error:
                 return error
             self.statuses[agent_id] = "running"
@@ -480,11 +483,37 @@ class AgentCoordinator:
             key = class_key or self.metadata.get(parent_id, {}).get("class_key")
             if key:
                 self.metadata[agent_id]["class_key"] = key
+            if validates:
+                self._hand_candidate_locked(agent_id, validates)
             granted = self._child_tier_locked(agent_id, parent_id, tier)
             if granted:
                 self.metadata[agent_id]["tier"] = granted
             self.runtimes.setdefault(agent_id, AgentRuntime()).turn_settled.clear()
         return None
+
+    def _validator_error_locked(self, parent_id: str, validates: str | None) -> str | None:
+        """A host exempts a validator from its discovery stop, so only the root assigns one, and a
+        candidate is handed on only once its holder has ended."""
+        if not validates:
+            return None
+        if self.parent_of.get(parent_id, "") is not None:
+            return "Only the root agent can create a validator."
+        for other, meta in self.metadata.items():
+            # A stopped holder still finishing its turn, or with a child at work, still spends.
+            live = self._occupied_locked(other)
+            if live and isinstance(meta, dict) and meta.get("validates") == validates:
+                return f"{validates} already has a live validator ({other})."
+        return None
+
+    def _hand_candidate_locked(self, agent_id: str, validates: str) -> None:
+        """The only place a validator tag is written: ``agent_id`` now holds the reserve for
+        ``validates``. An earlier holder loses its tag, so however it is revived later (a wake-up,
+        a stop undone by unread mail) it runs as an ordinary agent. Set before the child's first
+        turn, so a budget gate reading it never sees an untagged validator."""
+        for meta in self.metadata.values():
+            if isinstance(meta, dict) and meta.get("validates") == validates:
+                del meta["validates"]
+        self.metadata[agent_id]["validates"] = validates
 
     def _child_tier_locked(
         self, agent_id: str, parent_id: str | None, requested: str | None

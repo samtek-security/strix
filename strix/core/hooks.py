@@ -67,6 +67,8 @@ _TURN_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _ROOT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _SUBAGENT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.75, 0.80, 0.85)
 _SUBAGENT_BUDGET_RESERVE = 0.90
+# Published for a host that paces the end of the budget against what sub-agents may still spend.
+SUBAGENT_BUDGET_FRACTION = _SUBAGENT_BUDGET_RESERVE
 # Where the root is first told to begin winding down the whole scan.
 ROOT_WIND_DOWN_FRACTION = _ROOT_BUDGET_WARN_BANDS[0]
 

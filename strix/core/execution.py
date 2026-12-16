@@ -1080,6 +1080,7 @@ async def spawn_child_agent(
     parent_history: list[Any],
     class_key: str | None = None,
     tier: str | None = None,
+    validates: str | None = None,
     run_config_for: Callable[[str | None], RunConfig] | None = None,
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
@@ -1097,6 +1098,7 @@ async def spawn_child_agent(
         skills=skills,
         class_key=class_key,
         tier=tier,
+        validates=validates,
     )
     if error:
         return {"success": False, "agent_id": None, "error": error}

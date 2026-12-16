@@ -36,6 +36,17 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 _CLASS_KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# The metadata key naming the queued candidate a child validates; a host's budget gate reads it.
+VALIDATES_TAG = "validates"
+
+
+def _queued_candidate(item_id: str) -> dict[str, Any] | None:
+    from strix.tools.exploitation import tool as exploitation  # noqa: PLC0415
+
+    with exploitation._io_lock:
+        item = exploitation._queue.get(item_id)
+        return dict(item) if item is not None and item.get("status") == "queued" else None
+
 
 # The host's check before a subagent may finish. Given the agent id, it returns why the agent may
 # not finish yet, or None. Unset, agent_finish behaves as it always has.
@@ -746,7 +757,7 @@ async def _continuation(
 
 
 @function_tool(timeout=120)
-async def create_agent(  # noqa: PLR0911
+async def create_agent(  # noqa: PLR0911, PLR0917
     ctx: RunContextWrapper,
     name: str,
     task: str,
@@ -755,6 +766,7 @@ async def create_agent(  # noqa: PLR0911
     class_key: str | None = None,
     tier: Literal["large", "medium"] | None = None,
     continues_from: str | None = None,
+    validates: str | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -812,6 +824,11 @@ async def create_agent(  # noqa: PLR0911
             (its todos, coverage entries and filed reports), and its skills when you
             pass none, and its class_key when you pass none. Stop a running or
             parked agent with ``stop_agent`` first.
+        validates: The id of a queued exploitation candidate (``q-NNNN``) this child
+            confirms or refutes, and nothing else. Pass it when told to validate queued
+            candidates: a validator keeps running after discovery is stopped, within its
+            candidate's share of the budget. Without a class_key it takes the candidate's,
+            before any class from ``continues_from``.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -835,6 +852,7 @@ async def create_agent(  # noqa: PLR0911
         )
 
     skill_list = list(skills or [])
+    requested_class_key = class_key
     if continues_from:
         error, handoff_text, prior_skills, prior_class_key = await _continuation(
             coordinator, parent_id, continues_from
@@ -856,6 +874,22 @@ async def create_agent(  # noqa: PLR0911
             default=str,
         )
 
+    candidate = (validates or "").strip()
+    if candidate:
+        item = _queued_candidate(candidate)
+        if item is None:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"validates={candidate!r} is not a queued exploitation candidate",
+                    "agent_id": None,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+        # A validator books to its candidate's class over a continued agent's.
+        class_key = requested_class_key or item.get("class_key") or class_key
+
     key = (class_key or "").strip().lower()
     if key and not _CLASS_KEY_RE.fullmatch(key):
         return json.dumps(
@@ -874,6 +908,7 @@ async def create_agent(  # noqa: PLR0911
             parent_history=parent_history,
             **({"class_key": key} if key else {}),
             **({"tier": tier} if tier else {}),
+            **({VALIDATES_TAG: candidate} if candidate else {}),
         )
     except Exception as e:
         logger.exception("create_agent: scan runner failed to spawn child '%s'", name)
