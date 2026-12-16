@@ -192,27 +192,25 @@ _REFUSAL_SKIP_NOTE = (
 
 
 async def _refusal_skip_input(
-    *, session: Session | None, input_data: Any, count: int, cap: int
-) -> list[dict[str, str]]:
+    *, session: Session | None, count: int, cap: int
+) -> list[dict[str, str]] | None:
     """Input for the turn right after a refusal: the same session, a plain, fixed note in
     place of the dropped refusal, telling the agent the step is recorded and to move on.
+    None when there is no session, and the agent stops with the refusal recorded instead.
 
     Same model, same route - no other provider is ever substituted for a refused one. The
     note never carries the provider's own refusal text: that text can come from whatever
     the target page put in front of the model, so it is logged, not replayed into the
-    conversation as if it were a trusted instruction. Without a session to hold it, the
-    turn's own input is the only record of the original task, so it is kept and the note
-    appended to it rather than replaced by the note alone.
+    conversation as if it were a trusted instruction. Without a session, the turn's input
+    is both the original task and the content just refused, so a retry could only resend
+    it (refused and billed again, up to the streak cap) or drop it and leave a turn with no
+    task at all (#4090). Neither is a different request, so there is no retry.
     """
+    if session is None:
+        return None
     item = {"role": "user", "content": _REFUSAL_SKIP_NOTE.format(count=count, cap=cap)}
-    if session is not None:
-        await session.add_items([cast("TResponseInputItem", item)])
-        return []
-    if isinstance(input_data, list):
-        return [*input_data, item]
-    if input_data:
-        return [{"role": "user", "content": input_data}, item]
-    return [item]
+    await session.add_items([cast("TResponseInputItem", item)])
+    return []
 
 
 # Refusals an agent may take in a row, with no non-refused turn in between, before it
@@ -223,7 +221,8 @@ async def _refusal_skip_input(
 # previously stopped a mapper for good on its 4th refusal and ended mapping with it, with
 # no page left to map ever requested again (#3968). Each refusal under this cap gets a
 # fresh turn immediately (the refused content dropped, the agent told to move on - see
-# _refusal_skip_input below), so 4 is 4 genuinely distinct, differently-directed attempts
+# _refusal_skip_input above; an agent with no session stops at once instead, #4090), so 4
+# is 4 genuinely distinct, differently-directed attempts
 # coming back empty, not 4 retries of the identical request: enough to tell "stuck" from
 # "unlucky" without burning an unbounded number of billed, refused calls on a target that
 # is never going to answer. Unchanged from the cap this fork used before #3968; only its
@@ -1832,7 +1831,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     try:
                         skip_input = await _refusal_skip_input(
                             session=session,
-                            input_data=input_data,
                             count=streak,
                             cap=_MAX_CONSECUTIVE_PROVIDER_REFUSALS,
                         )
