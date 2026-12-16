@@ -217,6 +217,19 @@ async def test_only_a_proved_answer_with_its_capture_is_kept_as_proof(
     assert ct.client_trust_proof_gate(queued, _ACCEPTED)[0] == "lead"
 
 
+@pytest.mark.parametrize("message", ["token=abc123 was rejected", "<html>body</html>", "X" * 65])
+async def test_a_host_refusal_shows_only_a_reason_code(queued: dict, message: str) -> None:
+    out = await _prove(_Host(error=ValueError(message)))
+    assert out["error"].endswith("host_refused")
+    assert queued["client_trust_proof"]["reason"] == "host_refused"
+
+
+async def test_a_host_reason_that_is_not_a_code_is_not_kept(queued: dict) -> None:
+    out = await _prove(_Host(_proved(outcome="inconclusive", reason="body said token=abc123")))
+    assert out["reason"] == "host_reason_unreadable"
+    assert queued["client_trust_proof"]["reason"] == "host_reason_unreadable"
+
+
 async def test_the_record_keeps_only_known_keys(queued: dict) -> None:
     await _prove(_Host(_proved(body="secret page", fields={"token": "x"})))
     assert set(queued["client_trust_proof"]) == set(ct._RECORD_KEYS)
