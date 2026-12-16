@@ -79,7 +79,8 @@ def load_from_env() -> dict[str, str]:
     if not path:
         return {}
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        # Non-blocking, so a FIFO with no writer is refused below rather than hanging the run.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise ValueError(f"{ENV} {path!r} is not readable: {exc}") from exc
     info = os.fstat(fd)

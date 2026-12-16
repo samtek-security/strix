@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -173,3 +174,14 @@ def test_a_directory_or_an_oversized_file_stops_the_run(
 def test_a_line_that_is_not_a_name_and_an_address_is_named(line: str) -> None:
     with pytest.raises(ValueError, match="is not 'name address'"):
         gateway_hosts.parse(line + "\n")
+
+
+@pytest.mark.timeout(10)
+def test_a_fifo_is_refused_without_waiting_for_a_writer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    fifo = tmp_path / "hosts.fifo"
+    os.mkfifo(fifo, 0o644)
+    monkeypatch.setenv(gateway_hosts.ENV, str(fifo))
+    with pytest.raises(ValueError, match="not a regular file"):
+        gateway_hosts.load_from_env()
