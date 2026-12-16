@@ -16,10 +16,16 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, NoReturn, Self
 from urllib.parse import urlsplit
 
-from strix.runtime import gateway_hosts, gateway_staging, host_isolation, report_network
+from strix.runtime import (
+    browser_scope,
+    gateway_hosts,
+    gateway_staging,
+    host_isolation,
+    report_network,
+)
 
 
 if TYPE_CHECKING:
@@ -84,6 +90,13 @@ async def _docker_backend(
 
 _REPORTER_TOKEN_MOUNT = "/etc/recon/target-health-token"  # noqa: S105  (a path, not a secret)
 _REPORTER_TOKEN_MIN_BYTES = 32
+
+
+_GATEWAY_PROXY_PORT = 8888
+
+
+def _spec_changed() -> NoReturn:
+    raise RuntimeError("the engagement spec changed while the sandbox was starting")
 
 
 def _gateway_name(scan_id: str) -> str:
@@ -530,6 +543,9 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             ) from None
         _auth_bytes = _read_authority_token(_atp)
 
+    # The bytes the browser's scope policy is built from, read before the gateway reads the file.
+    _spec_bytes = Path(_gsp).read_bytes()
+
     # Select before allocating resources so an invalid spec leaves nothing to reclaim.
     targets_net_name = _benchmark_targets_network(_gsp, engagement_id)
     if not targets_net_name:
@@ -848,6 +864,22 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             f"egress gateway {gw_name} could not attach report network {report_net_name!r}"
         ) from exc
 
+    # The browser's scope policy. Its in-scope route is the gateway's proxy listener, the agent's
+    # only egress (session_manager names the same one); a scope it cannot hold exactly refuses the
+    # run. The gateway has read the spec by now, so the browser and the gateway hold one scope only
+    # if the file still has the bytes read before the gateway started.
+    try:
+        if Path(_gsp).read_bytes() != _spec_bytes:
+            _spec_changed()
+        _spec = json.loads(_spec_bytes)
+        browser_policy = browser_scope.policy_json(
+            _spec.get("scope") if isinstance(_spec, dict) else None,
+            f"PROXY {_gateway_name(scan_id)}:{_GATEWAY_PROXY_PORT}",
+        )
+    except BaseException:
+        _cleanup_boundary(gw)
+        raise
+
     # 4. Agent, contained: joined to the internal network, caps dropped, no host route.
     client = ReconDockerSandboxClient(dc)
     client.strix_bind_mounts = bind_mounts or []
@@ -860,6 +892,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     client.recon_internal_network = internal_net
     client.recon_gateway_ca_volume = ca_volume
     client.recon_gateway_stage_volume = stage_volume
+    client.recon_browser_policy = browser_policy
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = None
     try:

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -12,6 +14,7 @@ import docker
 import pytest
 
 from strix.runtime import backends, docker_client, gateway_staging, host_isolation, report_network
+from strix.runtime.browser_scope import BrowserScopeError
 
 
 @pytest.fixture(autouse=True)
@@ -274,7 +277,7 @@ def _start(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, *, report: MagicMock, egress: MagicMock
 ) -> tuple[MagicMock, MagicMock]:
     spec = tmp_path / "gateway.json"
-    spec.write_text("{}")
+    spec.write_text('{"scope": {"allow_hosts": ["app.example.gov"]}}')
     spec.chmod(0o600)
     token = tmp_path / "reporter-token"
     token.write_text("t" * 32)
@@ -392,3 +395,62 @@ def test_the_agent_is_never_attached_to_the_report_network(
     assert seen["network"] != NAME
     report.connect.assert_called_once_with(gateway)
 
+
+def test_the_agent_gets_a_browser_policy_routed_to_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _start(monkeypatch, tmp_path, report=_network(), egress=MagicMock())
+    seen: dict[str, Any] = {}
+
+    class _Agent:
+        def __init__(self, _dc: Any) -> None:
+            pass
+
+        async def create(self, **_kw: Any) -> None:
+            seen["policy"] = json.loads(self.recon_browser_policy)
+            raise _StopAtAgentError
+
+    monkeypatch.setattr(docker_client, "ReconDockerSandboxClient", _Agent)
+
+    with pytest.raises(_StopAtAgentError):
+        _run_backend(tmp_path)
+
+    assert seen["policy"]["URLAllowlist"][0] == "http://.app.example.gov"
+    pac = base64.b64decode(seen["policy"]["ProxySettings"]["ProxyPacUrl"].split(",", 1)[1]).decode()
+    assert f'"in": "PROXY recon-egress-{SCAN}:8888"' in pac
+
+
+def test_a_scope_the_browser_cannot_hold_removes_the_gateway_and_refuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _client, gateway = _start(monkeypatch, tmp_path, report=_network(), egress=MagicMock())
+    (tmp_path / "gateway.json").write_text('{"scope": {"allow_hosts": ["*"]}}')
+
+    with pytest.raises(BrowserScopeError):
+        _run_backend(tmp_path)
+
+    gateway.remove.assert_called_once_with(force=True)
+
+
+def test_a_spec_changed_after_the_gateway_read_it_refuses_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The browser and the gateway must hold the same scope: a spec rewritten while the gateway
+    starts (here, wider than the one the gateway read) stops the run before the agent exists."""
+    client, gateway = _start(monkeypatch, tmp_path, report=_network(), egress=MagicMock())
+    agent = MagicMock(side_effect=_StopAtAgentError)
+    monkeypatch.setattr(docker_client, "ReconDockerSandboxClient", agent)
+
+    def gateway_starts(*_a: Any, **_k: Any) -> MagicMock:
+        (tmp_path / "gateway.json").write_text(
+            '{"scope": {"allow_hosts": ["app.example.gov", "other.example.gov"]}}'
+        )
+        return gateway
+
+    client.containers.run.side_effect = gateway_starts
+
+    with pytest.raises(RuntimeError, match="spec changed"):
+        _run_backend(tmp_path)
+
+    agent.assert_not_called()
+    gateway.remove.assert_called_once_with(force=True)

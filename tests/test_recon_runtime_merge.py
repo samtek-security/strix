@@ -372,6 +372,9 @@ class _FakeContainers:
         return self.created
 
 
+_BROWSER_POLICY = '{"URLBlocklist": ["*"]}\n'
+
+
 def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     containers = _FakeContainers()
     client = docker_client.StrixDockerSandboxClient.__new__(docker_client.StrixDockerSandboxClient)
@@ -395,6 +398,7 @@ def _docker_client(*, contained: bool) -> tuple[Any, _FakeContainers]:
     client.recon_gateway_ca_volume = types.SimpleNamespace(name="recon-ca-s1")
     client.recon_gateway_container = types.SimpleNamespace(exec_run=lambda _cmd: (0, _GATEWAY_PEM))
     client.recon_scan_id = "s1"
+    client.recon_browser_policy = _BROWSER_POLICY if contained else ""
     return client, containers
 
 
@@ -781,6 +785,34 @@ async def test_contained_sandbox_trusts_the_gateway_in_a_root_owned_system_bundl
 
 
 @pytest.mark.asyncio
+async def test_contained_sandbox_gets_a_root_owned_browser_scope_policy() -> None:
+    client, containers = _docker_client(contained=True)
+
+    await client._create_container("img", exposed_ports=())
+
+    with tarfile.open(
+        fileobj=io.BytesIO(containers.created.archives["/etc/chromium/policies/managed"])
+    ) as tar:
+        (member,) = tar.getmembers()
+        policy = tar.extractfile(member).read()  # type: ignore[union-attr]
+    assert member.name == "recon-scope.json"
+    assert (member.uid, member.gid, member.mode) == (0, 0, 0o644)
+    assert policy == _BROWSER_POLICY.encode()
+
+
+@pytest.mark.asyncio
+async def test_contained_sandbox_without_a_browser_scope_policy_is_removed() -> None:
+    client, containers = _docker_client(contained=True)
+    client.recon_browser_policy = ""
+
+    with pytest.raises(RuntimeError, match="browser scope policy"):
+        await client._create_container("img", exposed_ports=())
+
+    assert containers.created.removed is True
+    assert "/etc/chromium/policies/managed" not in containers.created.archives
+
+
+@pytest.mark.asyncio
 async def test_uncontained_sandbox_keeps_the_image_bundle() -> None:
     client, containers = _docker_client(contained=False)
 
@@ -799,3 +831,29 @@ async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> 
 
     assert containers.created.removed is True
     assert containers.created.archives == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ((0, (b'{"host": "evil.test"}\n', b"")), b'{"host": "evil.test"}\n'),
+        ((1, (b"partial", b"no file")), b""),
+    ],
+)
+async def test_browser_refusals_are_read_from_the_agent_container(
+    result: tuple[int, Any], expected: bytes
+) -> None:
+    client, _containers = _docker_client(contained=True)
+    calls: list[Any] = []
+    agent = types.SimpleNamespace(exec_run=lambda cmd, **kw: calls.append((cmd, kw)) or result)
+    client.docker_client.containers.get = lambda cid: agent if cid == "c1" else None
+    session = types.SimpleNamespace(
+        _inner=types.SimpleNamespace(state=types.SimpleNamespace(container_id="c1"))
+    )
+
+    assert await client.browser_refusals(session) == expected
+    ((command, kwargs),) = calls
+    assert kwargs == {"demux": True, "stdin": False}
+    assert command[:2] == ["timeout", "3"]
+    assert command[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl"
