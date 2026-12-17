@@ -14,6 +14,7 @@ import os
 import tarfile
 import time
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -799,8 +800,14 @@ def _is_pod_read_incomplete(line: bytes) -> bool:
     return isinstance(rec, dict) and rec.get("pod_read_incomplete") is True
 
 
-def _split_lines(record: bytes) -> list[bytes]:
-    return [line for line in record.split(b"\n") if line]
+def _refusal_line_counts(record: bytes) -> Counter[bytes]:
+    """Every substantive line in ``record``, the ``pod_read_incomplete`` marker excluded: it
+    carries no refusal of its own. Counted, not deduplicated into a set: the listener's own
+    timestamp is whole-second (containers/browser-refusals.py), so two distinct refusals of the
+    same destination in the same second are byte-identical lines, not one repeated line."""
+    return Counter(
+        line for line in record.split(b"\n") if line and not _is_pod_read_incomplete(line)
+    )
 
 
 async def _read_browser_refusals(
@@ -814,11 +821,12 @@ async def _read_browser_refusals(
 
     A reader (K8sSandboxClient.browser_refusals) can answer for only some of a session's Pods and
     still return normally, with a ``pod_read_incomplete`` marker line rather than raising. That is
-    never marked read: a later call still has a chance to recover the Pod that did not answer, since
-    the session is still live. The already-seen lines from an earlier partial read are kept on the
-    bundle so a later, wider read is diffed against them: a line byte-identical to one already
-    returned for this bundle is a re-read of the same record, not a new refusal, and is dropped so
-    the Pod that already answered is never counted twice."""
+    never marked read: a later call still has a chance to recover the Pod that did not answer,
+    since the session is still live. Every line already surfaced for this bundle across any
+    number of partial reads is kept, by count, so a later, wider read is diffed against the
+    running total: only the lines beyond what was already counted are new, whichever Pod they
+    came from, and a repeat occurrence of an already-counted line (the same Pod re-read) is never
+    counted again, while a genuine second occurrence of an otherwise identical line still is."""
     session = bundle.get("session")
     pending = isinstance(session, DeferredSandboxSession) and session.pending
     reader = getattr(bundle.get("client"), "browser_refusals", None)
@@ -830,18 +838,17 @@ async def _read_browser_refusals(
         # Left unmarked, so the teardown that follows tries again.
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         return None
-    lines = _split_lines(record)
-    incomplete = any(_is_pod_read_incomplete(line) for line in lines)
-    already = bundle.get("_browser_refusals_partial", ())
-    new_lines = [
-        line for line in lines if not _is_pod_read_incomplete(line) and line not in already
-    ]
+    incomplete = any(_is_pod_read_incomplete(line) for line in record.split(b"\n") if line)
+    counts = _refusal_line_counts(record)
+    already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())
+    new_lines = [line for line, count in counts.items() for _ in range(count - already[line])]
     if incomplete:
-        # Remember every substantive line seen so far (the marker itself excluded: it carries no
-        # refusal, and the next read's own marker, if still incomplete, is added back below).
-        bundle["_browser_refusals_partial"] = tuple(
-            line for line in lines if not _is_pod_read_incomplete(line)
-        )
+        # The running total only ever grows: a Pod that already answered keeps its count even
+        # when this read could not reach it again.
+        merged = already.copy()
+        for line, count in counts.items():
+            merged[line] = max(merged[line], count)
+        bundle["_browser_refusals_partial"] = merged
         new_lines.append(b'{"pod_read_incomplete": true}')
     else:
         bundle["_browser_refusals_read"] = True

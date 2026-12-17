@@ -397,3 +397,61 @@ async def test_a_pod_that_already_answered_is_never_counted_twice(
 
 def _is_incomplete(line: bytes) -> bool:
     return json.loads(line) == {"pod_read_incomplete": True}
+
+
+@pytest.mark.asyncio
+async def test_alternating_pods_are_each_counted_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pod A answers alone, then Pod B answers alone, then both answer together. Round 2's P2:
+    a partial read that only remembers its own lines, not the running total, forgets Pod A was
+    already counted once Pod B's turn replaces it on the bundle."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _AlternatingPods(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            if type(self).calls == 2:
+                return b'{"b": 1}\n{"pod_read_incomplete": true}\n'
+            return b'{"a": 1}\n{"b": 1}\n'
+
+    client = _AlternatingPods(b"")
+    session_manager._SESSION_CACHE["scan-12"] = {"client": client, "session": object()}
+    collected = b""
+    for _ in range(3):
+        collected += await session_manager.collect_browser_refusals("scan-12")
+    lines = [line for line in collected.splitlines() if not _is_incomplete(line)]
+    assert lines.count(b'{"a": 1}') == 1
+    assert lines.count(b'{"b": 1}') == 1
+    assert client.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_a_genuine_repeated_refusal_is_not_dropped_as_a_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The listener's own timestamp is whole-second, so two distinct refusals of the same
+    destination inside one second are byte-identical lines. Round 2's P2: a membership check
+    drops every matching line, not just the ones already counted, so the second, genuine
+    occurrence in the complete read is lost along with the one re-read from the partial."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _RepeatedRefusal(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            # The same line occurs twice now: the one already counted, plus one genuinely new.
+            return b'{"a": 1}\n{"a": 1}\n'
+
+    client = _RepeatedRefusal(b"")
+    session_manager._SESSION_CACHE["scan-13"] = {"client": client, "session": object()}
+    collected = b""
+    for _ in range(2):
+        collected += await session_manager.collect_browser_refusals("scan-13")
+    lines = [line for line in collected.splitlines() if not _is_incomplete(line)]
+    assert lines.count(b'{"a": 1}') == 2
