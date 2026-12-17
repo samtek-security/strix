@@ -498,45 +498,42 @@ async def test_a_malformed_record_never_skips_the_sandbox_delete(
 
 
 @pytest.mark.asyncio
-async def test_a_concurrent_read_after_the_bundle_is_finalized_returns_nothing(
+async def test_concurrent_reads_never_lose_or_double_a_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Round 5's P2: collect_browser_refusals() and cleanup() can both enter the reader for the
-    same bundle before either finishes. Whichever finishes first finalizes the record and clears
-    the running total; the other, slower call must not re-surface what that call already
-    returned when it finally gets its own answer back."""
+    """Round 5's and round 6's P2s: collect_browser_refusals() and cleanup() can both enter the
+    reader for the same bundle before either finishes. Reconciling two independently-read
+    snapshots after the fact can either drop a genuine new refusal (discard the slower one
+    outright) or double an old one (merge both blindly). Serialize on the bundle's own lock
+    instead: launched together, the two calls still run one at a time, the same as two
+    sequential calls would, so between them "b" is counted exactly once and "a" (already
+    counted by the read below) is not counted again."""
     monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
 
-    class _Racer(_RecordingClient):
+    class _Overlapping(_RecordingClient):
         calls = 0
-
-        def __init__(self) -> None:
-            super().__init__(b"")
-            self.slow_entered = asyncio.Event()
-            self.let_slow_finish = asyncio.Event()
+        started = asyncio.Event()
 
         async def browser_refusals(self, _session: object) -> bytes:
             type(self).calls += 1
             if type(self).calls == 1:
                 return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
-            if type(self).calls == 2:
-                # The slower of the two racing calls: enters, then waits to be released only
-                # after the faster call below has already finished and finalized the bundle.
-                self.slow_entered.set()
-                await self.let_slow_finish.wait()
-                return b'{"a": 1}\n{"b": 1}\n'
+            # Give the other concurrent caller, if it is not serialized behind the lock, a
+            # chance to enter here too before this one returns.
+            type(self).started.set()
+            await asyncio.sleep(0.05)
             return b'{"a": 1}\n{"b": 1}\n'
 
-    client = _Racer()
+    client = _Overlapping(b"")
     session_manager._SESSION_CACHE["scan-16"] = {"client": client, "session": object()}
     first = await session_manager.collect_browser_refusals("scan-16")
     assert any(_is_incomplete(line) for line in first.splitlines())
 
-    slow_task = asyncio.ensure_future(session_manager.collect_browser_refusals("scan-16"))
-    await client.slow_entered.wait()
-    fast = await session_manager.collect_browser_refusals("scan-16")
-    client.let_slow_finish.set()
-    slow = await slow_task
-
-    assert fast.splitlines() == [b'{"b": 1}']
-    assert slow == b"", "the slower call must not re-return what the faster one already finalized"
+    one, two = await asyncio.gather(
+        session_manager.collect_browser_refusals("scan-16"),
+        session_manager.collect_browser_refusals("scan-16"),
+    )
+    combined = [line for line in (one.splitlines() + two.splitlines()) if not _is_incomplete(line)]
+    assert combined.count(b'{"b": 1}') == 1
+    assert combined.count(b'{"a": 1}') == 0
+    assert client.calls == 2, "the lock must serialize the two concurrent calls' own reads"

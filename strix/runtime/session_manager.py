@@ -835,48 +835,54 @@ async def _read_browser_refusals(
     read and happen to produce a byte-identical line are indistinguishable from the same Pod's
     line re-read; the second is treated as already counted and dropped. Telling them apart needs
     the reader itself to name which Pod a line came from, which K8sSandboxClient.browser_refusals
-    does not do today (recon#4080)."""
-    session = bundle.get("session")
-    pending = isinstance(session, DeferredSandboxSession) and session.pending
-    reader = getattr(bundle.get("client"), "browser_refusals", None)
-    if reader is None or session is None or pending or bundle.get("_browser_refusals_read"):
-        return b""
-    try:
-        record = bytes(await asyncio.wait_for(reader(session), deadline))
-    except Exception:  # noqa: BLE001 - a lost record must never stop the caller
-        # Left unmarked, so the teardown that follows tries again.
-        logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
-        return None
-    if bundle.get("_browser_refusals_read"):
-        # collect_browser_refusals() and cleanup() can both enter here for the same bundle before
-        # either finishes. The concurrent call that completed first already finalized the record
-        # and cleared the running total; this one must not re-surface what that call already
-        # returned.
-        return b""
-    incomplete = any(_is_pod_read_incomplete(line) for line in record.split(b"\n") if line)
-    lines = _refusal_lines(record)
-    already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())
-    # Consume the running total's budget in the record's own order, so a line already counted is
-    # dropped from wherever it falls, not grouped to the front or back of the result.
-    remaining = already.copy()
-    new_lines = []
-    for line in lines:
-        if remaining[line] > 0:
-            remaining[line] -= 1
+    does not do today (recon#4080).
+
+    collect_browser_refusals() and cleanup() can both reach this for the same bundle before
+    either finishes. Serialized on the bundle's own lock rather than reconciled after the fact:
+    two overlapping reads can each see a different, individually valid snapshot of a still-live
+    record (one later than the other), and discarding or merging snapshots after racing to read
+    them can either lose a Pod's genuine new refusal or double an old one. Holding the lock across
+    the whole read-and-update means the second caller's own read starts only once the first's
+    update has already landed, so it is diffed against a running total that already reflects the
+    first call, the same as any two sequential calls."""
+    lock = bundle.setdefault("_browser_refusals_lock", asyncio.Lock())
+    async with lock:
+        session = bundle.get("session")
+        pending = isinstance(session, DeferredSandboxSession) and session.pending
+        reader = getattr(bundle.get("client"), "browser_refusals", None)
+        if reader is None or session is None or pending or bundle.get("_browser_refusals_read"):
+            return b""
+        try:
+            record = bytes(await asyncio.wait_for(reader(session), deadline))
+        except Exception:  # noqa: BLE001 - a lost record must never stop the caller
+            # Left unmarked, so the teardown that follows tries again.
+            logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
+            return None
+        incomplete = any(_is_pod_read_incomplete(line) for line in record.split(b"\n") if line)
+        lines = _refusal_lines(record)
+        already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())
+        # Consume the running total's budget in the record's own order, so a line already
+        # counted is dropped from wherever it falls, not grouped to the front or back of the
+        # result.
+        remaining = already.copy()
+        new_lines = []
+        for line in lines:
+            if remaining[line] > 0:
+                remaining[line] -= 1
+            else:
+                new_lines.append(line)
+        if incomplete:
+            # The running total only ever grows: a Pod that already answered keeps its count
+            # even when this read could not reach it again.
+            merged = already.copy()
+            for line, count in Counter(lines).items():
+                merged[line] = max(merged[line], count)
+            bundle["_browser_refusals_partial"] = merged
+            new_lines.append(b'{"pod_read_incomplete": true}')
         else:
-            new_lines.append(line)
-    if incomplete:
-        # The running total only ever grows: a Pod that already answered keeps its count even
-        # when this read could not reach it again.
-        merged = already.copy()
-        for line, count in Counter(lines).items():
-            merged[line] = max(merged[line], count)
-        bundle["_browser_refusals_partial"] = merged
-        new_lines.append(b'{"pod_read_incomplete": true}')
-    else:
-        bundle["_browser_refusals_read"] = True
-        bundle.pop("_browser_refusals_partial", None)
-    return b"\n".join(new_lines) + b"\n" if new_lines else b""
+            bundle["_browser_refusals_read"] = True
+            bundle.pop("_browser_refusals_partial", None)
+        return b"\n".join(new_lines) + b"\n" if new_lines else b""
 
 
 def _keep(scan_id: str, record: bytes | None) -> None:
