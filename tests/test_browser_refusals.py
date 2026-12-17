@@ -24,6 +24,14 @@ if TYPE_CHECKING:
 SCRIPT = Path(__file__).resolve().parents[1] / "containers" / "browser-refusals.py"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_session_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that collects without tearing down (no cleanup() call) leaves its fake session in
+    _SESSION_CACHE; neither this test's own leftovers nor an earlier one's may reach another
+    test, in this module or any other that runs after it."""
+    monkeypatch.setattr(session_manager, "_SESSION_CACHE", {})
+
+
 def _listener() -> ModuleType:
     spec = importlib.util.spec_from_file_location("browser_refusals", SCRIPT)
     assert spec is not None and spec.loader is not None
@@ -318,3 +326,246 @@ async def test_a_cancelled_collection_leaves_the_kept_records(
         await task
     session_manager._SESSION_CACHE.pop("scan-7")
     assert session_manager.take_browser_refusals("scan-7") == b'{"kept": 1}\n'
+
+
+@pytest.mark.asyncio
+async def test_a_partial_pod_read_gets_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """K8sSandboxClient.browser_refusals can answer for only one of a session's Pods and still
+    return normally, marked with pod_read_incomplete rather than raising. That must never be
+    marked fully read: the Pod that did not answer still has a chance to on a later call."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _OnePodOnly(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+
+    client = _OnePodOnly(b"")
+    session_manager._SESSION_CACHE["scan-9"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-9")
+    assert json.loads(first.splitlines()[0]) == {"a": 1}
+    assert any(_is_incomplete(line) for line in first.splitlines())
+    # Not marked read: a second collection still tries the Pod that never answered.
+    second = await session_manager.collect_browser_refusals("scan-9")
+    assert client.calls == 2
+    assert any(_is_incomplete(line) for line in second.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_a_full_pod_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _BothPods(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            return b'{"a": 1}\n{"b": 1}\n'
+
+    client = _BothPods(b"")
+    session_manager._SESSION_CACHE["scan-10"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-10")
+    assert [json.loads(line) for line in first.splitlines()] == [{"a": 1}, {"b": 1}]
+    # Marked read: a second collection never calls the reader again.
+    second = await session_manager.collect_browser_refusals("scan-10")
+    assert client.calls == 1
+    assert second == b""
+
+
+@pytest.mark.asyncio
+async def test_a_pod_that_already_answered_is_never_counted_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent Pod answers on both reads with the same line (its file, read again); the worker
+    Pod only answers on the second. The agent's line must appear in the combined record once."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _WorkerCatchesUp(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"agent": 1}\n{"pod_read_incomplete": true}\n'
+            return b'{"agent": 1}\n{"worker": 1}\n'
+
+    client = _WorkerCatchesUp(b"")
+    session_manager._SESSION_CACHE["scan-11"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-11")
+    second = await session_manager.collect_browser_refusals("scan-11")
+    combined = first.splitlines() + second.splitlines()
+    agent_lines = [line for line in combined if line == b'{"agent": 1}']
+    worker_lines = [line for line in combined if line == b'{"worker": 1}']
+    assert len(agent_lines) == 1, "the agent Pod's own record must not be counted twice"
+    assert len(worker_lines) == 1
+    assert client.calls == 2
+
+
+def _is_incomplete(line: bytes) -> bool:
+    return json.loads(line) == {"pod_read_incomplete": True}
+
+
+@pytest.mark.asyncio
+async def test_alternating_pods_are_each_counted_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pod A answers alone, then Pod B answers alone, then both answer together. Round 2's P2:
+    a partial read that only remembers its own lines, not the running total, forgets Pod A was
+    already counted once Pod B's turn replaces it on the bundle."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _AlternatingPods(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            if type(self).calls == 2:
+                return b'{"b": 1}\n{"pod_read_incomplete": true}\n'
+            return b'{"a": 1}\n{"b": 1}\n'
+
+    client = _AlternatingPods(b"")
+    session_manager._SESSION_CACHE["scan-12"] = {"client": client, "session": object()}
+    collected = b""
+    for _ in range(3):
+        collected += await session_manager.collect_browser_refusals("scan-12")
+    lines = [line for line in collected.splitlines() if not _is_incomplete(line)]
+    assert lines.count(b'{"a": 1}') == 1
+    assert lines.count(b'{"b": 1}') == 1
+    assert client.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_a_genuine_repeated_refusal_is_not_dropped_as_a_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The listener's own timestamp is whole-second, so two distinct refusals of the same
+    destination inside one second are byte-identical lines. Round 2's P2: a membership check
+    drops every matching line, not just the ones already counted, so the second, genuine
+    occurrence in the complete read is lost along with the one re-read from the partial."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _RepeatedRefusal(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            # The same line occurs twice now: the one already counted, plus one genuinely new.
+            return b'{"a": 1}\n{"a": 1}\n'
+
+    client = _RepeatedRefusal(b"")
+    session_manager._SESSION_CACHE["scan-13"] = {"client": client, "session": object()}
+    collected = b""
+    for _ in range(2):
+        collected += await session_manager.collect_browser_refusals("scan-13")
+    lines = [line for line in collected.splitlines() if not _is_incomplete(line)]
+    assert lines.count(b'{"a": 1}') == 2
+
+
+@pytest.mark.asyncio
+async def test_a_complete_read_keeps_its_own_line_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 2's P2: rebuilding the output from a Counter groups identical lines by first
+    occurrence (A, B, A becomes A, A, B), even on an ordinary first read with nothing already
+    counted. _keep()'s own size cap trims from the front, so a regrouped record can discard a
+    newer event before an older one."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _Ordered(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            return b'{"a": 1}\n{"b": 1}\n{"a": 1}\n'
+
+    session_manager._SESSION_CACHE["scan-14"] = {"client": _Ordered(b""), "session": object()}
+    collected = await session_manager.collect_browser_refusals("scan-14")
+    assert collected.splitlines() == [b'{"a": 1}', b'{"b": 1}', b'{"a": 1}']
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_record_never_skips_the_sandbox_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 3's P2: deeply nested JSON raises RecursionError, not ValueError, from
+    json.loads. That ran unguarded during cleanup, after the session cache entry was already
+    gone, so it would have skipped client.delete entirely."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    deeply_nested = ("[" * 10000) + ("]" * 10000)
+    client = _RecordingClient(deeply_nested.encode() + b"\n")
+    session_manager._SESSION_CACHE["scan-15"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-15")
+    assert client.deleted
+
+
+@pytest.mark.asyncio
+async def test_concurrent_reads_never_lose_or_double_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 5's and round 6's P2s: collect_browser_refusals() and cleanup() can both enter the
+    reader for the same bundle before either finishes. Reconciling two independently-read
+    snapshots after the fact can either drop a genuine new refusal (discard the slower one
+    outright) or double an old one (merge both blindly). Serialize on the bundle's own lock
+    instead: launched together, the two calls still run one at a time, the same as two
+    sequential calls would, so between them "b" is counted exactly once and "a" (already
+    counted by the read below) is not counted again."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _Overlapping(_RecordingClient):
+        calls = 0
+        started = asyncio.Event()
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            # Give the other concurrent caller, if it is not serialized behind the lock, a
+            # chance to enter here too before this one returns.
+            type(self).started.set()
+            await asyncio.sleep(0.05)
+            return b'{"a": 1}\n{"b": 1}\n'
+
+    client = _Overlapping(b"")
+    session_manager._SESSION_CACHE["scan-16"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-16")
+    assert any(_is_incomplete(line) for line in first.splitlines())
+
+    one, two = await asyncio.gather(
+        session_manager.collect_browser_refusals("scan-16"),
+        session_manager.collect_browser_refusals("scan-16"),
+    )
+    combined = [line for line in (one.splitlines() + two.splitlines()) if not _is_incomplete(line)]
+    assert combined.count(b'{"b": 1}') == 1
+    assert combined.count(b'{"a": 1}') == 0
+    assert client.calls == 2, "the lock must serialize the two concurrent calls' own reads"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_does_not_wait_past_its_own_deadline_for_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 7's P1: the lock wait itself was not bounded, so a long concurrent collection could
+    hold cleanup() past its own short read deadline and delay client.delete(). cleanup's deadline
+    must cover the lock wait together with the read, not the read alone."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS_READ_S", 0.05)
+    release_slow_read = asyncio.Event()
+
+    class _HoldsTheLock(_RecordingClient):
+        entered_slow_read = asyncio.Event()
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).entered_slow_read.set()
+            await release_slow_read.wait()
+            return b""
+
+    client = _HoldsTheLock(b"")
+    session_manager._SESSION_CACHE["scan-17"] = {"client": client, "session": object()}
+    slow_collection = asyncio.ensure_future(session_manager.collect_browser_refusals("scan-17"))
+    await client.entered_slow_read.wait()
+
+    # cleanup's own 0.05 s deadline must be honored even though the lock is held far longer.
+    await asyncio.wait_for(session_manager.cleanup("scan-17"), timeout=1.0)
+    assert client.deleted
+
+    release_slow_read.set()
+    await slow_collection
