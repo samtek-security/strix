@@ -800,14 +800,10 @@ def _is_pod_read_incomplete(line: bytes) -> bool:
     return isinstance(rec, dict) and rec.get("pod_read_incomplete") is True
 
 
-def _refusal_line_counts(record: bytes) -> Counter[bytes]:
-    """Every substantive line in ``record``, the ``pod_read_incomplete`` marker excluded: it
-    carries no refusal of its own. Counted, not deduplicated into a set: the listener's own
-    timestamp is whole-second (containers/browser-refusals.py), so two distinct refusals of the
-    same destination in the same second are byte-identical lines, not one repeated line."""
-    return Counter(
-        line for line in record.split(b"\n") if line and not _is_pod_read_incomplete(line)
-    )
+def _refusal_lines(record: bytes) -> list[bytes]:
+    """Every substantive line in ``record``, in order, the ``pod_read_incomplete`` marker
+    excluded: it carries no refusal of its own."""
+    return [line for line in record.split(b"\n") if line and not _is_pod_read_incomplete(line)]
 
 
 async def _read_browser_refusals(
@@ -824,9 +820,18 @@ async def _read_browser_refusals(
     never marked read: a later call still has a chance to recover the Pod that did not answer,
     since the session is still live. Every line already surfaced for this bundle across any
     number of partial reads is kept, by count, so a later, wider read is diffed against the
-    running total: only the lines beyond what was already counted are new, whichever Pod they
-    came from, and a repeat occurrence of an already-counted line (the same Pod re-read) is never
-    counted again, while a genuine second occurrence of an otherwise identical line still is."""
+    running total in original order: only the lines beyond what was already counted are new,
+    whichever Pod they came from, and a repeat occurrence of an already-counted line (the same Pod
+    re-read) is never counted again, while a genuine second occurrence of an otherwise identical
+    line still is - counted, not deduplicated into a set: the listener's own timestamp is
+    whole-second (containers/browser-refusals.py), so two distinct refusals of the same
+    destination in the same second are byte-identical lines, not one repeated line.
+
+    Known limit: the payload names no Pod, so two Pods that each answer on a separate partial
+    read and happen to produce a byte-identical line are indistinguishable from the same Pod's
+    line re-read; the second is treated as already counted and dropped. Telling them apart needs
+    the reader itself to name which Pod a line came from, which K8sSandboxClient.browser_refusals
+    does not do today (recon#4080)."""
     session = bundle.get("session")
     pending = isinstance(session, DeferredSandboxSession) and session.pending
     reader = getattr(bundle.get("client"), "browser_refusals", None)
@@ -839,14 +844,22 @@ async def _read_browser_refusals(
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         return None
     incomplete = any(_is_pod_read_incomplete(line) for line in record.split(b"\n") if line)
-    counts = _refusal_line_counts(record)
+    lines = _refusal_lines(record)
     already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())
-    new_lines = [line for line, count in counts.items() for _ in range(count - already[line])]
+    # Consume the running total's budget in the record's own order, so a line already counted is
+    # dropped from wherever it falls, not grouped to the front or back of the result.
+    remaining = already.copy()
+    new_lines = []
+    for line in lines:
+        if remaining[line] > 0:
+            remaining[line] -= 1
+        else:
+            new_lines.append(line)
     if incomplete:
         # The running total only ever grows: a Pod that already answered keeps its count even
         # when this read could not reach it again.
         merged = already.copy()
-        for line, count in counts.items():
+        for line, count in Counter(lines).items():
             merged[line] = max(merged[line], count)
         bundle["_browser_refusals_partial"] = merged
         new_lines.append(b'{"pod_read_incomplete": true}')

@@ -455,3 +455,20 @@ async def test_a_genuine_repeated_refusal_is_not_dropped_as_a_duplicate(
         collected += await session_manager.collect_browser_refusals("scan-13")
     lines = [line for line in collected.splitlines() if not _is_incomplete(line)]
     assert lines.count(b'{"a": 1}') == 2
+
+
+@pytest.mark.asyncio
+async def test_a_complete_read_keeps_its_own_line_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 2's P2: rebuilding the output from a Counter groups identical lines by first
+    occurrence (A, B, A becomes A, A, B), even on an ordinary first read with nothing already
+    counted. _keep()'s own size cap trims from the front, so a regrouped record can discard a
+    newer event before an older one."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _Ordered(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            return b'{"a": 1}\n{"b": 1}\n{"a": 1}\n'
+
+    session_manager._SESSION_CACHE["scan-14"] = {"client": _Ordered(b""), "session": object()}
+    collected = await session_manager.collect_browser_refusals("scan-14")
+    assert collected.splitlines() == [b'{"a": 1}', b'{"b": 1}', b'{"a": 1}']
