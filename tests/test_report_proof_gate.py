@@ -16,6 +16,7 @@ from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, PROOF_FAILED_PREFIX
 from strix.tools.reporting.tool import (
+    _HTTP_EXCHANGE_UNCITED_WARNING,
     _HTTP_EXCHANGE_UNVERIFIED_WARNING,
     _do_delete,
     _do_update,
@@ -140,11 +141,23 @@ async def test_one_verified_id_is_enough(report_state: ReportState) -> None:
 
 @pytest.mark.asyncio
 async def test_poc_text_without_an_exchange_id_is_a_lead(report_state: ReportState) -> None:
-    await _file(_Capture({_GOOD}))
+    result = await _file(_Capture({_GOOD}))
     report = _filed(report_state)
     assert report["proof_status"] == "lead"
     assert report["proof_status_reason"].startswith(PROOF_FAILED_PREFIX)
     assert "no exchange id was cited" in report["proof_status_reason"]
+    assert result["warning"] == _HTTP_EXCHANGE_UNCITED_WARNING
+
+
+@pytest.mark.asyncio
+async def test_a_cited_resolvable_exchange_still_validates_with_no_warning(
+    report_state: ReportState,
+) -> None:
+    result = await _file(_Capture({_GOOD}), http_exchange_ids=[_GOOD])
+    report = _filed(report_state)
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD]
+    assert not result.get("warning")
 
 
 @pytest.mark.asyncio

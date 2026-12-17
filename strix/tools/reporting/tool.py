@@ -263,6 +263,11 @@ _HTTP_EXCHANGE_UNVERIFIED_WARNING = (
     "not respond in time. Ids that do not exist in the project will not render as evidence."
 )
 
+_HTTP_EXCHANGE_UNCITED_WARNING = (
+    "This report filed as a lead because it cited no http_exchange_ids. Citing the captured "
+    "exchange that shows the proof in http_exchange_ids lets it validate."
+)
+
 
 async def _verify_http_exchange_ids(
     ctx: RunContextWrapper,
@@ -332,6 +337,12 @@ async def _assess_direct_report_proof(
         # Nothing could check the ids, which is not the same as the ids being wrong. Keep them
         # on the lead: they are what tells a dynamic claim from a static finding downstream.
         return cited or None, fields, None
+    if status == "lead" and not cited:
+        # Filing refuses neither this report nor an id the agent never had, and nothing here
+        # attaches an exchange on the agent's behalf: that risks citing the wrong one and
+        # over-crediting a lead the agent still has to prove. The warning is the only nudge —
+        # name the parameter and what citing the right exchange would do.
+        return ids, fields, _HTTP_EXCHANGE_UNCITED_WARNING
     warning = _HTTP_EXCHANGE_UNVERIFIED_WARNING if status == "lead" and ids else None
     return ids, fields, warning
 
