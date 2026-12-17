@@ -25,10 +25,11 @@ SCRIPT = Path(__file__).resolve().parents[1] / "containers" / "browser-refusals.
 
 
 @pytest.fixture(autouse=True)
-def _fresh_session_cache() -> None:
+def _fresh_session_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that collects without tearing down (no cleanup() call) leaves its fake session in
-    _SESSION_CACHE; the next test must not inherit it."""
-    session_manager._SESSION_CACHE.clear()
+    _SESSION_CACHE; neither this test's own leftovers nor an earlier one's may reach another
+    test, in this module or any other that runs after it."""
+    monkeypatch.setattr(session_manager, "_SESSION_CACHE", {})
 
 
 def _listener() -> ModuleType:
