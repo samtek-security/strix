@@ -791,13 +791,34 @@ async def _discard_session(client: Any, session: Any) -> None:
         logger.warning("Discarding a half-started sandbox session failed", exc_info=True)
 
 
+def _is_pod_read_incomplete(line: bytes) -> bool:
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(rec, dict) and rec.get("pod_read_incomplete") is True
+
+
+def _split_lines(record: bytes) -> list[bytes]:
+    return [line for line in record.split(b"\n") if line]
+
+
 async def _read_browser_refusals(
     scan_id: str, bundle: dict[str, Any], deadline: float
 ) -> bytes | None:
-    """The live sandbox's record, read at most once: whoever reads it marks the bundle, so the
-    teardown that follows a collection does not keep a second copy. ``None``, not ``b""``, means
-    the read was attempted and failed: a caller about to lose this bundle (cleanup, about to pop
-    it from the cache) must tell the ones after it, since nothing else will once it is gone."""
+    """The live sandbox's record, read at most once it is COMPLETE: whoever reads a complete
+    record marks the bundle, so the teardown that follows a collection does not keep a second
+    copy. ``None``, not ``b""``, means the read was attempted and failed: a caller about to lose
+    this bundle (cleanup, about to pop it from the cache) must tell the ones after it, since
+    nothing else will once it is gone.
+
+    A reader (K8sSandboxClient.browser_refusals) can answer for only some of a session's Pods and
+    still return normally, with a ``pod_read_incomplete`` marker line rather than raising. That is
+    never marked read: a later call still has a chance to recover the Pod that did not answer, since
+    the session is still live. The already-seen lines from an earlier partial read are kept on the
+    bundle so a later, wider read is diffed against them: a line byte-identical to one already
+    returned for this bundle is a re-read of the same record, not a new refusal, and is dropped so
+    the Pod that already answered is never counted twice."""
     session = bundle.get("session")
     pending = isinstance(session, DeferredSandboxSession) and session.pending
     reader = getattr(bundle.get("client"), "browser_refusals", None)
@@ -809,8 +830,23 @@ async def _read_browser_refusals(
         # Left unmarked, so the teardown that follows tries again.
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         return None
-    bundle["_browser_refusals_read"] = True
-    return record
+    lines = _split_lines(record)
+    incomplete = any(_is_pod_read_incomplete(line) for line in lines)
+    already = bundle.get("_browser_refusals_partial", ())
+    new_lines = [
+        line for line in lines if not _is_pod_read_incomplete(line) and line not in already
+    ]
+    if incomplete:
+        # Remember every substantive line seen so far (the marker itself excluded: it carries no
+        # refusal, and the next read's own marker, if still incomplete, is added back below).
+        bundle["_browser_refusals_partial"] = tuple(
+            line for line in lines if not _is_pod_read_incomplete(line)
+        )
+        new_lines.append(b'{"pod_read_incomplete": true}')
+    else:
+        bundle["_browser_refusals_read"] = True
+        bundle.pop("_browser_refusals_partial", None)
+    return b"\n".join(new_lines) + b"\n" if new_lines else b""
 
 
 def _keep(scan_id: str, record: bytes | None) -> None:

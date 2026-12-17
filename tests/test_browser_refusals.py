@@ -318,3 +318,82 @@ async def test_a_cancelled_collection_leaves_the_kept_records(
         await task
     session_manager._SESSION_CACHE.pop("scan-7")
     assert session_manager.take_browser_refusals("scan-7") == b'{"kept": 1}\n'
+
+
+@pytest.mark.asyncio
+async def test_a_partial_pod_read_gets_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """K8sSandboxClient.browser_refusals can answer for only one of a session's Pods and still
+    return normally, marked with pod_read_incomplete rather than raising. That must never be
+    marked fully read: the Pod that did not answer still has a chance to on a later call."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _OnePodOnly(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+
+    client = _OnePodOnly(b"")
+    session_manager._SESSION_CACHE["scan-9"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-9")
+    assert json.loads(first.splitlines()[0]) == {"a": 1}
+    assert any(_is_incomplete(line) for line in first.splitlines())
+    # Not marked read: a second collection still tries the Pod that never answered.
+    second = await session_manager.collect_browser_refusals("scan-9")
+    assert client.calls == 2
+    assert any(_is_incomplete(line) for line in second.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_a_full_pod_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _BothPods(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            return b'{"a": 1}\n{"b": 1}\n'
+
+    client = _BothPods(b"")
+    session_manager._SESSION_CACHE["scan-10"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-10")
+    assert [json.loads(line) for line in first.splitlines()] == [{"a": 1}, {"b": 1}]
+    # Marked read: a second collection never calls the reader again.
+    second = await session_manager.collect_browser_refusals("scan-10")
+    assert client.calls == 1
+    assert second == b""
+
+
+@pytest.mark.asyncio
+async def test_a_pod_that_already_answered_is_never_counted_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent Pod answers on both reads with the same line (its file, read again); the worker
+    Pod only answers on the second. The agent's line must appear in the combined record once."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _WorkerCatchesUp(_RecordingClient):
+        calls = 0
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"agent": 1}\n{"pod_read_incomplete": true}\n'
+            return b'{"agent": 1}\n{"worker": 1}\n'
+
+    client = _WorkerCatchesUp(b"")
+    session_manager._SESSION_CACHE["scan-11"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-11")
+    second = await session_manager.collect_browser_refusals("scan-11")
+    combined = first.splitlines() + second.splitlines()
+    agent_lines = [line for line in combined if line == b'{"agent": 1}']
+    worker_lines = [line for line in combined if line == b'{"worker": 1}']
+    assert len(agent_lines) == 1, "the agent Pod's own record must not be counted twice"
+    assert len(worker_lines) == 1
+    assert client.calls == 2
+
+
+def _is_incomplete(line: bytes) -> bool:
+    return json.loads(line) == {"pod_read_incomplete": True}
