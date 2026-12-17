@@ -791,9 +791,13 @@ async def _discard_session(client: Any, session: Any) -> None:
         logger.warning("Discarding a half-started sandbox session failed", exc_info=True)
 
 
-async def _read_browser_refusals(scan_id: str, bundle: dict[str, Any], deadline: float) -> bytes:
+async def _read_browser_refusals(
+    scan_id: str, bundle: dict[str, Any], deadline: float
+) -> bytes | None:
     """The live sandbox's record, read at most once: whoever reads it marks the bundle, so the
-    teardown that follows a collection does not keep a second copy."""
+    teardown that follows a collection does not keep a second copy. ``None``, not ``b""``, means
+    the read was attempted and failed: a caller about to lose this bundle (cleanup, about to pop
+    it from the cache) must tell the ones after it, since nothing else will once it is gone."""
     session = bundle.get("session")
     pending = isinstance(session, DeferredSandboxSession) and session.pending
     reader = getattr(bundle.get("client"), "browser_refusals", None)
@@ -804,15 +808,21 @@ async def _read_browser_refusals(scan_id: str, bundle: dict[str, Any], deadline:
     except Exception:  # noqa: BLE001 - a lost record must never stop the caller
         # Left unmarked, so the teardown that follows tries again.
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
-        return b""
+        return None
     bundle["_browser_refusals_read"] = True
     return record
 
 
-def _keep(scan_id: str, record: bytes) -> None:
-    if not record:
+def _keep(scan_id: str, record: bytes | None) -> None:
+    """Record is ``None`` when the read that produced it failed: kept as an explicit marker, not
+    silence, since nothing else survives the bundle this read's own failure came from."""
+    if not record and record is not None:
         return
-    combined = _BROWSER_REFUSALS.pop(scan_id, b"") + record.rstrip(b"\n") + b"\n"
+    combined = _BROWSER_REFUSALS.pop(scan_id, b"")
+    if record:
+        combined += record.rstrip(b"\n") + b"\n"
+    if record is None:
+        combined += b'{"incomplete": true}\n'
     limit = 2 * browser_scope.RECORD_READ_LIMIT
     if len(combined) > limit:
         # Cut at a line boundary, and say so: the oldest records are gone.
@@ -832,7 +842,10 @@ async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> byte
     """Every refusal record of ``scan_id`` not yet collected: those kept from torn-down sandboxes
     and the live sandbox's own, which its teardown then does not keep again."""
     bundle = _SESSION_CACHE.get(scan_id)
-    live = await _read_browser_refusals(scan_id, bundle, deadline) if bundle else b""
+    # A failed read's None is for a caller about to lose this bundle, so it can mark the record
+    # incomplete before that happens. The bundle is still here for this call, so the caller still
+    # has it to check on its own (session_manager._left_unread), the same as a failed read ever did.
+    live = (await _read_browser_refusals(scan_id, bundle, deadline) or b"") if bundle else b""
     # Taken only now: a caller cancelled during the live read leaves them for the next collection.
     kept = take_browser_refusals(scan_id)
     joined = b"\n".join(part.rstrip(b"\n") for part in (kept, live) if part)
@@ -875,7 +888,9 @@ async def cleanup(scan_id: str) -> None:
                 logger.debug("cleanup(%s): purge_auth_state raised", scan_id, exc_info=True)
 
         client = bundle["client"]
-        # Short, so the delete below still fits a caller's own cleanup deadline.
+        # Short, so the delete below still fits a caller's own cleanup deadline. This is the last
+        # read this bundle ever gets: the cache entry is already popped, so a failed read here
+        # must be kept as a marker, not dropped, or nothing later can tell it from a clean record.
         _keep(scan_id, await _read_browser_refusals(scan_id, bundle, _BROWSER_REFUSALS_READ_S))
         try:
             await client.delete(bundle["session"])

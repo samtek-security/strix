@@ -191,7 +191,11 @@ async def test_a_record_that_cannot_be_read_never_stops_the_teardown(
         session_manager._SESSION_CACHE["scan-2"] = {"client": client, "session": object()}
         await asyncio.wait_for(session_manager.cleanup("scan-2"), 5)
         assert client.deleted
-    assert session_manager.take_browser_refusals("scan-2") == b""
+    # Neither client's read ever succeeded, and the cache entry is gone once cleanup pops it:
+    # a bare b"" here would read as a confirmed, clean record to whoever asks next, though no one
+    # ever read it. The marker says so instead.
+    kept = session_manager.take_browser_refusals("scan-2").splitlines()
+    assert kept and all(json.loads(line) == {"incomplete": True} for line in kept)
 
 
 @pytest.mark.asyncio
@@ -273,6 +277,26 @@ async def test_a_failed_live_read_is_tried_again_at_teardown(
     assert await session_manager.collect_browser_refusals("scan-6") == b""
     await session_manager.cleanup("scan-6")
     assert session_manager.take_browser_refusals("scan-6") == b'{"live": 1}\n'
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_read_still_reaches_a_later_collection_as_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """cleanup() pops the cache entry before its own retry runs: once that retry also fails,
+    nothing else keeps the bundle around for a later caller to notice. A later
+    collect_browser_refusals for the same scan must still see that the record was not read,
+    not a record that reads as confirmed and empty."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(RuntimeError("exec failed"))
+    session_manager._SESSION_CACHE["scan-8"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-8")
+    assert client.deleted
+    assert "scan-8" not in session_manager._SESSION_CACHE
+
+    collected = await session_manager.collect_browser_refusals("scan-8")
+    assert collected, "a failed cleanup read must not vanish as a clean, empty collection"
+    assert all(json.loads(line) == {"incomplete": True} for line in collected.splitlines())
 
 
 @pytest.mark.asyncio
