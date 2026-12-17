@@ -804,10 +804,20 @@ def _is_pod_read_incomplete(line: bytes) -> bool:
     return isinstance(rec, dict) and rec.get("pod_read_incomplete") is True
 
 
-def _refusal_lines(record: bytes) -> list[bytes]:
-    """Every substantive line in ``record``, in order, the ``pod_read_incomplete`` marker
-    excluded: it carries no refusal of its own."""
-    return [line for line in record.split(b"\n") if line and not _is_pod_read_incomplete(line)]
+def _parse_record(record: bytes) -> tuple[list[bytes], bool]:
+    """Every substantive line in ``record``, in order, and whether any line carried the
+    ``pod_read_incomplete`` marker. Each line's JSON is decoded once, not once to find the
+    marker and again to drop it."""
+    lines = []
+    incomplete = False
+    for line in record.split(b"\n"):
+        if not line:
+            continue
+        if _is_pod_read_incomplete(line):
+            incomplete = True
+        else:
+            lines.append(line)
+    return lines, incomplete
 
 
 async def _read_browser_refusals(
@@ -859,8 +869,7 @@ async def _read_browser_refusals(
             if reader is None or session is None or pending or bundle.get("_browser_refusals_read"):
                 return b""
             record = bytes(await reader(session))
-            incomplete = any(_is_pod_read_incomplete(line) for line in record.split(b"\n") if line)
-            lines = _refusal_lines(record)
+            lines, incomplete = _parse_record(record)
             already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())
             # Consume the running total's budget in the record's own order, so a line already
             # counted is dropped from wherever it falls, not grouped to the front or back of
