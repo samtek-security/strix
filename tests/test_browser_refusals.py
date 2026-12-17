@@ -24,6 +24,13 @@ if TYPE_CHECKING:
 SCRIPT = Path(__file__).resolve().parents[1] / "containers" / "browser-refusals.py"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_session_cache() -> None:
+    """A test that collects without tearing down (no cleanup() call) leaves its fake session in
+    _SESSION_CACHE; the next test must not inherit it."""
+    session_manager._SESSION_CACHE.clear()
+
+
 def _listener() -> ModuleType:
     spec = importlib.util.spec_from_file_location("browser_refusals", SCRIPT)
     assert spec is not None and spec.loader is not None
@@ -472,3 +479,18 @@ async def test_a_complete_read_keeps_its_own_line_order(monkeypatch: pytest.Monk
     session_manager._SESSION_CACHE["scan-14"] = {"client": _Ordered(b""), "session": object()}
     collected = await session_manager.collect_browser_refusals("scan-14")
     assert collected.splitlines() == [b'{"a": 1}', b'{"b": 1}', b'{"a": 1}']
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_record_never_skips_the_sandbox_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 3's P2: deeply nested JSON raises RecursionError, not ValueError, from
+    json.loads. That ran unguarded during cleanup, after the session cache entry was already
+    gone, so it would have skipped client.delete entirely."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    deeply_nested = ("[" * 10000) + ("]" * 10000)
+    client = _RecordingClient(deeply_nested.encode() + b"\n")
+    session_manager._SESSION_CACHE["scan-15"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-15")
+    assert client.deleted

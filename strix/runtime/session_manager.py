@@ -795,7 +795,11 @@ async def _discard_session(client: Any, session: Any) -> None:
 def _is_pod_read_incomplete(line: bytes) -> bool:
     try:
         rec = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # Deeply nested JSON raises RecursionError, not ValueError. This runs outside
+        # _read_browser_refusals' own try/except, during cleanup after the session cache entry
+        # is already gone: an uncaught exception here would skip client.delete entirely, same as
+        # a malformed record must never stop the teardown it was read from.
         return False
     return isinstance(rec, dict) and rec.get("pod_read_incomplete") is True
 
