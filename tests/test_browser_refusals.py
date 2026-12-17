@@ -537,3 +537,35 @@ async def test_concurrent_reads_never_lose_or_double_a_refusal(
     assert combined.count(b'{"b": 1}') == 1
     assert combined.count(b'{"a": 1}') == 0
     assert client.calls == 2, "the lock must serialize the two concurrent calls' own reads"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_does_not_wait_past_its_own_deadline_for_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 7's P1: the lock wait itself was not bounded, so a long concurrent collection could
+    hold cleanup() past its own short read deadline and delay client.delete(). cleanup's deadline
+    must cover the lock wait together with the read, not the read alone."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS_READ_S", 0.05)
+    release_slow_read = asyncio.Event()
+
+    class _HoldsTheLock(_RecordingClient):
+        entered_slow_read = asyncio.Event()
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).entered_slow_read.set()
+            await release_slow_read.wait()
+            return b""
+
+    client = _HoldsTheLock(b"")
+    session_manager._SESSION_CACHE["scan-17"] = {"client": client, "session": object()}
+    slow_collection = asyncio.ensure_future(session_manager.collect_browser_refusals("scan-17"))
+    await client.entered_slow_read.wait()
+
+    # cleanup's own 0.05 s deadline must be honored even though the lock is held far longer.
+    await asyncio.wait_for(session_manager.cleanup("scan-17"), timeout=1.0)
+    assert client.deleted
+
+    release_slow_read.set()
+    await slow_collection
