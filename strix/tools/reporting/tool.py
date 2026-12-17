@@ -2117,7 +2117,11 @@ async def create_vulnerability_report(
         await keep_proof_captures(ctx, result.get("report_id"), http_exchange_ids or [])
     # result may already carry its own warning (e.g. "could not be persisted" when report state
     # is unavailable, _do_create above); keep it first so a citation nudge never hides a real
-    # persistence failure behind a claim the report filed as a lead.
+    # persistence failure. Only _do_create's persisted-success return carries report_id: without
+    # one there is no filed lead yet for the citation guidance to describe, so it is dropped
+    # rather than contradict a result that is already telling the caller nothing was saved.
+    if not result.get("report_id"):
+        http_exchange_warning = None
     warnings = " ".join(
         w for w in (result.get("warning"), http_exchange_warning, signal_warning) if w
     )
