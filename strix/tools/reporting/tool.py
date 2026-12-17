@@ -2115,7 +2115,12 @@ async def create_vulnerability_report(
         from strix.tools.exploitation.tool import keep_proof_captures
 
         await keep_proof_captures(ctx, result.get("report_id"), http_exchange_ids or [])
-    warnings = " ".join(w for w in (http_exchange_warning, signal_warning) if w)
+    # result may already carry its own warning (e.g. "could not be persisted" when report state
+    # is unavailable, _do_create above); keep it first so a citation nudge never hides a real
+    # persistence failure behind a claim the report filed as a lead.
+    warnings = " ".join(
+        w for w in (result.get("warning"), http_exchange_warning, signal_warning) if w
+    )
     return json.dumps(_with_warning(result, warnings), ensure_ascii=False, default=str)
 
 

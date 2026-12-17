@@ -161,6 +161,21 @@ async def test_a_cited_resolvable_exchange_still_validates_with_no_warning(
 
 
 @pytest.mark.asyncio
+async def test_an_uncited_report_with_no_report_state_keeps_the_persistence_warning() -> None:
+    """The citation nudge must never hide _do_create's own "could not be persisted" warning
+    behind a claim the report filed as a lead: a caller reading only the final warning has to
+    see that nothing was saved, not just that it should have cited an exchange."""
+    set_global_report_state(None)
+    out = await create_vulnerability_report.on_invoke_tool(
+        _ctx(_Capture({_GOOD})), json.dumps(_report_args())
+    )
+    result = json.loads(out)
+    assert result["success"] is True
+    assert "could not be persisted" in result["warning"]
+    assert _HTTP_EXCHANGE_UNCITED_WARNING in result["warning"]
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_exchange_id_files_a_lead_and_drops_the_id(
     report_state: ReportState,
 ) -> None:
