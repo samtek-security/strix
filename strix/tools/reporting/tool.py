@@ -263,6 +263,11 @@ _HTTP_EXCHANGE_UNVERIFIED_WARNING = (
     "not respond in time. Ids that do not exist in the project will not render as evidence."
 )
 
+_HTTP_EXCHANGE_UNCITED_WARNING = (
+    "This report filed as a lead because it cited no http_exchange_ids. Citing the captured "
+    "exchange that shows the proof in http_exchange_ids lets it validate."
+)
+
 
 async def _verify_http_exchange_ids(
     ctx: RunContextWrapper,
@@ -332,6 +337,12 @@ async def _assess_direct_report_proof(
         # Nothing could check the ids, which is not the same as the ids being wrong. Keep them
         # on the lead: they are what tells a dynamic claim from a static finding downstream.
         return cited or None, fields, None
+    if status == "lead" and not cited:
+        # Filing refuses neither this report nor an id the agent never had, and nothing here
+        # attaches an exchange on the agent's behalf: that risks citing the wrong one and
+        # over-crediting a lead the agent still has to prove. The warning is the only nudge —
+        # name the parameter and what citing the right exchange would do.
+        return ids, fields, _HTTP_EXCHANGE_UNCITED_WARNING
     warning = _HTTP_EXCHANGE_UNVERIFIED_WARNING if status == "lead" and ids else None
     return ids, fields, warning
 
@@ -2104,7 +2115,16 @@ async def create_vulnerability_report(
         from strix.tools.exploitation.tool import keep_proof_captures
 
         await keep_proof_captures(ctx, result.get("report_id"), http_exchange_ids or [])
-    warnings = " ".join(w for w in (http_exchange_warning, signal_warning) if w)
+    # result may already carry its own warning (e.g. "could not be persisted" when report state
+    # is unavailable, _do_create above); keep it first so a citation nudge never hides a real
+    # persistence failure. Only _do_create's persisted-success return carries report_id: without
+    # one there is no filed lead yet for the citation guidance to describe, so it is dropped
+    # rather than contradict a result that is already telling the caller nothing was saved.
+    if not result.get("report_id"):
+        http_exchange_warning = None
+    warnings = " ".join(
+        w for w in (result.get("warning"), http_exchange_warning, signal_warning) if w
+    )
     return json.dumps(_with_warning(result, warnings), ensure_ascii=False, default=str)
 
 
