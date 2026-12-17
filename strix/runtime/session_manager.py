@@ -847,6 +847,12 @@ async def _read_browser_refusals(
         # Left unmarked, so the teardown that follows tries again.
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         return None
+    if bundle.get("_browser_refusals_read"):
+        # collect_browser_refusals() and cleanup() can both enter here for the same bundle before
+        # either finishes. The concurrent call that completed first already finalized the record
+        # and cleared the running total; this one must not re-surface what that call already
+        # returned.
+        return b""
     incomplete = any(_is_pod_read_incomplete(line) for line in record.split(b"\n") if line)
     lines = _refusal_lines(record)
     already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())

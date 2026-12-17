@@ -495,3 +495,48 @@ async def test_a_malformed_record_never_skips_the_sandbox_delete(
     session_manager._SESSION_CACHE["scan-15"] = {"client": client, "session": object()}
     await session_manager.cleanup("scan-15")
     assert client.deleted
+
+
+@pytest.mark.asyncio
+async def test_a_concurrent_read_after_the_bundle_is_finalized_returns_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 5's P2: collect_browser_refusals() and cleanup() can both enter the reader for the
+    same bundle before either finishes. Whichever finishes first finalizes the record and clears
+    the running total; the other, slower call must not re-surface what that call already
+    returned when it finally gets its own answer back."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _Racer(_RecordingClient):
+        calls = 0
+
+        def __init__(self) -> None:
+            super().__init__(b"")
+            self.slow_entered = asyncio.Event()
+            self.let_slow_finish = asyncio.Event()
+
+        async def browser_refusals(self, _session: object) -> bytes:
+            type(self).calls += 1
+            if type(self).calls == 1:
+                return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            if type(self).calls == 2:
+                # The slower of the two racing calls: enters, then waits to be released only
+                # after the faster call below has already finished and finalized the bundle.
+                self.slow_entered.set()
+                await self.let_slow_finish.wait()
+                return b'{"a": 1}\n{"b": 1}\n'
+            return b'{"a": 1}\n{"b": 1}\n'
+
+    client = _Racer()
+    session_manager._SESSION_CACHE["scan-16"] = {"client": client, "session": object()}
+    first = await session_manager.collect_browser_refusals("scan-16")
+    assert any(_is_incomplete(line) for line in first.splitlines())
+
+    slow_task = asyncio.ensure_future(session_manager.collect_browser_refusals("scan-16"))
+    await client.slow_entered.wait()
+    fast = await session_manager.collect_browser_refusals("scan-16")
+    client.let_slow_finish.set()
+    slow = await slow_task
+
+    assert fast.splitlines() == [b'{"b": 1}']
+    assert slow == b"", "the slower call must not re-return what the faster one already finalized"
