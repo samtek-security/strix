@@ -228,12 +228,15 @@ async def test_a_proved_candidate_whose_identity_differs_files_the_exploited_fin
 
 
 @pytest.mark.asyncio
-async def test_an_xss_candidate_with_a_client_trust_attempt_is_not_sent_to_a_proof_it_cannot_take(
+async def test_an_xss_candidate_with_a_client_trust_attempt_files_a_lead(
         state: ReportState, monkeypatch: pytest.MonkeyPatch) -> None:
-    """prepare_browser_xss_proof refuses an item holding a client-trust attempt, so the refusal
-    would leave it queued for good; that item's own gate decides instead."""
+    """prepare_browser_xss_proof refuses an item holding a client-trust attempt, so a refusal would
+    leave it queued for good, and its client-trust capture does not show script ran."""
     from strix.tools.exploitation import client_trust_proof
 
     monkeypatch.setattr(client_trust_proof, "has_record", lambda item: True)
     out = await _promote_xss(host=True)
     assert "prepare_browser_xss_proof" not in json.dumps(out), out
+    # Nor does the client-trust capture stand in for script running: it files a lead.
+    assert out.get("verdict") == "lead", out
+    assert all(r.get("proof_status") != "exploited" for r in state.vulnerability_reports)
