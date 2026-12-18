@@ -243,3 +243,16 @@ async def test_an_xss_candidate_with_a_client_trust_attempt_files_a_lead(
     # Nor does the client-trust capture stand in for script running: it files a lead.
     assert out.get("verdict") == "lead", out
     assert all(r.get("proof_status") != "exploited" for r in state.vulnerability_reports)
+
+
+
+@pytest.mark.asyncio
+async def test_an_xss_specialists_report_is_held_to_the_proof_whatever_it_names(state: ReportState) -> None:
+    """The report is attributed to the caller's class, and the host grades it by that class."""
+    state.agent_class_keys["agent-x"] = "xss"
+    ctx = ToolContext(context={**_context(True), "agent_id": "agent-x"}, tool_name="create_vulnerability_report",
+                      tool_call_id="c", tool_arguments="{}")
+    out = json.loads(await create_vulnerability_report.on_invoke_tool(
+        ctx, json.dumps({**_DIRECT, "title": "HTML injection in name", "cwe": "CWE-116"})))
+    assert out["success"] is True, out
+    assert state.vulnerability_reports[0]["proof_status"] == "lead"

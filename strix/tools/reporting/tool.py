@@ -2070,9 +2070,14 @@ async def create_vulnerability_report(
         ctx, http_exchange_ids
     )
     from strix.tools.exploitation.browser_proof import requires_browser_proof  # noqa: PLC0415
+    from strix.tools.exploitation.tool import _caller_class_key  # noqa: PLC0415
 
     browser_warning = None
-    if proof_fields.get("proof_status") == "exploited" and requires_browser_proof(ctx, None, cwe, title):
+    # The caller's class, as the report is attributed: an XSS specialist's report is held to the
+    # proof whatever its title names.
+    if proof_fields.get("proof_status") == "exploited" and requires_browser_proof(
+        ctx, _caller_class_key(ctx), cwe, title
+    ):
         # A direct report cannot carry a browser execution proof, and an exploited one would close
         # the queued candidate that can as its duplicate (recon#4425). Filed as a lead instead, so
         # that candidate's proved promotion is not refused as a duplicate of it.
