@@ -169,3 +169,16 @@ async def test_the_candidates_proved_promotion_upgrades_the_direct_lead(state: R
     # report cites the rendered document's capture first.
     assert ex._queue["q-0001"]["report_id"] == upgraded[0]["id"]
     assert upgraded[0]["http_exchange_ids"][0] == _ID
+
+
+@pytest.mark.asyncio
+async def test_no_lead_warning_when_nothing_was_filed(state: ReportState, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = await _direct(host=True)
+    assert first["success"] is True
+
+    async def duplicate(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"is_duplicate": True, "duplicate_id": first["report_id"], "confidence": 0.9, "reason": "same"}
+
+    monkeypatch.setattr("strix.report.dedupe.check_duplicate", duplicate)
+    again = await _direct(host=True)
+    assert again["success"] is False and "Filed as a lead" not in json.dumps(again), again

@@ -2139,7 +2139,7 @@ async def create_vulnerability_report(
     # one there is no filed lead yet for the citation guidance to describe, so it is dropped
     # rather than contradict a result that is already telling the caller nothing was saved.
     if not result.get("report_id"):
-        http_exchange_warning = None
+        http_exchange_warning = browser_warning = None
     warnings = " ".join(
         w for w in (result.get("warning"), http_exchange_warning, signal_warning, browser_warning) if w
     )
