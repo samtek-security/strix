@@ -545,11 +545,46 @@ async def test_merged_promotion_requires_all_exchanges(state: ReportState) -> No
     assert report["proof_status_reason"].startswith("proof_invalidated:")
 
 
-async def test_reordering_promoted_exchanges_demotes(state: ReportState) -> None:
+async def test_reordering_promoted_exchanges_is_refused_and_keeps_the_proof(
+    state: ReportState,
+) -> None:
     _promote(state)
+    before = dict(state.vulnerability_reports[0])
+
     result = await _update({_GOOD, _OTHER}, http_exchange_ids=[_OTHER, _GOOD])
+
+    assert result["success"] is False
+    assert _GOOD in result["error"]
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
+    assert len(report.get("update_history") or []) == len(before.get("update_history") or [])
+
+
+async def test_a_new_id_placed_before_the_trigger_is_refused(state: ReportState) -> None:
+    _promote(state)
+    third = "gw-0123456789ab-" + "c" * 32
+
+    result = await _update({_GOOD, _OTHER, third}, http_exchange_ids=[third, _GOOD, _OTHER])
+
+    assert result["success"] is False
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "exploited"
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
+
+
+async def test_a_promotion_with_no_stored_trigger_still_demotes(state: ReportState) -> None:
+    _promote(state)
+    state.vulnerability_reports[0]["promotion_exchange_ids"] = []
+    state._publish_reports()
+    third = "gw-0123456789ab-" + "c" * 32
+
+    result = await _update({_GOOD, _OTHER, third}, http_exchange_ids=[_GOOD, _OTHER, third])
+
     assert result["success"] is True
-    assert state.vulnerability_reports[0]["proof_status"] == "lead"
+    report = state.vulnerability_reports[0]
+    assert report["proof_status"] == "lead"
+    assert "original exchange ids" in report["proof_status_reason"]
 
 
 async def test_capture_read_failure_refuses_update(state: ReportState) -> None:
