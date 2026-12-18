@@ -2069,6 +2069,24 @@ async def create_vulnerability_report(
     http_exchange_ids, proof_fields, http_exchange_warning = await _assess_direct_report_proof(
         ctx, http_exchange_ids
     )
+    from strix.tools.exploitation.browser_proof import requires_browser_proof  # noqa: PLC0415
+
+    browser_warning = None
+    if proof_fields.get("proof_status") == "exploited" and requires_browser_proof(ctx, None, cwe, title):
+        # A direct report cannot carry a browser execution proof, and an exploited one would close
+        # the queued candidate that can as its duplicate (recon#4425). Filed as a lead instead, so
+        # that candidate's proved promotion is the stronger proof that upgrades it.
+        proof_fields = {
+            **proof_fields,
+            "proof_status": "lead",
+            "proof_status_reason": "proof_check_failed: an XSS report is exploited only through a "
+            "browser execution proof",
+        }
+        browser_warning = (
+            "Filed as a lead: an XSS finding is exploited only through a browser execution proof. "
+            "Queue the candidate, run prepare_browser_xss_proof and observe_browser_xss_proof, then "
+            "promote it; the proved promotion upgrades this report."
+        )
     signal_warning = None
     if proof_fields.get("proof_status") == "exploited":
         proving = cited[0] if cited and cited[0] in (http_exchange_ids or []) else None
@@ -2123,7 +2141,7 @@ async def create_vulnerability_report(
     if not result.get("report_id"):
         http_exchange_warning = None
     warnings = " ".join(
-        w for w in (result.get("warning"), http_exchange_warning, signal_warning) if w
+        w for w in (result.get("warning"), http_exchange_warning, signal_warning, browser_warning) if w
     )
     return json.dumps(_with_warning(result, warnings), ensure_ascii=False, default=str)
 
