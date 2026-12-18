@@ -182,3 +182,10 @@ async def test_no_lead_warning_when_nothing_was_filed(state: ReportState, monkey
     monkeypatch.setattr("strix.report.dedupe.check_duplicate", duplicate)
     again = await _direct(host=True)
     assert again["success"] is False and "Filed as a lead" not in json.dumps(again), again
+
+
+@pytest.mark.asyncio
+async def test_no_lead_warning_when_the_report_could_not_be_persisted(state: ReportState) -> None:
+    set_global_report_state(None)  # report state unavailable: nothing is saved
+    out = await _direct(host=True)
+    assert "Filed as a lead" not in json.dumps(out), out
