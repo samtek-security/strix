@@ -224,3 +224,16 @@ async def test_a_proved_candidate_whose_identity_differs_files_the_exploited_fin
     assert exploited[0]["http_exchange_ids"][0] == _ID
     assert ex._queue["q-0001"]["status"] == "exploited"
     assert ex._queue["q-0001"]["report_id"] == exploited[0]["id"]
+
+
+
+@pytest.mark.asyncio
+async def test_an_xss_candidate_with_a_client_trust_attempt_is_not_sent_to_a_proof_it_cannot_take(
+        state: ReportState, monkeypatch: pytest.MonkeyPatch) -> None:
+    """prepare_browser_xss_proof refuses an item holding a client-trust attempt, so the refusal
+    would leave it queued for good; that item's own gate decides instead."""
+    from strix.tools.exploitation import client_trust_proof
+
+    monkeypatch.setattr(client_trust_proof, "has_record", lambda item: True)
+    out = await _promote_xss(host=True)
+    assert "prepare_browser_xss_proof" not in json.dumps(out), out
