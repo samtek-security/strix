@@ -505,11 +505,12 @@ async def _revalidate_proof(  # noqa: PLR0911
     normalized = _normalize_http_exchange_ids(ids)[0] or []
     original = report.get("promotion_exchange_ids")
     required = list(original) if isinstance(original, list) else stored
-    if promoted and set(required) <= set(normalized) and normalized[:1] != required[:1]:
+    moved = required and set(required) <= set(normalized) and normalized[:1] != required[:1]
+    if promoted and moved:
         # Only the order changed. Refuse it rather than demote: the proof still stands, and an
         # agent tidying its citations must not cost a proven finding (#4480).
         raise _PromotedTriggerMovedError(required[0])
-    if promoted and not set(required) <= set(normalized):
+    if promoted and (not set(required) <= set(normalized) or normalized[:1] != required[:1]):
         # The stored evidence belongs to the original trigger and control exchanges.
         return {
             "proof_status": "lead",
