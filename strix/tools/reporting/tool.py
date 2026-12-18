@@ -2075,7 +2075,7 @@ async def create_vulnerability_report(
     if proof_fields.get("proof_status") == "exploited" and requires_browser_proof(ctx, None, cwe, title):
         # A direct report cannot carry a browser execution proof, and an exploited one would close
         # the queued candidate that can as its duplicate (recon#4425). Filed as a lead instead, so
-        # that candidate's proved promotion is the stronger proof that upgrades it.
+        # that candidate's proved promotion is not refused as a duplicate of it.
         proof_fields = {
             **proof_fields,
             "proof_status": "lead",
@@ -2085,7 +2085,7 @@ async def create_vulnerability_report(
         browser_warning = (
             "Filed as a lead: an XSS finding is exploited only through a browser execution proof. "
             "Queue the candidate, run prepare_browser_xss_proof and observe_browser_xss_proof, then "
-            "promote it; the proved promotion upgrades this report."
+            "promote it; the proved promotion files the exploited finding."
         )
     signal_warning = None
     if proof_fields.get("proof_status") == "exploited":

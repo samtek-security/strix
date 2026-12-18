@@ -136,10 +136,11 @@ async def test_without_a_proof_host_an_xss_candidate_promotes_as_before(state: R
 
 
 @pytest.mark.asyncio
-async def test_the_candidates_proved_promotion_upgrades_the_direct_lead(state: ReportState,
+async def test_a_proved_candidate_with_the_same_identity_upgrades_the_direct_lead(state: ReportState,
                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
     """The case recon#4425 lost: a direct XSS report first, then its candidate. The candidate is no
-    longer closed as a duplicate of an exploited report; its proved promotion upgrades the lead."""
+    longer closed as a duplicate of an exploited report; with a matching identity its proved
+    promotion merges into the lead."""
     lead = await _direct(host=True)
     report_id = lead["report_id"]
 
@@ -189,3 +190,37 @@ async def test_no_lead_warning_when_the_report_could_not_be_persisted(state: Rep
     set_global_report_state(None)  # report state unavailable: nothing is saved
     out = await _direct(host=True)
     assert "Filed as a lead" not in json.dumps(out), out
+
+
+@pytest.mark.asyncio
+async def test_a_proved_candidate_whose_identity_differs_files_the_exploited_finding(
+        state: ReportState, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The usual shape: the candidate's relative endpoint is not the direct report's identity, so
+    the promotion files its own report beside the lead. That report is exploited, cites the rendered
+    document first and is the one its item names, which is what the host's grade reads."""
+    lead = await _direct(host=True, target="https://t.example/x")
+
+    async def same_finding(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"is_duplicate": True, "duplicate_id": lead["report_id"], "confidence": 0.9, "reason": "same"}
+
+    monkeypatch.setattr("strix.report.dedupe.check_duplicate", same_finding)
+    ex._queue["q-0001"] = {
+        "id": "q-0001", "title": "Reflected XSS in name", "guard_evidence": "echoed unescaped",
+        "minimal_witness": "?name=<img src=x onerror=1>", "confidence": "high", "endpoint": "/x",
+        "status": "queued", "class_key": "xss",
+        "browser_proof": {"outcome": "proved", "render_capture_id": _ID, "proof_id": "xattempt1",
+                          "beacon_capture_id": "gw-beacon-1", "input": {"source_kind": "reflected", "name": "name"},
+                          "render_route": "/x?name=1"},
+    }
+    args = {"item_id": "q-0001", "status": "exploited", "impact": "I", "technical_analysis": "TA",
+            "poc_script_code": "curl x", "remediation_steps": "encode", "assumptions": "A",
+            "counterevidence": "C", "severity_change_conditions": "S", "cwe": "CWE-79", "fix_effort": "low",
+            "cvss_breakdown": _CVSS}
+    ctx = ToolContext(context=_context(True), tool_name="promote_finding", tool_call_id="c", tool_arguments="{}")
+    out = json.loads(await ex.promote_finding.on_invoke_tool(ctx, json.dumps(args)))
+    assert out.get("success") is True, out
+    exploited = [r for r in state.vulnerability_reports if r.get("proof_status") == "exploited"]
+    assert len(exploited) == 1, state.vulnerability_reports
+    assert exploited[0]["http_exchange_ids"][0] == _ID
+    assert ex._queue["q-0001"]["status"] == "exploited"
+    assert ex._queue["q-0001"]["report_id"] == exploited[0]["id"]
