@@ -234,7 +234,10 @@ async def test_an_xss_candidate_with_a_client_trust_attempt_files_a_lead(
     leave it queued for good, and its client-trust capture does not show script ran."""
     from strix.tools.exploitation import client_trust_proof
 
+    # A proved client-trust record: the accepted submission's capture, which shows no script ran.
     monkeypatch.setattr(client_trust_proof, "has_record", lambda item: True)
+    monkeypatch.setattr(client_trust_proof, "client_trust_proof_gate", lambda item, cited: ("proved", _ID))
+    monkeypatch.setattr(client_trust_proof, "client_trust_proof_summary", lambda item: "accepted")
     out = await _promote_xss(host=True)
     assert "prepare_browser_xss_proof" not in json.dumps(out), out
     # Nor does the client-trust capture stand in for script running: it files a lead.
