@@ -387,6 +387,10 @@ class _ProofUnavailableError(Exception):
     """The exchange source did not answer, so the proof check has no verdict yet."""
 
 
+class _PromotedTriggerMovedError(Exception):
+    """A revision keeps a promoted report's ids but moves its trigger out of first place."""
+
+
 def _stored_report(report_id: str) -> dict[str, Any] | None:
     from strix.report.state import get_global_report_state
 
@@ -501,7 +505,11 @@ async def _revalidate_proof(  # noqa: PLR0911
     normalized = _normalize_http_exchange_ids(ids)[0] or []
     original = report.get("promotion_exchange_ids")
     required = list(original) if isinstance(original, list) else stored
-    if promoted and (not set(required) <= set(normalized) or normalized[:1] != required[:1]):
+    if promoted and set(required) <= set(normalized) and normalized[:1] != required[:1]:
+        # Only the order changed. Refuse it rather than demote: the proof still stands, and an
+        # agent tidying its citations must not cost a proven finding (#4480).
+        raise _PromotedTriggerMovedError(required[0])
+    if promoted and not set(required) <= set(normalized):
         # The stored evidence belongs to the original trigger and control exchanges.
         return {
             "proof_status": "lead",
@@ -2396,6 +2404,19 @@ async def update_vulnerability_report(
                     "error": (
                         "The exchange source did not answer, so this update could not be checked "
                         "against the report's proof. The report is unchanged; retry the update."
+                    ),
+                    "report_id": report_id,
+                },
+                ensure_ascii=False,
+            )
+        except _PromotedTriggerMovedError as moved:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        f"This report was promoted on exchange {moved.args[0]}, which must stay "
+                        "first in http_exchange_ids. The report is unchanged and still proven; "
+                        "resend the update with that id first."
                     ),
                     "report_id": report_id,
                 },
