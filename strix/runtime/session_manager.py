@@ -829,10 +829,12 @@ async def _read_browser_refusals(
     """The lines of the live sandbox's record no earlier read of this bundle returned. Every read
     is diffed against the lines already returned, so the teardown that follows a collection keeps
     only what the browser refused after it, and a refusal made between the two is not lost.
-    ``_browser_refusals_read`` marks that a complete read has happened, for callers asking whether
-    the live record was ever read in full; it never stops a later read. ``None``, not ``b""``,
-    means the read was attempted and failed: a caller about to lose this bundle (cleanup, about to
-    pop it from the cache) must tell the ones after it, since nothing else will once it is gone.
+    ``_browser_refusals_read`` says whether the latest read was complete, for callers asking
+    whether the live record is read in full: a partial or failed read clears it, so a complete
+    read earlier never vouches for a record a later read could not reach. It never stops a read.
+    ``None``, not ``b""``, means the read was attempted and failed: a caller about to lose this
+    bundle (cleanup, about to pop it from the cache) must tell the ones after it, since nothing
+    else will once it is gone.
 
     A reader (K8sSandboxClient.browser_refusals) can answer for only some of a session's Pods and
     still return normally, with a ``pod_read_incomplete`` marker line rather than raising. A later
@@ -892,17 +894,18 @@ async def _read_browser_refusals(
             for line, count in Counter(lines).items():
                 merged[line] = max(merged[line], count)
             bundle["_browser_refusals_seen"] = merged
+            bundle["_browser_refusals_read"] = not incomplete
             if incomplete:
                 new_lines.append(_POD_READ_INCOMPLETE)
-            else:
-                bundle["_browser_refusals_read"] = True
             return b"\n".join(new_lines) + b"\n" if new_lines else b""
 
     try:
         return await asyncio.wait_for(locked_read(), deadline)
     except Exception:  # noqa: BLE001 - a lost record must never stop the caller
-        # Left unmarked, so the teardown that follows tries again. A timeout here can be the
-        # read itself or just the lock wait; either way this call gets nothing.
+        # Marked unread, so the teardown that follows tries again and no caller takes the record
+        # as read in full. A timeout here can be the read itself or just the lock wait; either
+        # way this call gets nothing.
+        bundle["_browser_refusals_read"] = False
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         return None
 
