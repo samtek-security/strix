@@ -533,3 +533,26 @@ async def test_an_older_host_result_with_no_policy_field_records_false(queued: d
         render_route="/#/search?q=x",
     )
     assert queued["browser_proof"]["policy_blocks_inline"] is False
+
+
+
+async def test_a_form_render_on_a_host_without_form_support_refuses_cleanly(queued: dict) -> None:
+    class _NoFormHost(_Host):
+        async def observe(  # type: ignore[override]
+            self, *, item_id: str, proof_id: str, render_route: str, session: Any, bundles: Any  # noqa: ARG002
+        ) -> SimpleNamespace:
+            raise AssertionError("observe must not be called with a form it cannot take")
+
+    host = _NoFormHost()
+    await _prepared(host)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/vulnerabilities/csp/",
+        form_fields=[["include", "x"]],
+    )
+    assert out["success"] is False and "cannot submit a form" in out["error"]
+    assert queued["browser_proof"]["outcome"] == "prepared"
+    assert "q-0001" not in ex._in_flight
