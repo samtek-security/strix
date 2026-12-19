@@ -80,6 +80,7 @@ class _Host:
             ),
             # A host may hand back a capture id either way; only a proved one may be kept.
             render_capture_id=self.render,
+            policy_blocks_inline=getattr(self, "blocks_inline", False),
         )
 
 
@@ -472,3 +473,25 @@ async def test_a_partial_or_refused_script_source_prepares_nothing(
     assert out["success"] is False
     assert "browser_proof" not in queued
     assert getattr(host, "prepared", 0) == 0, "a refused script source spends no attempt"
+
+
+
+@pytest.mark.parametrize(("blocks", "outcome", "recorded"), [
+    (True, "proved", True),
+    (False, "proved", False),
+    (True, "inconclusive", False),
+])
+async def test_the_record_keeps_whether_the_page_blocked_inline_script(
+    queued: dict, blocks: bool, outcome: str, recorded: bool
+) -> None:
+    host = _Host(outcome=outcome, reason="beacon_missing")
+    host.blocks_inline = blocks
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert queued["browser_proof"]["policy_blocks_inline"] is recorded
