@@ -819,7 +819,9 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         """What the browser's refusal listener recorded in this session's container, b"" for none.
 
         The agent can write that file too, so a record shows at most an attempt, never a reach, and
-        the read is bounded in size and time.
+        the read is bounded in size and time. Only a record file that is not there reads as none: a
+        read that failed or timed out, or a path that is not a regular file, raises, so the teardown
+        tries again and the run says its count may be short.
         """
         container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
         if not container_id:
@@ -832,7 +834,17 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             stdin=False,
         )
         out = output[0] if isinstance(output, tuple) else output
-        return bytes(out or b"") if code == 0 else b""
+        if code == 0:
+            return bytes(out or b"")
+        present, _ = await asyncio.to_thread(
+            container.exec_run,
+            ["sh", "-c", 'test -e "$1" || test -L "$1"', "sh", browser_scope.DOCKER_REFUSALS],
+            demux=True,
+            stdin=False,
+        )
+        if present == 1:
+            return b""
+        raise RuntimeError(f"browser refusal record not read (exit {code})")
 
     def gateway_capture_client(self) -> Any:
         """Reuse the shared :class:`GatewayCaptureClient` for the contained docker gateway.

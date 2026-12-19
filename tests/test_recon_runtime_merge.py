@@ -835,25 +835,41 @@ async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("result", "expected"),
+    ("results", "expected"),
     [
-        ((0, (b'{"host": "evil.test"}\n', b"")), b'{"host": "evil.test"}\n'),
-        ((1, (b"partial", b"no file")), b""),
+        ([(0, (b'{"host": "evil.test"}\n', b""))], b'{"host": "evil.test"}\n'),
+        # No record file: the listener refused nothing.
+        ([(1, (b"", b"")), (1, (b"", b""))], b""),
+        # The file is there but the read failed, timed out, or met a symlink or a directory.
+        ([(1, (b"partial", b"")), (0, (b"", b""))], RuntimeError),
+        ([(124, (b"", b"")), (0, (b"", b""))], RuntimeError),
+        # Whether the file is there could not be told either.
+        ([(1, (b"", b"")), (126, (b"", b""))], RuntimeError),
     ],
 )
 async def test_browser_refusals_are_read_from_the_agent_container(
-    result: tuple[int, Any], expected: bytes
+    results: list[tuple[int, Any]], expected: bytes | type[Exception]
 ) -> None:
     client, _containers = _docker_client(contained=True)
     calls: list[Any] = []
-    agent = types.SimpleNamespace(exec_run=lambda cmd, **kw: calls.append((cmd, kw)) or result)
+    answers = iter(results)
+    def exec_run(cmd: list[str], **kw: Any) -> tuple[int, Any]:
+        calls.append((cmd, kw))
+        return next(answers)
+
+    agent = types.SimpleNamespace(exec_run=exec_run)
     client.docker_client.containers.get = lambda cid: agent if cid == "c1" else None
     session = types.SimpleNamespace(
         _inner=types.SimpleNamespace(state=types.SimpleNamespace(container_id="c1"))
     )
 
-    assert await client.browser_refusals(session) == expected
-    ((command, kwargs),) = calls
+    if isinstance(expected, bytes):
+        assert await client.browser_refusals(session) == expected
+    else:
+        with pytest.raises(expected):
+            await client.browser_refusals(session)
+    assert len(calls) == len(results)
+    command, kwargs = calls[0]
     assert kwargs == {"demux": True, "stdin": False}
     assert command[:2] == ["timeout", "3"]
-    assert command[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl"
+    assert all(cmd[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl" for cmd, _ in calls)
