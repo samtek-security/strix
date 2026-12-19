@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import subprocess
 import tarfile
 import types
 from dataclasses import dataclass
@@ -835,29 +836,23 @@ async def test_contained_sandbox_is_removed_when_the_gateway_ca_is_missing() -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("results", "expected"),
+    ("result", "expected"),
     [
-        ([(0, (b'{"host": "evil.test"}\n', b""))], b'{"host": "evil.test"}\n'),
+        ((0, (b'{"host": "evil.test"}\n', b"")), b'{"host": "evil.test"}\n'),
         # No record file: the listener refused nothing.
-        ([(1, (b"", b"")), (1, (b"", b""))], b""),
-        # The file is there but the read failed, timed out, or met a symlink or a directory.
-        ([(1, (b"partial", b"")), (0, (b"", b""))], RuntimeError),
-        ([(124, (b"", b"")), (0, (b"", b""))], RuntimeError),
-        # Whether the file is there could not be told either.
-        ([(1, (b"", b"")), (126, (b"", b""))], RuntimeError),
+        ((3, (b"", b"")), b""),
+        # The read failed, timed out, or met a symlink or a directory.
+        ((1, (b"partial", b"")), RuntimeError),
+        ((124, (b"", b"")), RuntimeError),
+        ((126, (b"", b"")), RuntimeError),
     ],
 )
 async def test_browser_refusals_are_read_from_the_agent_container(
-    results: list[tuple[int, Any]], expected: bytes | type[Exception]
+    result: tuple[int, Any], expected: bytes | type[Exception]
 ) -> None:
     client, _containers = _docker_client(contained=True)
     calls: list[Any] = []
-    answers = iter(results)
-    def exec_run(cmd: list[str], **kw: Any) -> tuple[int, Any]:
-        calls.append((cmd, kw))
-        return next(answers)
-
-    agent = types.SimpleNamespace(exec_run=exec_run)
+    agent = types.SimpleNamespace(exec_run=lambda cmd, **kw: calls.append((cmd, kw)) or result)
     client.docker_client.containers.get = lambda cid: agent if cid == "c1" else None
     session = types.SimpleNamespace(
         _inner=types.SimpleNamespace(state=types.SimpleNamespace(container_id="c1"))
@@ -868,8 +863,40 @@ async def test_browser_refusals_are_read_from_the_agent_container(
     else:
         with pytest.raises(expected):
             await client.browser_refusals(session)
-    assert len(calls) == len(results)
-    command, kwargs = calls[0]
+    ((command, kwargs),) = calls
     assert kwargs == {"demux": True, "stdin": False}
     assert command[:2] == ["timeout", "3"]
-    assert all(cmd[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl" for cmd, _ in calls)
+    assert command[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl"
+
+
+def test_the_docker_record_read_tells_an_absent_file_from_a_failed_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the real command: exit 3 only when nothing is at the path."""
+    captured: list[list[str]] = []
+
+    class _Container:
+        def exec_run(self, cmd: list[str], **_kw: Any) -> tuple[int, Any]:
+            captured.append(cmd)
+            done = subprocess.run(cmd, capture_output=True, check=False)  # noqa: S603 - fixed command
+            return done.returncode, (done.stdout, done.stderr)
+
+    path = tmp_path / "browser-refusals.jsonl"
+    client, _containers = _docker_client(contained=True)
+    client.docker_client.containers.get = lambda _cid: _Container()
+    session = types.SimpleNamespace(
+        _inner=types.SimpleNamespace(state=types.SimpleNamespace(container_id="c1"))
+    )
+    monkeypatch.setattr(docker_client.browser_scope, "DOCKER_REFUSALS", str(path))
+    assert asyncio.run(client.browser_refusals(session)) == b""
+    path.write_bytes(b'{"host": "a.test"}\n')
+    assert asyncio.run(client.browser_refusals(session)) == b'{"host": "a.test"}\n'
+    path.unlink()
+    path.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(RuntimeError):
+        asyncio.run(client.browser_refusals(session))
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(RuntimeError):
+        asyncio.run(client.browser_refusals(session))
+    assert len(captured) == 4

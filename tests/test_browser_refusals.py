@@ -590,3 +590,29 @@ async def test_cleanup_does_not_wait_past_its_own_deadline_for_the_lock(
 
     release_slow_read.set()
     await slow_collection
+
+
+@pytest.mark.asyncio
+async def test_a_partial_read_at_teardown_is_kept_as_a_final_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The teardown's read is the last this sandbox gets. A Pod that did not answer it is lost for
+    good once the session is deleted, so the kept record carries the marker no later clean read
+    of another sandbox can clear."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(b'{"a": 1}\n{"pod_read_incomplete": true}\n')
+    session_manager._SESSION_CACHE["scan-final"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-final")
+    assert client.deleted
+    record = session_manager.take_browser_refusals("scan-final")
+    kept = [json.loads(line) for line in record.splitlines()]
+    assert {"a": 1} in kept and {"incomplete": True} in kept
+
+
+@pytest.mark.asyncio
+async def test_a_complete_read_at_teardown_marks_no_loss(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(b'{"a": 1}\n')
+    session_manager._SESSION_CACHE["scan-clean"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-clean")
+    assert session_manager.take_browser_refusals("scan-clean") == b'{"a": 1}\n'

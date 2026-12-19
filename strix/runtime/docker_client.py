@@ -64,6 +64,9 @@ from strix.runtime import browser_scope
 
 logger = logging.getLogger(__name__)
 
+# Exit status of the Docker record read when the listener never wrote a record file.
+_RECORD_ABSENT = 3
+
 # A hard ceiling on any sandbox container's life (seconds), enforced by the independent
 # reaper via the recon.ttl_deadline label — a container orphaned by a crashed engine or a
 # wedged workflow is torn down at this deadline no matter what. Default 4h.
@@ -827,22 +830,14 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         if not container_id:
             return b""
         container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
-        code, output = await asyncio.to_thread(
-            container.exec_run,
-            browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS),
-            demux=True,
-            stdin=False,
-        )
+        # One exec, so whether the file was there is decided by the same command that reads it.
+        command = browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS)
+        command[4] = f'test -e "$1" || test -L "$1" || exit {_RECORD_ABSENT}; ' + command[4]
+        code, output = await asyncio.to_thread(container.exec_run, command, demux=True, stdin=False)
         out = output[0] if isinstance(output, tuple) else output
         if code == 0:
             return bytes(out or b"")
-        present, _ = await asyncio.to_thread(
-            container.exec_run,
-            ["sh", "-c", 'test -e "$1" || test -L "$1"', "sh", browser_scope.DOCKER_REFUSALS],
-            demux=True,
-            stdin=False,
-        )
-        if present == 1:
+        if code == _RECORD_ABSENT:
             return b""
         raise RuntimeError(f"browser refusal record not read (exit {code})")
 

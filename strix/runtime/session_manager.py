@@ -820,6 +820,9 @@ def _parse_record(record: bytes) -> tuple[list[bytes], bool]:
     return lines, incomplete
 
 
+_POD_READ_INCOMPLETE = b'{"pod_read_incomplete": true}'
+
+
 async def _read_browser_refusals(
     scan_id: str, bundle: dict[str, Any], deadline: float
 ) -> bytes | None:
@@ -890,7 +893,7 @@ async def _read_browser_refusals(
                 merged[line] = max(merged[line], count)
             bundle["_browser_refusals_seen"] = merged
             if incomplete:
-                new_lines.append(b'{"pod_read_incomplete": true}')
+                new_lines.append(_POD_READ_INCOMPLETE)
             else:
                 bundle["_browser_refusals_read"] = True
             return b"\n".join(new_lines) + b"\n" if new_lines else b""
@@ -982,7 +985,12 @@ async def cleanup(scan_id: str) -> None:
         # Short, so the delete below still fits a caller's own cleanup deadline. This is the last
         # read this bundle ever gets: the cache entry is already popped, so a failed read here
         # must be kept as a marker, not dropped, or nothing later can tell it from a clean record.
-        _keep(scan_id, await _read_browser_refusals(scan_id, bundle, _BROWSER_REFUSALS_READ_S))
+        last = await _read_browser_refusals(scan_id, bundle, _BROWSER_REFUSALS_READ_S)
+        if last and _POD_READ_INCOMPLETE in last.splitlines():
+            # A Pod that did not answer this last read never will once the session is deleted, so
+            # its loss is final: no later read of another sandbox may clear it.
+            last = last.rstrip(b"\n") + b'\n{"incomplete": true}\n'
+        _keep(scan_id, last)
         try:
             await client.delete(bundle["session"])
             logger.info("Cleaned up sandbox session for scan %s", scan_id)
