@@ -878,7 +878,8 @@ def test_the_docker_record_read_tells_an_absent_file_from_a_failed_read(
     class _Container:
         def exec_run(self, cmd: list[str], **_kw: Any) -> tuple[int, Any]:
             captured.append(cmd)
-            done = subprocess.run(cmd, capture_output=True, check=False)  # noqa: S603 - fixed command
+            # A fixed command the client under test built, run against a temporary path.
+            done = subprocess.run(cmd, capture_output=True, check=False)  # noqa: S603
             return done.returncode, (done.stdout, done.stderr)
 
     path = tmp_path / "browser-refusals.jsonl"
