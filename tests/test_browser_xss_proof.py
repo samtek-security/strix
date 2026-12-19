@@ -495,3 +495,41 @@ async def test_the_record_keeps_whether_the_page_blocked_inline_script(
         render_route="/#/search?q=x",
     )
     assert queued["browser_proof"]["policy_blocks_inline"] is recorded
+
+
+async def test_a_host_without_the_policy_field_or_a_proof_without_its_capture_records_false(
+    queued: dict,
+) -> None:
+    host = _Host(render=None)
+    host.blocks_inline = True
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert queued["browser_proof"]["policy_blocks_inline"] is False
+
+
+async def test_an_older_host_result_with_no_policy_field_records_false(queued: dict) -> None:
+    host = _Host()
+
+    async def observe(**kwargs: Any) -> SimpleNamespace:
+        host.observed.append(kwargs)
+        return SimpleNamespace(
+            observation=SimpleNamespace(outcome="proved", reason=None, beacon_capture_id="b"),
+            render_capture_id=_RENDER,
+        )
+
+    host.observe = observe  # type: ignore[method-assign]
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert queued["browser_proof"]["policy_blocks_inline"] is False
