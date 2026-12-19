@@ -354,7 +354,7 @@ async def test_a_partial_pod_read_gets_retried(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
-async def test_a_full_pod_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_full_pod_read_returns_each_line_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
 
     class _BothPods(_RecordingClient):
@@ -365,13 +365,30 @@ async def test_a_full_pod_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -
             return b'{"a": 1}\n{"b": 1}\n'
 
     client = _BothPods(b"")
-    session_manager._SESSION_CACHE["scan-10"] = {"client": client, "session": object()}
+    bundle = {"client": client, "session": object()}
+    session_manager._SESSION_CACHE["scan-10"] = bundle
     first = await session_manager.collect_browser_refusals("scan-10")
     assert [json.loads(line) for line in first.splitlines()] == [{"a": 1}, {"b": 1}]
-    # Marked read: a second collection never calls the reader again.
+    assert bundle.get("_browser_refusals_read") is True
+    # Read again, since the browser may have refused more since, but nothing is returned twice.
     second = await session_manager.collect_browser_refusals("scan-10")
-    assert client.calls == 1
+    assert client.calls == 2
     assert second == b""
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_a_collection_is_kept_by_the_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(b'{"early": 1}\n')
+    session_manager._SESSION_CACHE["scan-late"] = {"client": client, "session": object()}
+    assert await session_manager.collect_browser_refusals("scan-late") == b'{"early": 1}\n'
+    # The browser refuses one more request before the sandbox goes.
+    client.record = b'{"early": 1}\n{"late": 1}\n'
+    await session_manager.cleanup("scan-late")
+    assert client.deleted
+    assert session_manager.take_browser_refusals("scan-late") == b'{"late": 1}\n'
 
 
 @pytest.mark.asyncio
@@ -512,16 +529,19 @@ async def test_concurrent_reads_never_lose_or_double_a_refusal(
 
     class _Overlapping(_RecordingClient):
         calls = 0
-        started = asyncio.Event()
+        inside = 0
+        most_inside = 0
 
         async def browser_refusals(self, _session: object) -> bytes:
             type(self).calls += 1
             if type(self).calls == 1:
                 return b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+            type(self).inside += 1
+            type(self).most_inside = max(type(self).most_inside, type(self).inside)
             # Give the other concurrent caller, if it is not serialized behind the lock, a
             # chance to enter here too before this one returns.
-            type(self).started.set()
             await asyncio.sleep(0.05)
+            type(self).inside -= 1
             return b'{"a": 1}\n{"b": 1}\n'
 
     client = _Overlapping(b"")
@@ -536,7 +556,8 @@ async def test_concurrent_reads_never_lose_or_double_a_refusal(
     combined = [line for line in (one.splitlines() + two.splitlines()) if not _is_incomplete(line)]
     assert combined.count(b'{"b": 1}') == 1
     assert combined.count(b'{"a": 1}') == 0
-    assert client.calls == 2, "the lock must serialize the two concurrent calls' own reads"
+    assert client.calls == 3
+    assert client.most_inside == 1, "the lock must serialize the two concurrent calls' own reads"
 
 
 @pytest.mark.asyncio
@@ -569,3 +590,29 @@ async def test_cleanup_does_not_wait_past_its_own_deadline_for_the_lock(
 
     release_slow_read.set()
     await slow_collection
+
+
+@pytest.mark.asyncio
+async def test_a_partial_read_at_teardown_is_kept_as_a_final_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The teardown's read is the last this sandbox gets. A Pod that did not answer it is lost for
+    good once the session is deleted, so the kept record carries the marker no later clean read
+    of another sandbox can clear."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(b'{"a": 1}\n{"pod_read_incomplete": true}\n')
+    session_manager._SESSION_CACHE["scan-final"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-final")
+    assert client.deleted
+    record = session_manager.take_browser_refusals("scan-final")
+    kept = [json.loads(line) for line in record.splitlines()]
+    assert {"a": 1} in kept and {"incomplete": True} in kept
+
+
+@pytest.mark.asyncio
+async def test_a_complete_read_at_teardown_marks_no_loss(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(b'{"a": 1}\n')
+    session_manager._SESSION_CACHE["scan-clean"] = {"client": client, "session": object()}
+    await session_manager.cleanup("scan-clean")
+    assert session_manager.take_browser_refusals("scan-clean") == b'{"a": 1}\n'

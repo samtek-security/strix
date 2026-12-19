@@ -820,26 +820,31 @@ def _parse_record(record: bytes) -> tuple[list[bytes], bool]:
     return lines, incomplete
 
 
+_POD_READ_INCOMPLETE = b'{"pod_read_incomplete": true}'
+
+
 async def _read_browser_refusals(
     scan_id: str, bundle: dict[str, Any], deadline: float
 ) -> bytes | None:
-    """The live sandbox's record, read at most once it is COMPLETE: whoever reads a complete
-    record marks the bundle, so the teardown that follows a collection does not keep a second
-    copy. ``None``, not ``b""``, means the read was attempted and failed: a caller about to lose
-    this bundle (cleanup, about to pop it from the cache) must tell the ones after it, since
-    nothing else will once it is gone.
+    """The lines of the live sandbox's record no earlier read of this bundle returned. Every read
+    is diffed against the lines already returned, so the teardown that follows a collection keeps
+    only what the browser refused after it, and a refusal made between the two is not lost.
+    ``_browser_refusals_read`` marks that a complete read has happened, for callers asking whether
+    the live record was ever read in full; it never stops a later read. ``None``, not ``b""``,
+    means the read was attempted and failed: a caller about to lose this bundle (cleanup, about to
+    pop it from the cache) must tell the ones after it, since nothing else will once it is gone.
 
     A reader (K8sSandboxClient.browser_refusals) can answer for only some of a session's Pods and
-    still return normally, with a ``pod_read_incomplete`` marker line rather than raising. That is
-    never marked read: a later call still has a chance to recover the Pod that did not answer,
-    since the session is still live. Every line already surfaced for this bundle across any
-    number of partial reads is kept, by count, so a later, wider read is diffed against the
-    running total in original order: only the lines beyond what was already counted are new,
-    whichever Pod they came from, and a repeat occurrence of an already-counted line (the same Pod
-    re-read) is never counted again, while a genuine second occurrence of an otherwise identical
-    line still is - counted, not deduplicated into a set: the listener's own timestamp is
-    whole-second (containers/browser-refusals.py), so two distinct refusals of the same
-    destination in the same second are byte-identical lines, not one repeated line.
+    still return normally, with a ``pod_read_incomplete`` marker line rather than raising. A later
+    call still has a chance to recover the Pod that did not answer, since the session is still
+    live. Every line already surfaced for this bundle across any number of reads is kept, by
+    count, so a later, wider read is diffed against the running total in original order: only
+    the lines beyond what was already counted are new, whichever Pod they came from, and a repeat
+    occurrence of an already-counted line (the same Pod re-read) is never counted again, while a
+    genuine second occurrence of an otherwise identical line still is - counted, not deduplicated
+    into a set: the listener's own timestamp is whole-second (containers/browser-refusals.py), so
+    two distinct refusals of the same destination in the same second are byte-identical lines,
+    not one repeated line.
 
     Known limit: the payload names no Pod, so two Pods that each answer on a separate partial
     read and happen to produce a byte-identical line are indistinguishable from the same Pod's
@@ -866,11 +871,11 @@ async def _read_browser_refusals(
             session = bundle.get("session")
             pending = isinstance(session, DeferredSandboxSession) and session.pending
             reader = getattr(bundle.get("client"), "browser_refusals", None)
-            if reader is None or session is None or pending or bundle.get("_browser_refusals_read"):
+            if reader is None or session is None or pending:
                 return b""
             record = bytes(await reader(session))
             lines, incomplete = _parse_record(record)
-            already: Counter[bytes] = bundle.get("_browser_refusals_partial", Counter())
+            already: Counter[bytes] = bundle.get("_browser_refusals_seen", Counter())
             # Consume the running total's budget in the record's own order, so a line already
             # counted is dropped from wherever it falls, not grouped to the front or back of
             # the result.
@@ -881,17 +886,16 @@ async def _read_browser_refusals(
                     remaining[line] -= 1
                 else:
                     new_lines.append(line)
+            # The running total only ever grows: a Pod that already answered keeps its count even
+            # when this read could not reach it again.
+            merged = already.copy()
+            for line, count in Counter(lines).items():
+                merged[line] = max(merged[line], count)
+            bundle["_browser_refusals_seen"] = merged
             if incomplete:
-                # The running total only ever grows: a Pod that already answered keeps its
-                # count even when this read could not reach it again.
-                merged = already.copy()
-                for line, count in Counter(lines).items():
-                    merged[line] = max(merged[line], count)
-                bundle["_browser_refusals_partial"] = merged
-                new_lines.append(b'{"pod_read_incomplete": true}')
+                new_lines.append(_POD_READ_INCOMPLETE)
             else:
                 bundle["_browser_refusals_read"] = True
-                bundle.pop("_browser_refusals_partial", None)
             return b"\n".join(new_lines) + b"\n" if new_lines else b""
 
     try:
@@ -981,7 +985,12 @@ async def cleanup(scan_id: str) -> None:
         # Short, so the delete below still fits a caller's own cleanup deadline. This is the last
         # read this bundle ever gets: the cache entry is already popped, so a failed read here
         # must be kept as a marker, not dropped, or nothing later can tell it from a clean record.
-        _keep(scan_id, await _read_browser_refusals(scan_id, bundle, _BROWSER_REFUSALS_READ_S))
+        last = await _read_browser_refusals(scan_id, bundle, _BROWSER_REFUSALS_READ_S)
+        if last and _POD_READ_INCOMPLETE in last.splitlines():
+            # A Pod that did not answer this last read never will once the session is deleted, so
+            # its loss is final: no later read of another sandbox may clear it.
+            last = last.rstrip(b"\n") + b'\n{"incomplete": true}\n'
+        _keep(scan_id, last)
         try:
             await client.delete(bundle["session"])
             logger.info("Cleaned up sandbox session for scan %s", scan_id)
