@@ -56,6 +56,11 @@ class _Host:
             proof_id="xattempt1", html_payload="<svg onload=1>", script_payload="fetch(1)"
         )
 
+    def script_path(self, _proof_id: str, route: str, param: str) -> str:
+        if not route.startswith("/") or "?" in route:
+            raise ValueError("browser_proof_script_route_invalid")
+        return f"{route}?{param}=fetch%281%29"
+
     async def observe(self, **kwargs: Any) -> SimpleNamespace:
         self.observed.append(kwargs)
         self.in_flight_seen.append(kwargs["item_id"] in ex._in_flight)
@@ -384,3 +389,72 @@ async def test_form_fields_that_are_not_a_list_spend_nothing(queued: dict) -> No
     assert "error" in out.lower()
     assert host.observed == []
     assert queued["browser_proof"]["outcome"] == "prepared"
+
+
+_JSONP = "/vulnerabilities/csp/source/jsonp.php"
+
+
+async def test_a_callback_script_source_is_returned_recorded_and_signed_into_the_render(
+    queued: dict,
+) -> None:
+    host = _Host()
+    out = await _call(
+        bp.prepare_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        input_name="include",
+        source_kind="reflected",
+        script_route=_JSONP,
+        callback_param="callback",
+    )
+    assert out["script_src"] == _JSONP + "?callback=fetch%281%29"
+    assert queued["browser_proof"]["script"] == {"route": _JSONP, "param": "callback"}
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/vulnerabilities/csp/",
+        form_fields=[["include", out["script_src"]]],
+    )
+    assert host.observed[0]["script_route"] == _JSONP
+    assert host.observed[0]["callback_param"] == "callback"
+    assert "same-origin callback endpoint" in bp.browser_proof_summary(queued)
+
+
+async def test_a_render_without_a_script_source_signs_none(queued: dict) -> None:
+    host = _Host()
+    await _prepared(host)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    assert out["success"] is True
+    assert "script_route" not in host.observed[0] and "callback_param" not in host.observed[0]
+    assert "script" not in queued["browser_proof"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"script_route": _JSONP},
+        {"callback_param": "callback"},
+        {"script_route": _JSONP + "?callback=x", "callback_param": "callback"},
+    ],
+)
+async def test_a_partial_or_refused_script_source_prepares_nothing(
+    queued: dict, args: dict
+) -> None:
+    out = await _call(
+        bp.prepare_browser_xss_proof,
+        _Host(),
+        item_id="q-0001",
+        input_name="include",
+        source_kind="reflected",
+        **args,
+    )
+    assert out["success"] is False
+    assert "browser_proof" not in queued
