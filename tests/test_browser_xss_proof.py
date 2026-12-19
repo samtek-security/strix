@@ -52,6 +52,7 @@ class _Host:
         self.in_flight_seen: list[bool] = []
 
     def prepare(self, _item_id: str) -> SimpleNamespace:
+        self.prepared = getattr(self, "prepared", 0) + 1
         return SimpleNamespace(
             proof_id="xattempt1", html_payload="<svg onload=1>", script_payload="fetch(1)"
         )
@@ -419,7 +420,8 @@ async def test_a_callback_script_source_is_returned_recorded_and_signed_into_the
     )
     assert host.observed[0]["script_route"] == _JSONP
     assert host.observed[0]["callback_param"] == "callback"
-    assert "same-origin callback endpoint" in bp.browser_proof_summary(queued)
+    summary = bp.browser_proof_summary(queued)
+    assert "script source set to the same-origin callback endpoint" in summary
 
 
 async def test_a_render_without_a_script_source_signs_none(queued: dict) -> None:
@@ -443,14 +445,17 @@ async def test_a_render_without_a_script_source_signs_none(queued: dict) -> None
         {"script_route": _JSONP},
         {"callback_param": "callback"},
         {"script_route": _JSONP + "?callback=x", "callback_param": "callback"},
+        {"script_route": "//other.test/jsonp.php", "callback_param": "callback"},
+        {"script_route": "jsonp.php", "callback_param": "callback"},
     ],
 )
 async def test_a_partial_or_refused_script_source_prepares_nothing(
     queued: dict, args: dict
 ) -> None:
+    host = _Host()
     out = await _call(
         bp.prepare_browser_xss_proof,
-        _Host(),
+        host,
         item_id="q-0001",
         input_name="include",
         source_kind="reflected",
@@ -458,3 +463,4 @@ async def test_a_partial_or_refused_script_source_prepares_nothing(
     )
     assert out["success"] is False
     assert "browser_proof" not in queued
+    assert getattr(host, "prepared", 0) == 0, "a refused script source spends no attempt"
