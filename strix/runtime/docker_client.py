@@ -832,7 +832,12 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
         # One exec, so whether the file was there is decided by the same command that reads it.
         command = browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS)
-        command[4] = f'test -e "$1" || test -L "$1" || exit {_RECORD_ABSENT}; ' + command[4]
+        # Absent only when the directory can be searched and nothing is in it at that name: a
+        # directory the read cannot enter hides the file from test -e too.
+        command[4] = (
+            f'd="${{1%/*}}"; if test -d "$d" && test -x "$d" && ! test -e "$1" && ! test -L "$1"; '
+            f"then exit {_RECORD_ABSENT}; fi; " + command[4]
+        )
         code, output = await asyncio.to_thread(container.exec_run, command, demux=True, stdin=False)
         out = output[0] if isinstance(output, tuple) else output
         if code == 0:

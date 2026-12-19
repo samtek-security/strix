@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import subprocess
 import tarfile
 import types
@@ -900,4 +901,21 @@ def test_the_docker_record_read_tells_an_absent_file_from_a_failed_read(
     path.mkdir()
     with pytest.raises(RuntimeError):
         asyncio.run(client.browser_refusals(session))
-    assert len(captured) == 4
+    path.rmdir()
+    # A directory the read cannot search hides whether the file is there: not read as absent.
+    hidden = tmp_path / "closed"
+    hidden.mkdir()
+    (hidden / "browser-refusals.jsonl").write_bytes(b'{"host": "b.test"}\n')
+    closed_path = str(hidden / "browser-refusals.jsonl")
+    monkeypatch.setattr(docker_client.browser_scope, "DOCKER_REFUSALS", closed_path)
+    hidden.chmod(0o600)
+    try:
+        if os.geteuid() != 0:
+            with pytest.raises(RuntimeError):
+                asyncio.run(client.browser_refusals(session))
+    finally:
+        hidden.chmod(0o700)
+    missing_dir = str(tmp_path / "gone" / "x.jsonl")
+    monkeypatch.setattr(docker_client.browser_scope, "DOCKER_REFUSALS", missing_dir)
+    with pytest.raises(RuntimeError):
+        asyncio.run(client.browser_refusals(session))
