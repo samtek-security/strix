@@ -57,9 +57,15 @@ class _Host:
             proof_id="xattempt1", html_payload="<svg onload=1>", script_payload="fetch(1)"
         )
 
-    def script_path(self, _proof_id: str, route: str, param: str) -> str:
-        if not route.startswith("/") or "?" in route:
+    @staticmethod
+    def check_script_route(route: object, param: object) -> None:
+        if not isinstance(route, str) or not route.startswith("/") or route.startswith("//"):
             raise ValueError("browser_proof_script_route_invalid")
+        if "?" in route or param != "callback":
+            raise ValueError("browser_proof_script_route_invalid")
+
+    def script_path(self, _proof_id: str, route: str, param: str) -> str:
+        self.check_script_route(route, param)
         return f"{route}?{param}=fetch%281%29"
 
     async def observe(self, **kwargs: Any) -> SimpleNamespace:
@@ -447,6 +453,8 @@ async def test_a_render_without_a_script_source_signs_none(queued: dict) -> None
         {"script_route": _JSONP + "?callback=x", "callback_param": "callback"},
         {"script_route": "//other.test/jsonp.php", "callback_param": "callback"},
         {"script_route": "jsonp.php", "callback_param": "callback"},
+        {"script_route": _JSONP, "callback_param": ""},
+        {"script_route": _JSONP, "callback_param": "delete"},
     ],
 )
 async def test_a_partial_or_refused_script_source_prepares_nothing(
