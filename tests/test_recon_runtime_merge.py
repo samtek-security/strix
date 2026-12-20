@@ -873,13 +873,11 @@ async def test_browser_refusals_are_read_from_the_agent_container(
 def test_a_listing_that_fails_is_never_read_as_an_absent_record(tmp_path: Path) -> None:
     """A lookup error such as EIO makes test -e false as surely as a missing file does. Absence is
     decided by listing the directory, so a listing that fails is a failed read, not an empty one.
-    The fake ls stands in for a readdir that fails."""
+    The fake find stands in for a readdir that fails."""
     fake = tmp_path / "bin"
     fake.mkdir()
-    (fake / "ls").write_text(
-        "#!/bin/sh\necho 'ls: reading directory: Input/output error' >&2\nexit 2\n"
-    )
-    (fake / "ls").chmod(0o755)
+    (fake / "find").write_text("#!/bin/sh\necho 'find: Input/output error' >&2\nexit 1\n")
+    (fake / "find").chmod(0o755)
     record = tmp_path / "refusals" / "browser-refusals.jsonl"
     record.parent.mkdir()
     command = docker_client.browser_scope.read_record_command(str(record))
@@ -891,17 +889,33 @@ def test_a_listing_that_fails_is_never_read_as_an_absent_record(tmp_path: Path) 
     assert done.returncode == docker_client.browser_scope.RECORD_ABSENT
 
 
-@pytest.mark.parametrize("other", ["a\\c", "*", "x browser-refusals.jsonl", "-n"])
-def test_no_other_entry_hides_or_fakes_the_record(tmp_path: Path, other: str) -> None:
+@pytest.mark.parametrize(
+    "other", ["a\\c", "*", "x browser-refusals.jsonl", "-n", "browser-refusals.jsonl.1"]
+)
+def test_no_other_entry_hides_or_stands_in_for_the_record(tmp_path: Path, other: str) -> None:
     record = tmp_path / "browser-refusals.jsonl"
     (tmp_path / other).write_text("")
     command = docker_client.browser_scope.read_record_command(str(record))
     done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
-    # Never read as present and empty: absent, or a failed read when a split name matched.
-    assert done.returncode != 0
+    assert done.returncode == docker_client.browser_scope.RECORD_ABSENT
     record.write_bytes(b"{}\n")
     done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
     assert (done.returncode, done.stdout) == (0, b"{}\n")
+
+
+def test_an_unsearchable_directory_is_never_read_as_an_absent_record(tmp_path: Path) -> None:
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    command = docker_client.browser_scope.read_record_command(
+        str(closed / "browser-refusals.jsonl")
+    )
+    closed.chmod(0o600)
+    try:
+        if os.geteuid() != 0:
+            done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+            assert done.returncode not in (0, docker_client.browser_scope.RECORD_ABSENT)
+    finally:
+        closed.chmod(0o700)
 
 
 def test_the_docker_record_read_tells_an_absent_file_from_a_failed_read(

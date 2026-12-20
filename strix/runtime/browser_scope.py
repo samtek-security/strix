@@ -42,13 +42,13 @@ RECORD_ABSENT = 3
 
 def read_record_command(path: str) -> list[str]:
     """Reads the record, deciding in the same exec whether the file is there at all. Absent means
-    the directory listed without error and the name is not in it: a lookup that fails (EIO, a
-    directory the read cannot enter) gives no listing, so it exits non-zero, never RECORD_ABSENT.
-    Globbing is off and names are compared whole, so no other entry can hide this one."""
+    the directory can be searched and listed without error and holds no entry of that exact name:
+    a lookup or listing that fails (EIO, a directory the read cannot enter) exits non-zero, never
+    RECORD_ABSENT, and find compares whole names, so no other entry can stand in for this one."""
     script = (
-        'set -f; d="${1%/*}"; n="${1##*/}"; listing=$(ls -A -- "$d") || exit 1; found=""; '
-        'for f in $listing; do if test "$f" = "$n"; then found=1; fi; done; '
-        f'test -n "$found" || exit {RECORD_ABSENT}; '
+        'd="${1%/*}"; n="${1##*/}"; test -d "$d" && test -x "$d" || exit 1; '
+        'hit=$(find "$d" -mindepth 1 -maxdepth 1 -name "$n") || exit 1; '
+        f'test -n "$hit" || exit {RECORD_ABSENT}; '
         f'test -f "$1" && test ! -L "$1" && exec head -c {RECORD_READ_LIMIT} -- "$1"'
     )
     return ["timeout", "3", "sh", "-c", script, "sh", path]
