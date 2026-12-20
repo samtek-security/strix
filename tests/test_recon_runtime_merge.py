@@ -903,6 +903,18 @@ def test_no_other_entry_hides_or_stands_in_for_the_record(tmp_path: Path, other:
     assert (done.returncode, done.stdout) == (0, b"{}\n")
 
 
+def test_a_record_behind_a_symlinked_directory_is_read(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "browser-refusals.jsonl").write_bytes(b"{}\n")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    command = docker_client.browser_scope.read_record_command(
+        str(tmp_path / "link" / "browser-refusals.jsonl")
+    )
+    done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+    assert (done.returncode, done.stdout) == (0, b"{}\n")
+
+
 def test_an_unsearchable_directory_is_never_read_as_an_absent_record(tmp_path: Path) -> None:
     closed = tmp_path / "closed"
     closed.mkdir()

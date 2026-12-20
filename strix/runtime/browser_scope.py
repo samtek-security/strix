@@ -47,7 +47,7 @@ def read_record_command(path: str) -> list[str]:
     RECORD_ABSENT, and find compares whole names, so no other entry can stand in for this one."""
     script = (
         'd="${1%/*}"; n="${1##*/}"; test -d "$d" && test -x "$d" || exit 1; '
-        'hit=$(find "$d" -mindepth 1 -maxdepth 1 -name "$n") || exit 1; '
+        'hit=$(find -H "$d" -mindepth 1 -maxdepth 1 -name "$n") || exit 1; '
         f'test -n "$hit" || exit {RECORD_ABSENT}; '
         f'test -f "$1" && test ! -L "$1" && exec head -c {RECORD_READ_LIMIT} -- "$1"'
     )
