@@ -616,3 +616,27 @@ async def test_a_complete_read_at_teardown_marks_no_loss(monkeypatch: pytest.Mon
     session_manager._SESSION_CACHE["scan-clean"] = {"client": client, "session": object()}
     await session_manager.cleanup("scan-clean")
     assert session_manager.take_browser_refusals("scan-clean") == b'{"a": 1}\n'
+
+
+@pytest.mark.asyncio
+async def test_a_failed_or_partial_read_after_a_complete_one_clears_the_read_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mark says the latest read was complete. A caller that checks it after dropping an
+    earlier launch's record must not take a failed or partial drop for a complete one."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+    client = _RecordingClient(b'{"a": 1}\n')
+    bundle = {"client": client, "session": object()}
+    session_manager._SESSION_CACHE["scan-mark"] = bundle
+    await session_manager.collect_browser_refusals("scan-mark")
+    assert bundle["_browser_refusals_read"] is True
+    client.record = RuntimeError("exec failed")
+    await session_manager.collect_browser_refusals("scan-mark")
+    assert bundle["_browser_refusals_read"] is False
+    client.record = b'{"a": 1}\n'
+    await session_manager.collect_browser_refusals("scan-mark")
+    assert bundle["_browser_refusals_read"] is True
+    client.record = b'{"a": 1}\n{"pod_read_incomplete": true}\n'
+    await session_manager.collect_browser_refusals("scan-mark")
+    assert bundle["_browser_refusals_read"] is False
+    session_manager._SESSION_CACHE.pop("scan-mark", None)
