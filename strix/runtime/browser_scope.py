@@ -35,18 +35,23 @@ DOCKER_REFUSALS = "/var/lib/recon-sandbox/browser-refusals.jsonl"
 # was not written by it. A non-regular file or a stalled read gives up within 3 s, so a teardown
 # that reads it still fits its own deadline.
 RECORD_READ_LIMIT = 4 * 1024 * 1024
+# The read's exit status when the listener never wrote a record file. Anything else non-zero is a
+# failed read, which must never count as an empty record.
+RECORD_ABSENT = 3
 
 
 def read_record_command(path: str) -> list[str]:
-    return [
-        "timeout",
-        "3",
-        "sh",
-        "-c",
-        f'test -f "$1" && test ! -L "$1" && exec head -c {RECORD_READ_LIMIT} -- "$1"',
-        "sh",
-        path,
-    ]
+    """Reads the record, deciding in the same exec whether the file is there at all. Absent means
+    the directory can be searched and listed without error and holds no entry of that exact name:
+    a lookup or listing that fails (EIO, a directory the read cannot enter) exits non-zero, never
+    RECORD_ABSENT, and find compares whole names, so no other entry can stand in for this one."""
+    script = (
+        'd="${1%/*}"; n="${1##*/}"; test -d "$d" && test -x "$d" || exit 1; '
+        'hit=$(find -H "$d" -mindepth 1 -maxdepth 1 -name "$n") || exit 1; '
+        f'test -n "$hit" || exit {RECORD_ABSENT}; '
+        f'test -f "$1" && test ! -L "$1" && exec head -c {RECORD_READ_LIMIT} -- "$1"'
+    )
+    return ["timeout", "3", "sh", "-c", script, "sh", path]
 
 
 # Chromium reads at most 1000 entries from either list and ignores the rest. A blocklist cut short

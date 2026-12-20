@@ -870,6 +870,66 @@ async def test_browser_refusals_are_read_from_the_agent_container(
     assert command[-1] == "/var/lib/recon-sandbox/browser-refusals.jsonl"
 
 
+def test_a_listing_that_fails_is_never_read_as_an_absent_record(tmp_path: Path) -> None:
+    """A lookup error such as EIO makes test -e false as surely as a missing file does. Absence is
+    decided by listing the directory, so a listing that fails is a failed read, not an empty one.
+    The fake find stands in for a readdir that fails."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "find").write_text("#!/bin/sh\necho 'find: Input/output error' >&2\nexit 1\n")
+    (fake / "find").chmod(0o755)
+    record = tmp_path / "refusals" / "browser-refusals.jsonl"
+    record.parent.mkdir()
+    command = docker_client.browser_scope.read_record_command(str(record))
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    done = subprocess.run(command, capture_output=True, check=False, env=env)  # noqa: S603
+    assert done.returncode not in (0, docker_client.browser_scope.RECORD_ABSENT)
+    # The same absent file with a working listing is absent.
+    done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+    assert done.returncode == docker_client.browser_scope.RECORD_ABSENT
+
+
+@pytest.mark.parametrize(
+    "other", ["a\\c", "*", "x browser-refusals.jsonl", "-n", "browser-refusals.jsonl.1"]
+)
+def test_no_other_entry_hides_or_stands_in_for_the_record(tmp_path: Path, other: str) -> None:
+    record = tmp_path / "browser-refusals.jsonl"
+    (tmp_path / other).write_text("")
+    command = docker_client.browser_scope.read_record_command(str(record))
+    done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+    assert done.returncode == docker_client.browser_scope.RECORD_ABSENT
+    record.write_bytes(b"{}\n")
+    done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+    assert (done.returncode, done.stdout) == (0, b"{}\n")
+
+
+def test_a_record_behind_a_symlinked_directory_is_read(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "browser-refusals.jsonl").write_bytes(b"{}\n")
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    command = docker_client.browser_scope.read_record_command(
+        str(tmp_path / "link" / "browser-refusals.jsonl")
+    )
+    done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+    assert (done.returncode, done.stdout) == (0, b"{}\n")
+
+
+def test_an_unsearchable_directory_is_never_read_as_an_absent_record(tmp_path: Path) -> None:
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    command = docker_client.browser_scope.read_record_command(
+        str(closed / "browser-refusals.jsonl")
+    )
+    closed.chmod(0o600)
+    try:
+        if os.geteuid() != 0:
+            done = subprocess.run(command, capture_output=True, check=False)  # noqa: S603
+            assert done.returncode not in (0, docker_client.browser_scope.RECORD_ABSENT)
+    finally:
+        closed.chmod(0o700)
+
+
 def test_the_docker_record_read_tells_an_absent_file_from_a_failed_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
