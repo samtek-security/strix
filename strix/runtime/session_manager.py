@@ -826,46 +826,20 @@ _POD_READ_INCOMPLETE = b'{"pod_read_incomplete": true}'
 async def _read_browser_refusals(
     scan_id: str, bundle: dict[str, Any], deadline: float
 ) -> bytes | None:
-    """The lines of the live sandbox's record no earlier read of this bundle returned. Every read
-    is diffed against the lines already returned, so the teardown that follows a collection keeps
-    only what the browser refused after it, and a refusal made between the two is not lost.
-    ``_browser_refusals_read`` says whether the latest read was complete, for callers asking
-    whether the live record is read in full: a partial or failed read clears it, so a complete
-    read earlier never vouches for a record a later read could not reach. It never stops a read.
-    ``None``, not ``b""``, means the read was attempted and failed: a caller about to lose this
-    bundle (cleanup, about to pop it from the cache) must tell the ones after it, since nothing
-    else will once it is gone.
+    """The lines of the live sandbox's record that no earlier read of this bundle returned.
 
-    A reader (K8sSandboxClient.browser_refusals) can answer for only some of a session's Pods and
-    still return normally, with a ``pod_read_incomplete`` marker line rather than raising. A later
-    call still has a chance to recover the Pod that did not answer, since the session is still
-    live. Every line already surfaced for this bundle across any number of reads is kept, by
-    count, so a later, wider read is diffed against the running total in original order: only
-    the lines beyond what was already counted are new, whichever Pod they came from, and a repeat
-    occurrence of an already-counted line (the same Pod re-read) is never counted again, while a
-    genuine second occurrence of an otherwise identical line still is - counted, not deduplicated
-    into a set: the listener's own timestamp is whole-second (containers/browser-refusals.py), so
-    two distinct refusals of the same destination in the same second are byte-identical lines,
-    not one repeated line.
+    ``None``, not ``b""``, means the read failed: a caller about to drop the bundle must say so.
+    Each read is diffed, by line count in record order, against every line already returned, so a
+    re-read returns only what is new and two byte-identical refusals still count twice. A read
+    that missed a Pod adds a ``pod_read_incomplete`` line. ``_browser_refusals_read`` says whether
+    the latest read was complete; it never stops a read.
 
-    Known limit: the payload names no Pod, so two Pods that each answer on a separate partial
-    read and happen to produce a byte-identical line are indistinguishable from the same Pod's
-    line re-read; the second is treated as already counted and dropped. Telling them apart needs
-    the reader itself to name which Pod a line came from, which K8sSandboxClient.browser_refusals
-    does not do today (recon#4080).
+    Reads of one bundle are serialized on its lock, held across the read and the update, and
+    ``deadline`` bounds the lock wait with the read.
 
-    collect_browser_refusals() and cleanup() can both reach this for the same bundle before
-    either finishes. Serialized on the bundle's own lock rather than reconciled after the fact:
-    two overlapping reads can each see a different, individually valid snapshot of a still-live
-    record (one later than the other), and discarding or merging snapshots after racing to read
-    them can either lose a Pod's genuine new refusal or double an old one. Holding the lock across
-    the whole read-and-update means the second caller's own read starts only once the first's
-    update has already landed, so it is diffed against a running total that already reflects the
-    first call, the same as any two sequential calls.
-
-    ``deadline`` bounds the lock wait together with the read: cleanup's own deadline is short so
-    the delete that follows still fits its caller's cleanup deadline, and a longer concurrent
-    collection must not be able to hold the lock past it."""
+    Known limit: a line names no Pod, so the same line from two Pods on separate partial reads is
+    counted once (recon#4080).
+    """
     lock = bundle.setdefault("_browser_refusals_lock", asyncio.Lock())
 
     async def locked_read() -> bytes:
