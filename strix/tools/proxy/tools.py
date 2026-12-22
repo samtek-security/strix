@@ -587,9 +587,9 @@ async def websocket_probe(
 
     Every outbound frame is checked against the engagement's identity vault (decoded JSON values
     and keys included, not just the raw text) before anything is sent; one that matches a held
-    credential is refused outright and nothing connects. A frame carrying the fixture-credential
-    placeholder has that placeholder substituted with a real fetched value at send time where the
-    gateway supports it; the literal placeholder text never reaches the target.
+    credential is refused outright and nothing connects. The gateway's fixture-credential
+    placeholder is not supported here yet: a frame carrying it is refused outright, the same as
+    one holding a real credential - never send that placeholder in a frame.
 
     Every frame the target sends back is redacted the same way a stored capture would be before
     it is returned here - a credential-shaped value in the response is masked, never raw.
