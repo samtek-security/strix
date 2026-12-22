@@ -170,6 +170,20 @@ def _caido_only(name: str) -> str:
     )
 
 
+def _gateway_only(name: str) -> str:
+    return json.dumps(
+        {
+            "success": False,
+            "error": (
+                f"{name} needs Recon's gateway-contained egress. Caido has no WebSocket "
+                "upgrade or frame-exchange primitive of its own to fall back to."
+            ),
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
 def _err(name: str, exc: Exception) -> str:
     # Caido-side failures (timeouts, bad filters, ...) are returned to the model, not our bugs.
     if isinstance(exc, BaseError):
@@ -551,6 +565,78 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
     if isinstance(capture_id, str) and capture_id:
         payload["capture_id"] = capture_id
     return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+_CAPTURE_ID_LOOKUP_TIMEOUT = 5.0
+
+
+@function_tool(timeout=30)
+async def websocket_probe(
+    ctx: RunContextWrapper,
+    url: str,
+    frames: list[str],
+    origin: str | None = None,
+) -> str:
+    """Open one outbound WebSocket through Recon's gateway-contained egress and exchange frames.
+
+    Connects to ``url`` (``ws://`` or ``wss://``) with an optional caller-chosen ``Origin``
+    header, sends up to 4 client frames in order once the upgrade succeeds, and reads up to 8
+    frames the target answers with. This is ordinary agent egress through the same gateway every
+    other sandboxed request uses - not a replay dispatch - so there is no ticket or broker round
+    trip to arrange first.
+
+    Every outbound frame is checked against the engagement's identity vault (decoded JSON values
+    and keys included, not just the raw text) before anything is sent; one that matches a held
+    credential is refused outright and nothing connects. The gateway's fixture-credential
+    placeholder is not supported here yet: a frame carrying it is refused outright, the same as
+    one holding a real credential - never send that placeholder in a frame.
+
+    Every frame the target sends back is redacted the same way a stored capture would be before
+    it is returned here - a credential-shaped value in the response is masked, never raw.
+
+    The resulting handshake and frames are also captured through the gateway's ordinary pipeline;
+    the result's ``capture_id``, when resolved, names that capture for ``view_request`` - several
+    probes can share one URL, so ``execution_id`` alone is not enough to pick the right one back
+    out of ``list_requests``.
+
+    This tool has no Caido equivalent: Caido's replay and sitemap model has no WebSocket upgrade
+    or frame-exchange primitive, so it only works under Recon's gateway-contained egress.
+
+    Args:
+        url: The target WebSocket URL (``ws://`` or ``wss://``).
+        frames: Up to 4 frames to send once the upgrade succeeds, each a UTF-8 string.
+        origin: Optional ``Origin`` header to send on the upgrade request.
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return _no_client()
+    if not caido_api.is_gateway_client(client):
+        return _gateway_only("websocket_probe")
+    probe = getattr(client, "websocket_probe", None)
+    if not callable(probe):
+        return _gateway_only("websocket_probe")
+    try:
+        result = await probe({"url": url, "origin": origin, "frames": frames})
+    except Exception as exc:  # noqa: BLE001
+        return _err("websocket_probe", exc)
+    execution_id = result.get("execution_id")
+    resolve = getattr(client, "get_by_execution", None)
+    if isinstance(execution_id, str) and execution_id and callable(resolve):
+        # Best-effort: the capture may not be indexed yet, or this gateway client may be a fake
+        # in a test that never implements it - either way, the probe itself already succeeded,
+        # and a caller can still fall back to execution_id against list_requests. Bounded by its
+        # own deadline, comfortably inside this tool's overall timeout, so a slow lookup raises a
+        # plain, catchable TimeoutError here rather than letting the tool's OWN outer timeout fire
+        # first - that would cancel this coroutine (CancelledError, not an Exception) and discard
+        # the probe's already-successful result along with it.
+        try:
+            rec = await asyncio.wait_for(resolve(execution_id), timeout=_CAPTURE_ID_LOOKUP_TIMEOUT)
+        except Exception:  # noqa: BLE001
+            rec = None
+        capture_id = rec.get("capture_id") if isinstance(rec, dict) else None
+        if isinstance(capture_id, str) and capture_id:
+            result = {**result, "capture_id": capture_id}
+    return json.dumps({"success": True, **result}, ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=60)
