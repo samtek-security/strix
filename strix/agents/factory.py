@@ -62,6 +62,7 @@ from strix.tools.proxy.tools import (
     scope_rules,
     view_request,
     view_sitemap_entry,
+    websocket_probe,
 )
 from strix.tools.reporting.tool import (
     create_dependency_report,
@@ -881,6 +882,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_requests,
     view_request,
     repeat_request,
+    websocket_probe,
     list_sitemap,
     view_sitemap_entry,
     scope_rules,
