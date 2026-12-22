@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -719,7 +720,7 @@ def _set_global_excludes(global_config: Path, patterns: str) -> None:
     global_config.write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
 
 
-def test_global_excludes_are_honoured_and_counted_as_git_ignored(
+def test_global_excludes_preserve_upload_selection_and_report_archives(
     tmp_path: Path, _isolated_git_config: Path
 ) -> None:
     _set_global_excludes(_isolated_git_config, "*.zip\n")
@@ -729,9 +730,218 @@ def test_global_excludes_are_honoured_and_counted_as_git_ignored(
     manifest = source_upload.select_source(source)
 
     assert [item.archive_name for item in manifest.files] == ["README.md", "app.py"]
-    assert manifest.excluded["git_ignored"] == 2  # ignored.log and the global *.zip
-    assert manifest.excluded["nested_archive"] == 0
+    assert manifest.excluded["git_ignored"] == 1
+    assert manifest.excluded["nested_archive"] == 1
     assert manifest.excluded_total == 3  # plus the hidden .gitignore
+
+    opted_in = source_upload.select_source(source, include_archives=True)
+    assert [item.archive_name for item in opted_in.files] == ["README.md", "app.py"]
+    assert opted_in.excluded["nested_archive"] == 1
+
+
+def test_archives_in_globally_ignored_directory_are_counted_within_cap(
+    tmp_path: Path, _isolated_git_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_global_excludes(_isolated_git_config, "private/\n")
+    source = _git_source(tmp_path / "repo")
+    private = source / "private"
+    private.mkdir()
+    (private / "secret.txt").write_text("secret", encoding="utf-8")
+    (private / "one.zip").write_bytes(b"archive")
+    (private / "disguised").write_bytes(b"PK\x03\x04 archive")
+    (private / "link.zip").symlink_to(private / "one.zip")
+
+    manifest = source_upload.select_source(source, include_archives=True)
+    assert [item.archive_name for item in manifest.files] == ["README.md", "app.py"]
+    assert manifest.excluded["nested_archive"] == 2
+    assert manifest.excluded["git_ignored"] == 2  # ignored.log and private/
+
+    monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 2)
+    capped = source_upload.select_source(source)
+    assert capped.excluded["git_ignored_truncated"] == 1
+    assert capped.excluded_total <= 3  # two ignored entries plus the hidden .gitignore
+
+
+def test_ignored_parent_audit_stays_inside_selected_source(tmp_path: Path) -> None:
+    ignored = tmp_path / "ignored"
+    selected = ignored / "selected"
+    selected.mkdir(parents=True)
+    (selected / "inside.zip").write_bytes(b"archive")
+    (ignored / "outside.zip").write_bytes(b"archive")
+
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"ignored/\0"), tmp_path, selected
+    )
+
+    assert not truncated
+    assert counts["nested_archive"] == 1
+    assert counts["git_ignored"] == 1
+
+
+def test_ignored_directory_walk_budget_does_not_hide_later_git_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignored = tmp_path / "ignored"
+    ignored.mkdir()
+    for index in range(12):
+        (ignored / f"file{index}.txt").write_text("ordinary", encoding="utf-8")
+    (tmp_path / "later.zip").write_bytes(b"archive")
+    monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 3)
+    monkeypatch.setattr(source_upload, "_RAW_RECORD_FACTOR", 1)
+
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"ignored/\0later.zip\0"), tmp_path, tmp_path
+    )
+
+    assert truncated
+    assert counts["git_ignored"] == 1
+    assert counts["nested_archive"] == 1
+
+
+def test_ignored_directory_swap_to_symlink_cannot_escape_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    ignored = source / "ignored"
+    ignored.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outside.zip").write_bytes(b"archive")
+    real_open = os.open
+    swapped = False
+
+    def swap_directory(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal swapped
+        if path == "ignored" and kwargs.get("dir_fd") is not None and not swapped:
+            swapped = True
+            ignored.rename(source / "ignored-saved")
+            ignored.symlink_to(outside, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(source_upload.os, "open", swap_directory)
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"source/ignored/\0"), tmp_path, source
+    )
+    assert swapped
+    assert truncated
+    assert counts["nested_archive"] == 0
+
+
+def test_ignored_regular_file_replaced_by_fifo_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = tmp_path / "payload"
+    candidate.write_bytes(b"ordinary")
+    real_open = os.open
+    swapped = False
+
+    def swap_file(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        nonlocal swapped
+        if path == "payload" and kwargs.get("dir_fd") is not None:
+            assert flags & os.O_NONBLOCK
+            swapped = True
+            candidate.unlink()
+            os.mkfifo(candidate)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(source_upload.os, "open", swap_file)
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"payload\0"), tmp_path, tmp_path
+    )
+    assert swapped
+    assert not truncated
+    assert counts["git_ignored"] == 1
+
+
+def test_unreadable_ignored_directory_marks_incomplete_and_counts_other_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "denied").mkdir()
+    accessible = tmp_path / "accessible"
+    accessible.mkdir()
+    (accessible / "inside.zip").write_bytes(b"archive")
+    real_open_directory = source_upload._open_ignored_directory
+
+    def reject_directory(parent_fd: int, relative: Path) -> int:
+        if relative.as_posix() == "denied":
+            raise PermissionError("denied")
+        return real_open_directory(parent_fd, relative)
+
+    monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_directory)
+    counts, truncated, _ = source_upload._tally_ignored(
+        io.BytesIO(b"denied/\0accessible/\0"), tmp_path, tmp_path
+    )
+    assert truncated
+    assert counts["nested_archive"] == 1
+    assert counts["git_ignored"] == 2
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_ignored_tree_budget_counts_every_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    ignored = tmp_path / "ignored"
+    ignored.mkdir()
+    for index in range(8):
+        entry = ignored / f"entry{index}"
+        if kind == "directory":
+            entry.mkdir()
+        else:
+            entry.symlink_to(tmp_path / "missing")
+    monkeypatch.setattr(source_upload, "MAX_GIT_IGNORED_COUNT", 2)
+    monkeypatch.setattr(source_upload, "_RAW_RECORD_FACTOR", 2)
+
+    counts, truncated, listing_stopped = source_upload._tally_ignored(
+        io.BytesIO(b"ignored/\0"), tmp_path, tmp_path
+    )
+    assert counts["git_ignored"] == 1
+    assert truncated
+    assert not listing_stopped
+
+
+def test_git_listing_error_is_not_masked_by_incomplete_archive_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "private").mkdir()
+    wrapper = tmp_path / "git-wrapper"
+    wrapper.write_text("#!/bin/sh\nprintf 'private/\\000'\nexit 128\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    real_open_directory = source_upload._open_ignored_directory
+
+    def reject_directory(parent_fd: int, relative: Path) -> int:
+        if relative.as_posix() == "private":
+            raise PermissionError("denied")
+        return real_open_directory(parent_fd, relative)
+
+    monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_directory)
+    with pytest.raises(http.CloudError, match="ignored source paths"):
+        source_upload._count_git_ignored(str(wrapper), tmp_path, tmp_path, source_upload.Counter())
+
+
+@pytest.mark.parametrize("failure", ["source_open", "missing_flags"])
+def test_git_listing_error_survives_unavailable_archive_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    wrapper = tmp_path / "git-wrapper"
+    wrapper.write_text("#!/bin/sh\nprintf 'private/\\000'\nexit 128\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    if failure == "source_open":
+
+        def reject_source(_parent_fd: int, _relative: Path) -> int:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(source_upload, "_open_ignored_directory", reject_source)
+    else:
+        monkeypatch.delattr(source_upload.os, "O_NOFOLLOW")
+
+    counts, truncated, listing_stopped = source_upload._tally_ignored(
+        io.BytesIO(b"private/\0other.txt\0"), tmp_path, tmp_path
+    )
+    assert counts["git_ignored"] == 2
+    assert truncated
+    assert not listing_stopped
+    with pytest.raises(http.CloudError, match="ignored source paths"):
+        source_upload._count_git_ignored(str(wrapper), tmp_path, tmp_path, source_upload.Counter())
 
 
 def test_ignored_directory_counts_once_and_classifier_exclusions_are_not_double_counted(
