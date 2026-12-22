@@ -15,11 +15,16 @@ class _GatewayClient:
     _is_gateway_capture = True
 
     def __init__(
-        self, result: dict[str, Any] | None = None, error: Exception | None = None
+        self,
+        result: dict[str, Any] | None = None,
+        error: Exception | None = None,
+        by_execution: dict[str, dict[str, Any] | Exception] | None = None,
     ) -> None:
         self._result = result
         self._error = error
+        self._by_execution = by_execution or {}
         self.calls: list[dict[str, Any]] = []
+        self.resolved: list[str] = []
 
     async def websocket_probe(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.calls.append(payload)
@@ -27,6 +32,13 @@ class _GatewayClient:
             raise self._error
         assert self._result is not None
         return self._result
+
+    async def get_by_execution(self, execution_id: str) -> dict[str, Any] | None:
+        self.resolved.append(execution_id)
+        found = self._by_execution.get(execution_id)
+        if isinstance(found, Exception):
+            raise found
+        return found
 
 
 class _CaidoClient:
@@ -117,3 +129,65 @@ async def test_websocket_probe_reports_a_refused_frame_as_a_tool_error() -> None
     )
     assert result["success"] is False
     assert "probe_frame_holds_a_real_credential" in result["error"]
+
+
+async def test_websocket_probe_resolves_its_own_capture_id() -> None:
+    # Several probes can share one URL, so execution_id alone does not let a caller pick the
+    # right capture back out of list_requests - capture_id does.
+    client = _GatewayClient(
+        result={
+            "status": 101,
+            "accepted": True,
+            "execution_id": "ex-probe.v1-tc-one",
+            "server_frames": [],
+        },
+        by_execution={"ex-probe.v1-tc-one": {"capture_id": "gw-abc123"}},
+    )
+    ctx = _ctx({"caido_client": client})
+    result = json.loads(
+        await tools.websocket_probe.on_invoke_tool(
+            ctx, json.dumps({"url": "wss://target.invalid/ws", "frames": []})
+        )
+    )
+    assert client.resolved == ["ex-probe.v1-tc-one"]
+    assert result["capture_id"] == "gw-abc123"
+
+
+async def test_websocket_probe_omits_capture_id_when_not_yet_indexed() -> None:
+    client = _GatewayClient(
+        result={
+            "status": 101,
+            "accepted": True,
+            "execution_id": "ex-probe.v1-tc-two",
+            "server_frames": [],
+        },
+        by_execution={"ex-probe.v1-tc-two": None},
+    )
+    ctx = _ctx({"caido_client": client})
+    result = json.loads(
+        await tools.websocket_probe.on_invoke_tool(
+            ctx, json.dumps({"url": "wss://target.invalid/ws", "frames": []})
+        )
+    )
+    assert result["success"] is True
+    assert "capture_id" not in result
+
+
+async def test_websocket_probe_still_succeeds_when_resolving_the_capture_id_fails() -> None:
+    client = _GatewayClient(
+        result={
+            "status": 101,
+            "accepted": True,
+            "execution_id": "ex-probe.v1-tc-three",
+            "server_frames": [],
+        },
+        by_execution={"ex-probe.v1-tc-three": RuntimeError("gateway unavailable")},
+    )
+    ctx = _ctx({"caido_client": client})
+    result = json.loads(
+        await tools.websocket_probe.on_invoke_tool(
+            ctx, json.dumps({"url": "wss://target.invalid/ws", "frames": []})
+        )
+    )
+    assert result["success"] is True
+    assert "capture_id" not in result

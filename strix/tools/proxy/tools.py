@@ -591,9 +591,10 @@ async def websocket_probe(
     Every frame the target sends back is redacted the same way a stored capture would be before
     it is returned here - a credential-shaped value in the response is masked, never raw.
 
-    The resulting handshake and frames are also captured through the gateway's ordinary pipeline:
-    use the returned ``execution_id`` with ``list_requests``/``view_request`` to look up the full
-    capture afterward.
+    The resulting handshake and frames are also captured through the gateway's ordinary pipeline;
+    the result's ``capture_id``, when resolved, names that capture for ``view_request`` - several
+    probes can share one URL, so ``execution_id`` alone is not enough to pick the right one back
+    out of ``list_requests``.
 
     This tool has no Caido equivalent: Caido's replay and sitemap model has no WebSocket upgrade
     or frame-exchange primitive, so it only works under Recon's gateway-contained egress.
@@ -615,6 +616,19 @@ async def websocket_probe(
         result = await probe({"url": url, "origin": origin, "frames": frames})
     except Exception as exc:  # noqa: BLE001
         return _err("websocket_probe", exc)
+    execution_id = result.get("execution_id")
+    resolve = getattr(client, "get_by_execution", None)
+    if isinstance(execution_id, str) and execution_id and callable(resolve):
+        # Best-effort: the capture may not be indexed yet, or this gateway client may be a fake
+        # in a test that never implements it - either way, the probe itself already succeeded,
+        # and a caller can still fall back to execution_id against list_requests.
+        try:
+            rec = await resolve(execution_id)
+        except Exception:  # noqa: BLE001
+            rec = None
+        capture_id = rec.get("capture_id") if isinstance(rec, dict) else None
+        if isinstance(capture_id, str) and capture_id:
+            result = {**result, "capture_id": capture_id}
     return json.dumps({"success": True, **result}, ensure_ascii=False, default=str)
 
 
