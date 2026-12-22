@@ -567,7 +567,10 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
-@function_tool(timeout=25)
+_CAPTURE_ID_LOOKUP_TIMEOUT = 5.0
+
+
+@function_tool(timeout=30)
 async def websocket_probe(
     ctx: RunContextWrapper,
     url: str,
@@ -621,9 +624,13 @@ async def websocket_probe(
     if isinstance(execution_id, str) and execution_id and callable(resolve):
         # Best-effort: the capture may not be indexed yet, or this gateway client may be a fake
         # in a test that never implements it - either way, the probe itself already succeeded,
-        # and a caller can still fall back to execution_id against list_requests.
+        # and a caller can still fall back to execution_id against list_requests. Bounded by its
+        # own deadline, comfortably inside this tool's overall timeout, so a slow lookup raises a
+        # plain, catchable TimeoutError here rather than letting the tool's OWN outer timeout fire
+        # first - that would cancel this coroutine (CancelledError, not an Exception) and discard
+        # the probe's already-successful result along with it.
         try:
-            rec = await resolve(execution_id)
+            rec = await asyncio.wait_for(resolve(execution_id), timeout=_CAPTURE_ID_LOOKUP_TIMEOUT)
         except Exception:  # noqa: BLE001
             rec = None
         capture_id = rec.get("capture_id") if isinstance(rec, dict) else None

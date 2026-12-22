@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -19,10 +20,12 @@ class _GatewayClient:
         result: dict[str, Any] | None = None,
         error: Exception | None = None,
         by_execution: dict[str, dict[str, Any] | Exception] | None = None,
+        resolve_delay: float = 0.0,
     ) -> None:
         self._result = result
         self._error = error
         self._by_execution = by_execution or {}
+        self._resolve_delay = resolve_delay
         self.calls: list[dict[str, Any]] = []
         self.resolved: list[str] = []
 
@@ -35,6 +38,8 @@ class _GatewayClient:
 
     async def get_by_execution(self, execution_id: str) -> dict[str, Any] | None:
         self.resolved.append(execution_id)
+        if self._resolve_delay:
+            await asyncio.sleep(self._resolve_delay)
         found = self._by_execution.get(execution_id)
         if isinstance(found, Exception):
             raise found
@@ -182,6 +187,31 @@ async def test_websocket_probe_still_succeeds_when_resolving_the_capture_id_fail
             "server_frames": [],
         },
         by_execution={"ex-probe.v1-tc-three": RuntimeError("gateway unavailable")},
+    )
+    ctx = _ctx({"caido_client": client})
+    result = json.loads(
+        await tools.websocket_probe.on_invoke_tool(
+            ctx, json.dumps({"url": "wss://target.invalid/ws", "frames": []})
+        )
+    )
+    assert result["success"] is True
+    assert "capture_id" not in result
+
+
+async def test_websocket_probe_bounds_a_slow_capture_id_lookup(monkeypatch) -> None:
+    # The gateway's own probe and lookup calls can each run close to this tool's overall
+    # timeout; the lookup has to lose that race on its own terms (a plain, catchable
+    # TimeoutError) well before the tool's outer timeout could fire and discard the probe's
+    # already-successful result along with it.
+    monkeypatch.setattr(tools, "_CAPTURE_ID_LOOKUP_TIMEOUT", 0.01)
+    client = _GatewayClient(
+        result={
+            "status": 101,
+            "accepted": True,
+            "execution_id": "ex-probe.v1-tc-slow",
+            "server_frames": [],
+        },
+        resolve_delay=1.0,
     )
     ctx = _ctx({"caido_client": client})
     result = json.loads(
