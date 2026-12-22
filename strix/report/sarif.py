@@ -760,9 +760,10 @@ def _build_coverage_result(
         # ledger's own enum stays available under its own name.
         properties = result["properties"]["strix"]
         properties["coverage_kind"] = "route_discovery"
-        properties["ledger_outcome"] = str(
-            entry.get("ledger_outcome") or properties["coverage_outcome"]
-        )
+        if entry.get("ledger_row", True):
+            properties["ledger_outcome"] = str(
+                entry.get("ledger_outcome") or properties["coverage_outcome"]
+            )
         properties["coverage_outcome"] = _DISCOVERY_OUTCOME_TO_PROPERTY.get(
             str(entry.get("outcome", "")), "discovery_bookkeeping"
         )
@@ -809,10 +810,21 @@ def _append_coverage(
     _append_derived_discovery(coverage, rules_by_id, rule_index_by_id, results)
 
 
+def _target_name(value: Any) -> str:
+    """A stored target as a name, or empty when the record does not name one.
+
+    ``str()`` turns a stored ``null`` into ``"None"``, which is a non-empty string and so
+    passes every ``if not target`` guard below it. The record then reads as naming a target
+    called None: the derived pass exports a gap against it, and a validated row reads as
+    settled for it. Only a non-empty string is a name.
+    """
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _discovery_states(coverage: dict[str, Any]) -> dict[str, dict[str, Any]]:
     states = coverage.get("discovery")
     return {
-        str(state.get("target", "")): state
+        _target_name(state.get("target")): state
         for state in (states if isinstance(states, list) else [])
         if isinstance(state, dict)
     }
@@ -829,7 +841,7 @@ def _validated_discovery_row(
     recorded. The ledger's own outcome stays available under ``ledger_outcome``.
     """
     payload = entry.get("discovery")
-    target = str(payload.get("target", "")).strip() if isinstance(payload, dict) else ""
+    target = _target_name(payload.get("target")) if isinstance(payload, dict) else ""
     if not target:
         # A record naming no target supports no claim about any target's route
         # coverage, so it cannot be the one discovery row that reads as settled.
@@ -893,14 +905,14 @@ def _append_derived_discovery(
     if not isinstance(states, list):
         return
     recorded = {
-        str(entry["discovery"].get("target", ""))
+        _target_name(entry["discovery"].get("target"))
         for entry in (entries if isinstance(entries, list) else [])
         if isinstance(entry, dict) and isinstance(entry.get("discovery"), dict)
     }
     for state in states:
         if not isinstance(state, dict):
             continue
-        target = str(state.get("target", "")).strip()
+        target = _target_name(state.get("target"))
         if not target or target in recorded or state.get("status") == DISCOVERY_COMPLETE:
             continue
         rule_id, rule_index = _ensure_coverage_rule(
@@ -919,6 +931,11 @@ def _append_derived_discovery(
                     "evidence": str(state.get("detail", "")),
                     "discovery": state,
                     "source": "runtime",
+                    # This result exists because the ledger holds no row for the
+                    # target, so it carries no ledger outcome to report. Naming one
+                    # would assert a row that ``list_coverage`` cannot return, and
+                    # the completion gate reads that query.
+                    "ledger_row": False,
                 },
             )
         )
