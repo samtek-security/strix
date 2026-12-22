@@ -491,6 +491,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     engagement_id: str = "",
     authority_token_path: str = "",
     authority_url: str = "",
+    gateway_purpose: str = "",
 ) -> tuple[Any, Any]:
     """Own-netns contained backend (P0-2, opt-in via RECON_CONTAINED_EGRESS).
 
@@ -501,6 +502,12 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     The agent's proxy env is the gateway's deterministic name (set in session_manager). If the
     gateway never becomes ready this raises before the agent is created - the agent is never brought
     up with a broken/absent boundary.
+
+    gateway_purpose, when set, is stamped onto the gateway container as its own recon.purpose
+    label - distinct from the identity labels (recon.scan_id, recon.engagement_id), which a
+    short-lived caller such as a reachability preflight shares with the engagement's own lasting
+    gateway. A caller that never keeps its gateway past one check should pass this so anything
+    outside strix that discovers gateways by label can tell the two apart.
     """
     import stat as _stat
 
@@ -704,6 +711,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         "recon.created_at": str(now),
         "recon.ttl_deadline": str(now + _sandbox_ttl_sec()),
         "recon.heartbeat_path": heartbeat_path or "",
+        "recon.purpose": gateway_purpose or "",
     }
     volumes = {ca_name: {"bind": "/ca", "mode": "rw"}}
     token_mount = _REPORTER_TOKEN_MOUNT
