@@ -35,7 +35,7 @@ from strix.runtime.deferred_session import DeferredSandboxClient, DeferredSandbo
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from agents.sandbox.session import BaseSandboxSession
 
@@ -43,6 +43,13 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+class SessionNotCurrentError(RuntimeError):
+    """``create_or_reuse``'s own ``is_current`` guard refused, or itself raised, before this
+    caller's session was created or handed back. Nothing was created, started or handed out:
+    no sandbox, no heartbeat, no cache entry - there is nothing for the caller to clean up.
+    """
 
 
 # In-container Caido sidecar port (matches the image's caido-cli bind).
@@ -499,7 +506,93 @@ def _engagement_kwargs(backend: Any, engagement_id: str) -> dict[str, str]:
     return {"engagement_id": engagement_id} if takes_it else {}
 
 
-async def create_or_reuse(  # noqa: PLR0915
+# One lock per scan_id, held across the whole check-cache/bring-up/cache-write sequence below
+# (recon#4803, round 3's own finding): two genuinely concurrent attempts can both miss the cache
+# before the long `_bring_up()` await, then each write its own bundle, the second silently
+# orphaning the first's container AND its heartbeat (nothing is left to ever stop it, since
+# create_or_reuse's own cache no longer names it). A lock serializes them instead of comparing
+# anything after the fact - the second attempt simply waits, then gets the first's cached bundle
+# through the ordinary reuse path, never starting a second sandbox at all.
+_CREATION_LOCKS: dict[str, asyncio.Lock] = {}
+# Reference count of callers currently holding or waiting on each scan_id's lock. A lock is only
+# ever dropped from _CREATION_LOCKS once this reaches zero, so a caller already waiting to
+# acquire it never has it swapped out from under it for a fresh, independent Lock object that a
+# concurrent fourth caller could then acquire at the same time - that would silently reopen the
+# exact race the lock exists to close. Without this a long-running worker's dict would otherwise
+# grow by one entry per distinct scan_id it ever created a session for, never shrinking.
+_CREATION_LOCK_WAITERS: dict[str, int] = {}
+
+
+def _creation_lock(scan_id: str) -> asyncio.Lock:
+    lock = _CREATION_LOCKS.get(scan_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CREATION_LOCKS[scan_id] = lock
+    return lock
+
+
+def _passes_guard(is_current: Callable[[], bool] | None, caller: str, scan_id: str) -> bool:
+    """``True`` when ``is_current`` is absent or says this caller still may act.
+
+    Fails CLOSED: a guard that itself raises is treated exactly like one that returned
+    ``False`` - this caller could not confirm it is still current, so it must not act as if it
+    were. Without this, an exception from the guard would propagate out of ``cleanup`` /
+    ``set_heartbeat_alive`` entirely, and a caller that only wraps the ``await`` in a
+    best-effort shield (catching the exception and treating the call as settled with no result)
+    could then misread "unconfirmed" as "succeeded."
+    """
+    if is_current is None:
+        return True
+    try:
+        if is_current():
+            return True
+    except Exception:  # noqa: BLE001 - treated as a refusal, not a failure, below
+        logger.warning(
+            "%s(%s): is_current raised; treating as not current", caller, scan_id, exc_info=True
+        )
+        return False
+    logger.info("%s(%s): guard refused", caller, scan_id)
+    return False
+
+
+def _require_current(is_current: Callable[[], bool] | None, caller: str, scan_id: str) -> None:
+    """Raise :class:`SessionNotCurrentError` unless ``is_current`` is absent or passes.
+
+    Unlike the ``scan_id in _SESSION_CACHE`` short-circuit ``cleanup``/``set_heartbeat_alive``
+    apply around :func:`_passes_guard` (nothing cached means nothing to protect), this check is
+    unconditional: :func:`create_or_reuse` asks it both before creating a brand new session AND
+    before handing back a reused one, and a stale caller creating a new resource is exactly the
+    case with nothing cached yet to exempt it.
+    """
+    if not _passes_guard(is_current, caller, scan_id):
+        raise SessionNotCurrentError(
+            f"{caller}({scan_id}): is_current refused; nothing was created or handed back"
+        )
+
+
+@contextlib.asynccontextmanager
+async def held_creation_lock(scan_id: str) -> AsyncIterator[None]:
+    """Hold ``scan_id``'s creation lock, reference-counted (see :func:`_creation_lock`).
+
+    :func:`create_or_reuse` holds it across its own check-cache/bring-up/cache-write sequence;
+    :func:`cleanup` and :func:`claim_heartbeat` hold it across checking their own ``is_current``
+    guard and acting, so a destructive or state-changing decision is never made from a cache read
+    a concurrent creation or teardown could already have invalidated.
+    """
+    _CREATION_LOCK_WAITERS[scan_id] = _CREATION_LOCK_WAITERS.get(scan_id, 0) + 1
+    try:
+        async with _creation_lock(scan_id):
+            yield
+    finally:
+        remaining = _CREATION_LOCK_WAITERS.get(scan_id, 1) - 1
+        if remaining <= 0:
+            _CREATION_LOCK_WAITERS.pop(scan_id, None)
+            _CREATION_LOCKS.pop(scan_id, None)
+        else:
+            _CREATION_LOCK_WAITERS[scan_id] = remaining
+
+
+async def create_or_reuse(
     scan_id: str,
     *,
     image: str,
@@ -509,12 +602,82 @@ async def create_or_reuse(  # noqa: PLR0915
     defer: bool = False,
     extra_env: dict[str, str] | None = None,
     heartbeat_path: str = "",
+    heartbeat_factory: Callable[[str], Any] | None = None,
+    heartbeat_alive: Callable[[], bool] | None = None,
+    is_current: Callable[[], bool] | None = None,
     gateway_spec_path: str = "",
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
     engagement_id: str = "",
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
+
+    Serializes on ``scan_id`` (see :func:`held_creation_lock`): a second, concurrent call for the
+    same ``scan_id`` waits for this one to finish instead of racing it to create its own sandbox.
+
+    ``heartbeat_factory`` (recon#4803), given, makes this function the sandbox's one and only
+    heartbeat owner: an existing, still-live cached heartbeat is reused as is; otherwise the
+    factory is called, under this same lock, with the path to reuse (the cached session's own, if
+    one is cached but its heartbeat has stopped) or ``""`` (a brand new session - the factory
+    picks its own fresh path), and the result is started and recorded. Two attempts that both
+    miss the cache can no longer each start their own heartbeat before either reaches this lock,
+    because the heartbeat is never started outside it. Omitted (``None``, the default):
+    unchanged from every caller before this parameter existed - ``heartbeat_path`` alone still
+    reaches the backend's own configuration, and nothing in this module touches any heartbeat
+    object.
+
+    ``is_current``, given, is checked under this SAME lock acquisition - before creating a brand
+    new session, and before handing back a reused one - and ``heartbeat_alive`` is installed as
+    the heartbeat's own liveness callback before this function ever releases that lock and
+    returns. A refusal, or the guard itself raising, raises :class:`SessionNotCurrentError`
+    instead of creating or handing back anything: no sandbox, no heartbeat, no cache entry.
+
+    There is no separate claim step after this function returns. A caller that captured a
+    bundle from an earlier call, before ownership existed as a concept, then made a SEPARATE,
+    later call to confirm it, had a real gap between those two lock acquisitions where a
+    concurrent cleanup - or a replacement session - could invalidate what the first call still
+    thought it held. ``is_current`` omitted (``None``, the default): unconditional, unchanged
+    from every caller before this guard existed.
+    """
+    async with held_creation_lock(scan_id):
+        return await _create_or_reuse_locked(
+            scan_id,
+            image=image,
+            local_sources=local_sources,
+            extra_files=extra_files,
+            status_sink=status_sink,
+            defer=defer,
+            extra_env=extra_env,
+            heartbeat_path=heartbeat_path,
+            heartbeat_factory=heartbeat_factory,
+            heartbeat_alive=heartbeat_alive,
+            is_current=is_current,
+            gateway_spec_path=gateway_spec_path,
+            gateway_spec_json=gateway_spec_json,
+            gateway_target_ports=gateway_target_ports,
+            engagement_id=engagement_id,
+        )
+
+
+async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
+    scan_id: str,
+    *,
+    image: str,
+    local_sources: list[dict[str, Any]],
+    extra_files: list[dict[str, Any]] | Awaitable[list[dict[str, Any]] | None] | None = None,
+    status_sink: StatusSink | None = None,
+    defer: bool = False,
+    extra_env: dict[str, str] | None = None,
+    heartbeat_path: str = "",
+    heartbeat_factory: Callable[[str], Any] | None = None,
+    heartbeat_alive: Callable[[], bool] | None = None,
+    is_current: Callable[[], bool] | None = None,
+    gateway_spec_path: str = "",
+    gateway_spec_json: str = "",
+    gateway_target_ports: tuple[int, ...] = (),
+    engagement_id: str = "",
+) -> dict[str, Any]:
+    """The actual body of :func:`create_or_reuse`, run under its per-scan_id lock.
 
     Each ``local_sources`` entry exposes its host ``source_path`` at
     ``/workspace/<workspace_subdir>`` inside the container: copied in, or
@@ -543,6 +706,19 @@ async def create_or_reuse(  # noqa: PLR0915
         if status_sink is not None:
             status_sink(phase)
 
+    def ensure_heartbeat(path_hint: str) -> Any:
+        """A live heartbeat for this sandbox, started if ``heartbeat_factory`` had to build one.
+
+        ``path_hint`` is the path to reuse (an existing, now-stopped heartbeat's own file) or
+        ``""`` to ask the factory for a brand new one. Called only under this function's own
+        per-scan lock, so two attempts that both reach here concurrently can never each start
+        their own.
+        """
+        assert heartbeat_factory is not None  # only called when one was given
+        hb = heartbeat_factory(path_hint)
+        hb.start(f"heartbeat-{scan_id}")
+        return hb
+
     normalized_ports = _normalize_gateway_target_ports(gateway_target_ports)
     backend_name = effective_backend_name(load_settings().runtime.backend)
     fingerprint = _compute_gateway_policy_fingerprint(
@@ -567,8 +743,24 @@ async def create_or_reuse(  # noqa: PLR0915
                 f"{cached.get('_engagement_id', '')!r} but caller supplied {engagement_id!r}; "
                 "tear down the session first"
             )
+        # Checked before this attempt is handed anything, still under this same lock: nothing
+        # released it since the fingerprint/engagement checks above, so there is no window for a
+        # concurrent cleanup or a replacement session to invalidate what this call is about to
+        # read. A refusal here must still leave the session exactly as it is for whoever does
+        # own it - raising is the only safe response, never reusing or touching its heartbeat.
+        _require_current(is_current, "create_or_reuse", scan_id)
+        if heartbeat_factory is not None:
+            existing_heartbeat = cached.get("_heartbeat")
+            if existing_heartbeat is None or existing_heartbeat.stopped:
+                cached["_heartbeat"] = ensure_heartbeat(cached.get("_heartbeat_path") or "")
+                cached["_heartbeat_path"] = str(cached["_heartbeat"].path)
+            cached["_heartbeat"].alive = heartbeat_alive
         logger.info("Reusing existing sandbox session for scan %s", scan_id)
         return cached
+
+    # A brand new session: checked before anything at all is created, under this same lock, so
+    # a stale caller can never bring up a sandbox nobody will ever be able to claim or tear down.
+    _require_current(is_current, "create_or_reuse", scan_id)
 
     is_k8s = backend_name in _K8S_BACKENDS
     contained = _truthy_env("RECON_CONTAINED_EGRESS") or backend_name in _CONTAINED_BACKENDS
@@ -632,6 +824,21 @@ async def create_or_reuse(  # noqa: PLR0915
         backend_name,
         image,
     )
+
+    # A brand new session: this is the only attempt that can possibly be creating one right now
+    # (the per-scan lock), so its heartbeat is started here, under that same lock, rather than by
+    # whichever caller happened to reach this function first outside it. Started only now, after
+    # every synchronous setup step above that could still raise has already succeeded, so a
+    # rejected or invalid call never leaves a thread behind that nothing will ever stop.
+    new_heartbeat = ensure_heartbeat("") if heartbeat_factory is not None else None
+    if new_heartbeat is not None:
+        heartbeat_path = str(new_heartbeat.path)
+        # Left at its constructor default (always considered alive) through the whole bring-up
+        # below, deliberately: heartbeat_alive is the AGENT's own progress watchdog, and there is
+        # no agent running yet to make any progress during setup. Installing it this early could
+        # make a merely slow bring-up, or its own failure-path discard, look stalled and get
+        # reaped. It is only ever installed once bring-up has actually succeeded, right before
+        # the bundle is published below.
 
     async def _bring_up() -> tuple[Any, Any]:
         report("Starting sandbox container")
@@ -706,12 +913,18 @@ async def create_or_reuse(  # noqa: PLR0915
             "_gateway_policy_fingerprint": fingerprint,
             "_engagement_id": engagement_id,
             "_heartbeat_path": heartbeat_path,
+            "_heartbeat": new_heartbeat,
         }
         _SESSION_CACHE[scan_id] = bundle
         logger.info("Sandbox session for scan %s deferred and cached", scan_id)
         return bundle
 
-    client, session = await _bring_up()
+    try:
+        client, session = await _bring_up()
+    except BaseException:
+        if new_heartbeat is not None:
+            _stop_heartbeat_eventually(new_heartbeat, scan_id)
+        raise
     caido_client: Any
     # Until the bundle is cached nothing else can tear this sandbox down, so a
     # failed or cancelled proxy setup discards it here.
@@ -729,9 +942,31 @@ async def create_or_reuse(  # noqa: PLR0915
     except BaseException:
         discard = asyncio.ensure_future(_discard_session(client, session))
         _track_discard(scan_id, discard)
+        if new_heartbeat is not None:
+            _stop_heartbeat_eventually(new_heartbeat, scan_id)
         with contextlib.suppress(BaseException):
             await asyncio.shield(discard)
         raise
+
+    # Re-checked here, right before publishing - never earlier: the external lease authority
+    # can change its mind during the real, genuinely slow work above (_bring_up, the proxy
+    # setup), and the per-scan lock only ever protects against a concurrent LOCAL caller, never
+    # against that authority itself. A refusal or raise here discards everything just
+    # provisioned through the exact same path a failed proxy setup already uses, so a stale
+    # attempt never publishes a sandbox nobody will ever be able to claim or tear down. Any
+    # window after this point is covered by cleanup's and set_heartbeat_alive's own guards.
+    try:
+        _require_current(is_current, "create_or_reuse", scan_id)
+    except BaseException:
+        discard = asyncio.ensure_future(_discard_session(client, session))
+        _track_discard(scan_id, discard)
+        if new_heartbeat is not None:
+            _stop_heartbeat_eventually(new_heartbeat, scan_id)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(discard)
+        raise
+    if new_heartbeat is not None:
+        new_heartbeat.alive = heartbeat_alive
 
     bundle = {
         "client": client,
@@ -740,6 +975,7 @@ async def create_or_reuse(  # noqa: PLR0915
         "_gateway_policy_fingerprint": fingerprint,
         "_engagement_id": engagement_id,
         "_heartbeat_path": heartbeat_path,
+        "_heartbeat": new_heartbeat,
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
@@ -767,6 +1003,28 @@ def _track_discard(scan_id: str, task: asyncio.Task[None]) -> None:
 def pending_discards(scan_id: str) -> set[asyncio.Task[None]]:
     """The teardowns still running for ``scan_id``."""
     return set(_DISCARD_TASKS.get(scan_id, ()))
+
+
+_HEARTBEAT_STOPS: set[asyncio.Task[None]] = set()
+
+
+def _stop_heartbeat_eventually(heartbeat: Any, scan_id: str) -> None:
+    """Stop ``heartbeat`` once any sandbox teardown still running for ``scan_id`` has finished.
+
+    A cancelled or failed bring-up this function itself started the heartbeat for leaves a
+    discard running (see :func:`_create_or_discard` / :func:`_discard_session`); until that
+    finishes the boundary is still in use, so the heartbeat must keep looking live to the reaper.
+    """
+    pending = pending_discards(scan_id)
+
+    async def _stop() -> None:
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        await heartbeat.stop()
+
+    task = asyncio.get_running_loop().create_task(_stop(), name="heartbeat-stop")
+    _HEARTBEAT_STOPS.add(task)
+    task.add_done_callback(_HEARTBEAT_STOPS.discard)
 
 
 async def _create_or_discard(scan_id: str, create: Awaitable[tuple[Any, Any]]) -> tuple[Any, Any]:
@@ -923,18 +1181,63 @@ async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> byte
     return joined + b"\n" if joined else b""
 
 
-async def cleanup(scan_id: str) -> None:
+async def set_heartbeat_alive(
+    scan_id: str,
+    heartbeat: Any,
+    alive: Callable[[], bool] | None,
+    *,
+    is_current: Callable[[], bool] | None = None,
+) -> bool:
+    """Set ``heartbeat.alive``, unless ``is_current`` says this caller no longer may.
+
+    There is exactly one heartbeat per sandbox (see :func:`create_or_reuse`'s own
+    ``heartbeat_factory``), so a stale attempt that still holds a reference to it is holding the
+    SAME object a current attempt also reads - overwriting its liveness callback with a stale
+    attempt's own (or clearing it to retain a sandbox the stale attempt no longer owns) would
+    silently take over or disable the real owner's own stall detection, even though the object
+    itself was never duplicated. Checked under the same per-scan lock :func:`create_or_reuse` and
+    :func:`cleanup` use, right before acting, and only when a real session is cached under
+    ``scan_id`` - nothing to protect means nothing to refuse. ``is_current`` omitted (``None``,
+    the default): unconditional, matching every caller before this guard existed.
+    """
+    async with held_creation_lock(scan_id):
+        guarded = scan_id in _SESSION_CACHE
+        if guarded and not _passes_guard(is_current, "set_heartbeat_alive", scan_id):
+            return False
+        heartbeat.alive = alive
+        return True
+
+
+async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None) -> bool:  # noqa: PLR0912
     """Tear down ``scan_id``'s container and drop its cache entry.
 
     Best-effort: any error during ``client.delete`` is logged and
     swallowed. We never want a cleanup failure to prevent the next
     scan from starting; the worst case is a stranded container that
     the independent reaper removes at its TTL deadline.
+
+    ``is_current`` is checked under the same per-scan lock :func:`create_or_reuse` and
+    :func:`claim_heartbeat` use, right before the cache entry is evicted, so the decision is
+    never made from a read a concurrent creation could already have invalidated. Omitted
+    (``None``, the default): unconditional, matching every caller before this guard existed -
+    for a caller with no single attempt's currency to ask about, such as final engagement-level
+    teardown. This module never calls the recon control plane itself; a real guard is the
+    caller's own closure (see ``strix.core.runner``).
+
+    Returns ``True`` when this call actually tore the session down, or there was nothing cached
+    to tear down; ``False`` only when ``is_current`` refused it. An absent session is never
+    "someone else's" to refuse - the guard is only asked when there is something to protect.
     """
-    bundle = _SESSION_CACHE.pop(scan_id, None)
+    async with held_creation_lock(scan_id):
+        if scan_id not in _SESSION_CACHE:
+            logger.debug("cleanup(%s): no cached session", scan_id)
+            return True
+        if not _passes_guard(is_current, "cleanup", scan_id):
+            return False
+        bundle = _SESSION_CACHE.pop(scan_id, None)
     if bundle is None:
         logger.debug("cleanup(%s): no cached session", scan_id)
-        return
+        return True
 
     # Stopped last: until the sandbox is gone the reaper must keep seeing a live owner, or a retry
     # could reap, recreate and then have its new CA volume deleted by this teardown.
@@ -987,3 +1290,4 @@ async def cleanup(scan_id: str) -> None:
         if heartbeat is not None:
             with contextlib.suppress(Exception):
                 await heartbeat.stop()
+    return True

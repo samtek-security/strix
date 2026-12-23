@@ -498,8 +498,11 @@ async def test_a_later_phase_keeps_feeding_the_file_the_cached_sandbox_is_labell
     passed: dict[str, str] = {}
 
     async def _create_or_reuse(*_a: Any, **kw: Any) -> dict[str, Any]:
-        passed["path"] = kw["heartbeat_path"]
-        return {"client": object(), "session": object(), "caido_client": None}
+        cached = session_manager._SESSION_CACHE.get("scan-ph") or {}
+        hb = kw["heartbeat_factory"](cached.get("_heartbeat_path") or "")
+        hb.start("heartbeat-scan-ph")
+        passed["path"] = str(hb.path)
+        return {"client": object(), "session": object(), "caido_client": None, "_heartbeat": hb}
 
     async def _root(**_kwargs: Any) -> None:
         return None
@@ -766,7 +769,7 @@ async def test_every_keyword_the_runner_passes_is_one_create_or_reuse_accepts(
         engagement_id=ENG,
         heartbeat_alive=lambda: True,
     )
-    assert seen and seen[0]["engagement_id"] == ENG and "heartbeat_path" in seen[0]
+    assert seen and seen[0]["engagement_id"] == ENG and "heartbeat_factory" in seen[0]
 
 
 async def test_cleanup_keeps_the_heartbeat_until_the_sandbox_is_deleted(
@@ -839,8 +842,13 @@ async def test_a_cancelled_bring_up_keeps_the_heartbeat_until_its_teardown_ends(
 
     discard = asyncio.get_running_loop().create_task(_slow_discard())
 
-    async def _cancelled_creation(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def _cancelled_creation(*_a: Any, **kw: Any) -> dict[str, Any]:
+        hb = kw["heartbeat_factory"]("")
+        hb.start("heartbeat-scan-cx")
         session_manager._track_discard("scan-cx", discard)  # what _create_or_discard leaves behind
+        session_manager._stop_heartbeat_eventually(
+            hb, "scan-cx"
+        )  # what the real cancellation path does
         raise asyncio.CancelledError
 
     monkeypatch.setattr(session_manager, "create_or_reuse", _cancelled_creation)
@@ -1036,23 +1044,34 @@ async def test_a_cold_retry_leaves_the_old_attempts_heartbeat_readable(
     run_dir = tmp_path / "recon_runs" / "scan-cold"
     monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: run_dir)
     monkeypatch.setattr(runner, "runtime_state_dir", lambda d: d / ".state")
-    passed: dict[str, str] = {}
+    passed: dict[str, Any] = {}
 
     async def _create_or_reuse(*_a: Any, **kw: Any) -> dict[str, Any]:
-        passed["path"] = kw["heartbeat_path"]
-        return {"client": object(), "session": object(), "caido_client": None}
+        hb = kw["heartbeat_factory"]("")
+        hb.start("heartbeat-scan-cold")
+        passed["path"] = str(hb.path)
+        passed["heartbeat"] = hb
+        return {"client": object(), "session": object(), "caido_client": None, "_heartbeat": hb}
 
     async def _root(**_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(session_manager, "create_or_reuse", _create_or_reuse)
     monkeypatch.setattr(runner, "run_agent_loop", _root)
-    await runner.run_strix_scan(
-        scan_config={"targets": [], "scan_mode": "deep"},
-        scan_id="scan-cold",
-        image="img",
-        coordinator=runner.AgentCoordinator(),
-    )
+    try:
+        await runner.run_strix_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-cold",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+        )
+    finally:
+        # This fake's own real heartbeat thread is never stopped by anything else - cleanup is
+        # mocked too (see _wire_runner) - and left running it could re-touch the file below right
+        # as the test ages it, making the reaping assertion timing-dependent. Stop it ourselves,
+        # even if an assertion above raises first.
+        if "heartbeat" in passed:
+            await passed["heartbeat"].stop()
     heartbeat = Path(passed["path"])
     assert run_dir not in heartbeat.parents, "the heartbeat must not live in the run directory"
     assert heartbeat.exists()
@@ -1191,7 +1210,8 @@ async def test_pruning_follows_each_attempts_own_ttl_not_the_current_setting(
     within_margin = _beat("scan-recent", short, 5400)
     unlabelled = _beat("scan-odd", ".heartbeat-odd", 90 * day)
 
-    async def _refused(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def _refused(*_a: Any, **kw: Any) -> dict[str, Any]:
+        kw["heartbeat_factory"]("")  # the real create_or_reuse prunes before it ever fails
         raise RuntimeError("no sandbox")
 
     monkeypatch.setattr(session_manager, "create_or_reuse", _refused)

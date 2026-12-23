@@ -209,8 +209,13 @@ def _save_stop_artifacts() -> None:
         report_state.save_run_data(status="stopped")
 
 
-async def _cleanup_after_audit_failure(scan_id: str) -> None:
-    task = asyncio.create_task(session_manager.cleanup(scan_id))
+async def _cleanup_after_audit_failure(
+    scan_id: str, *, is_current: Callable[[], bool] | None = None
+) -> bool:
+    """Returns whatever ``session_manager.cleanup`` itself returned - see its own docstring -
+    or ``False`` if it never ran at all, so a caller deciding whether it may ALSO touch the
+    sandbox's shared heartbeat directly never does so on an unconfirmed outcome."""
+    task = asyncio.create_task(session_manager.cleanup(scan_id, is_current=is_current))
     while not task.done():
         try:
             await asyncio.shield(task)
@@ -219,9 +224,10 @@ async def _cleanup_after_audit_failure(scan_id: str) -> None:
         except Exception:  # noqa: BLE001 - preserve the audit failure
             break
     try:
-        await task
+        return await task
     except (Exception, asyncio.CancelledError):
         logger.exception("Sandbox cleanup failed after audit failure for scan %s", scan_id)
+        return False
 
 
 def _note_exit_reason(reason: str) -> None:
@@ -446,27 +452,6 @@ class _SandboxHeartbeat:
             await asyncio.to_thread(thread.join, self._JOIN_TIMEOUT_SEC)
 
 
-_HEARTBEAT_STOPS: set[asyncio.Task[None]] = set()
-
-
-def _stop_heartbeat_after_discards(heartbeat: _SandboxHeartbeat, scan_id: str) -> None:
-    """Stop ``heartbeat`` once any sandbox teardown still running for ``scan_id`` has finished.
-
-    A cancelled bring-up leaves the shielded creation running and discards it afterwards. Until that
-    delete ends the boundary is still in use, so it must keep looking live to the reaper.
-    """
-    pending = session_manager.pending_discards(scan_id)
-
-    async def _stop() -> None:
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        await heartbeat.stop()
-
-    task = asyncio.get_running_loop().create_task(_stop(), name="heartbeat-stop")
-    _HEARTBEAT_STOPS.add(task)
-    task.add_done_callback(_HEARTBEAT_STOPS.discard)
-
-
 async def _run_root_until_fatal(
     coordinator: AgentCoordinator, root_loop: Awaitable[RunResultBase | None], root_id: str
 ) -> RunResultBase | None:
@@ -573,8 +558,21 @@ async def _run_scan(
     tier_models: TierModels | None = None,
     finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
     stop_descendants_only: bool = False,
+    is_current: Callable[[], bool] | None = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
+
+    ``is_current`` (recon#4803) is forwarded to every call this run makes to
+    :func:`strix.runtime.session_manager.cleanup`: tearing down a session this run did not
+    necessarily create (a reused sandbox a different, genuinely concurrent attempt may still own)
+    is checked against it right before acting, under the same per-scan lock session creation
+    uses. This module never calls the recon control plane itself; the caller supplies its own
+    closure (typically asking the control plane's lease authority whether this attempt's own
+    identity is still current). Omitted (``None``, the default): unconditional, matching every
+    caller before this guard existed. The sandbox's own heartbeat needs no guard of its own: it
+    belongs to the sandbox, not to any one attempt - :func:`~strix.runtime.session_manager.
+    create_or_reuse` is the only place it is ever started, and :func:`~strix.runtime.
+    session_manager.cleanup`'s own guarded internal stop is the only place it is ever stopped.
 
     ``root_instructions_override`` adds root scan instructions to the rendered
     root prompt without replacing the system-verified scope block.
@@ -758,48 +756,57 @@ async def _run_scan(
 
     logger.info("Bringing up sandbox session for scan %s", scan_id)
     set_scan_phase("sandbox_init")
-    # Written before anything is created, so no container carries a path with no file. A later phase
-    # that reuses the cached sandbox keeps feeding the file its containers' labels already name.
-    cached = session_manager._SESSION_CACHE.get(scan_id) or {}
-    heartbeat: _SandboxHeartbeat | None = cached.get("_heartbeat")
-    if heartbeat is None or heartbeat.stopped:
-        started_heartbeat = True
+
+    def _build_heartbeat(existing_path: str) -> _SandboxHeartbeat:
+        """The sandbox's own heartbeat: reuse ``existing_path`` if one is named (a cached
+        session whose heartbeat has stopped), else a fresh one. Called by create_or_reuse itself,
+        under its own per-scan lock, so this is the only place a heartbeat is ever started -
+        there is exactly one per sandbox, never two different attempts' own (recon#4803)."""
+        if existing_path:
+            return _SandboxHeartbeat(Path(existing_path))
         _prune_heartbeats(heartbeat_dir(run_dir).parent)
-        heartbeat = _SandboxHeartbeat(
-            Path(cached["_heartbeat_path"])
-            if cached.get("_heartbeat_path")
-            else _attempt_heartbeat_path(heartbeat_dir(run_dir))
-        )
-    else:
-        started_heartbeat = False
-    # The active owner's liveness check stays in place until create_or_reuse has accepted this call:
-    # a call it rejects (another engagement, a changed gateway policy) must not swap the callback of
-    # the run that really owns the cached sandbox.
-    if started_heartbeat:
+        return _SandboxHeartbeat(_attempt_heartbeat_path(heartbeat_dir(run_dir)))
+
+    # is_current is checked by create_or_reuse itself, under its own lock, before it creates a
+    # new sandbox or hands back a reused one - never a separate claim step afterward. A refusal
+    # (or the guard raising) raises SessionNotCurrentError before anything is created, started or
+    # handed back: no sandbox, no heartbeat, no cache entry, nothing for this attempt to clean
+    # up. heartbeat_alive is installed on the real heartbeat before create_or_reuse ever
+    # releases that lock, so there is no window left for a concurrent cleanup, or a replacement
+    # session, to invalidate what this call thinks it still holds.
+    bundle = await session_manager.create_or_reuse(
+        scan_id,
+        image=image,
+        local_sources=local_sources or [],
+        extra_files=extra_files,
+        status_sink=status_sink,
+        gateway_spec_path=gateway_spec_path,
+        gateway_spec_json=gateway_spec_json,
+        gateway_target_ports=gateway_target_ports,
+        engagement_id=engagement_id,
+        heartbeat_factory=_build_heartbeat,
+        heartbeat_alive=heartbeat_alive,
+        is_current=is_current,
+        # Brokered credentials injected into the sandbox env, not the prompt (#34):
+        # {RECON_CRED_<role>: password} lands in the container Environment so the
+        # agent (and the header-auth authz probes) read the secret from env.
+        extra_env=scan_config.get("sandbox_env") or {},
+    )
+    heartbeat: _SandboxHeartbeat | None = bundle.get("_heartbeat")
+    # Whether this heartbeat is the one session_manager itself manages (it came back from a
+    # REAL create_or_reuse, under its own lock) - as opposed to a local fallback built below for
+    # a caller that replaced create_or_reuse with a stand-in never modelling heartbeat_factory at
+    # all (every existing test fixture that mocks it wholesale). Only a session-managed
+    # heartbeat can race a concurrent teardown; a fallback one cannot, because nothing else in
+    # the process could possibly be contending for it.
+    session_managed = heartbeat is not None
+    if heartbeat is None:
+        # No race to protect against here: a caller that replaces create_or_reuse this way is
+        # never genuinely concurrent, and never modelled is_current/heartbeat_alive either.
+        heartbeat = _build_heartbeat("")
         heartbeat.start(f"heartbeat-{scan_id}")
-    try:
-        bundle = await session_manager.create_or_reuse(
-            scan_id,
-            image=image,
-            local_sources=local_sources or [],
-            extra_files=extra_files,
-            status_sink=status_sink,
-            gateway_spec_path=gateway_spec_path,
-            gateway_spec_json=gateway_spec_json,
-            gateway_target_ports=gateway_target_ports,
-            engagement_id=engagement_id,
-            heartbeat_path=str(heartbeat.path),
-            # Brokered credentials injected into the sandbox env, not the prompt (#34):
-            # {RECON_CRED_<role>: password} lands in the container Environment so the
-            # agent (and the header-auth authz probes) read the secret from env.
-            extra_env=scan_config.get("sandbox_env") or {},
-        )
-    except BaseException:
-        if started_heartbeat:
-            _stop_heartbeat_after_discards(heartbeat, scan_id)
-        raise
-    heartbeat.alive = heartbeat_alive
-    bundle["_heartbeat"] = heartbeat
+        heartbeat.alive = heartbeat_alive
+        bundle["_heartbeat"] = heartbeat
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -1495,18 +1502,36 @@ async def _run_scan(
         released = False
 
         async def _release_sandbox() -> None:
-            """Drop this scan's sandbox from the session cache. Runs at most once."""
+            """Drop this scan's sandbox from the session cache - or, if ``is_current`` says this
+            attempt no longer may, leave it for whichever attempt actually owns it. Runs at most
+            once. session_manager.cleanup makes this decision itself, under its own per-scan
+            lock, including stopping the sandbox's own one heartbeat when it proceeds - the only
+            place that heartbeat is ever stopped (recon#4803): attempts never start or stop it
+            directly, so a stale attempt can never silently take the live one down with it.
+
+            When ``session_managed`` is false (every existing test fixture that replaces
+            session_manager.cleanup with a stand-in never touching a real heartbeat), also stops
+            this run's own LOCAL heartbeat reference directly, unconditionally - nothing else in
+            the process could possibly be contending for it. A session-managed heartbeat is
+            NEVER stopped directly here, even when cleanup's own return looks like success: two
+            attempts tearing down concurrently can each see "nothing cached" and each read that
+            as success, racing the first attempt's own still-running container delete. Only
+            cleanup's own internal stop, which runs after that delete settles, may ever touch a
+            session-managed heartbeat.
+            """
             nonlocal released
             if released:
                 return
             released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
-            await _guarded_await(
-                _cleanup_after_audit_failure(scan_id)
+            cleaned_up = await _guarded_await(
+                _cleanup_after_audit_failure(scan_id, is_current=is_current)
                 if audit_failed
-                else session_manager.cleanup(scan_id),
+                else session_manager.cleanup(scan_id, is_current=is_current),
                 bounded=False,
             )
+            if not session_managed and cleaned_up is not False:
+                await _guarded_await(heartbeat.stop(), bounded=False)
 
         # Report artifacts first: they need nothing from the sandbox, and writing them before
         # the release keeps the release and the heartbeat as the last decisions teardown makes.
@@ -1518,17 +1543,25 @@ async def _run_scan(
         # here rather than earlier, so a step interrupted anywhere above still releases it.
         if cleanup_on_exit or scan_abnormal:
             await _release_sandbox()
-            # Last, so the sandbox looks live to the reaper through coverage and teardown.
-            await _guarded_await(heartbeat.stop(), bounded=False)
         else:
-            heartbeat.alive = None
+            # Retaining the sandbox for a later phase: guarded exactly like installing the
+            # callback was - a stale attempt's own retain-without-release must not clear the
+            # real owner's liveness callback on the one heartbeat they share. Routed through the
+            # same teardown guard as every other step here, so a cancellation while this await is
+            # still contending for the lock still reaches teardown_logging and the
+            # scan_abnormal/not-released fallback release below, instead of skipping them.
+            await _guarded_await(
+                session_manager.set_heartbeat_alive(
+                    scan_id, heartbeat, None, is_current=is_current
+                ),
+                bounded=False,
+            )
         logger.info("Strix scan %s done", scan_id)
         _guarded_call(teardown_logging)
         if scan_abnormal and not released:
             # Only the two callbacks above can get here: one of them was interrupted after the
             # decision, and a failed phase's sandbox must not stay cached for a retry.
             await _release_sandbox()
-            await _guarded_await(heartbeat.stop(), bounded=False)
 
         # The scan body's own exception is already unwinding and stays primary. A
         # teardown-originated one is raised here instead, scrubbed like a scan failure when it
@@ -1805,6 +1838,7 @@ async def run_recon_scan(
     tier_models: TierModels | None = None,
     finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
     stop_descendants_only: bool = False,
+    is_current: Callable[[], bool] | None = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1858,6 +1892,10 @@ async def run_recon_scan(
     refuses too. Unset, ``agent_finish`` is unchanged.
     ``stop_descendants_only`` makes ``stop_agent`` refuse a target that is not the caller's own
     descendant, so a specialist cannot end a sibling's or an ancestor's work.
+    ``is_current`` is documented on :func:`_run_scan`: Recon passes a closure asking the control
+    plane's lease authority whether this attempt's own identity is still current, so a
+    destructive or state-changing decision about a session a genuinely concurrent attempt might
+    still own is never made on timing alone.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1903,4 +1941,5 @@ async def run_recon_scan(
         tier_models=tier_models,
         finish_precheck=finish_precheck,
         stop_descendants_only=stop_descendants_only,
+        is_current=is_current,
     )
