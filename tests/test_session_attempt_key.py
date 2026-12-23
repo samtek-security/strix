@@ -15,15 +15,18 @@ if TYPE_CHECKING:
 
 
 # Two genuinely concurrent attempts of the SAME scan (recon#4803: a heartbeat-timed-out activity
-# overlapping its own retry) must never let one tear down, or silently take over, the other's
-# cached sandbox session or its shared heartbeat. session_manager does not try to tell the two
-# apart by identity - four review rounds on an identity-keyed design found it kept colliding with
-# the ordinary, legitimate case of a later PHASE of the same scan reusing and eventually tearing
-# down the same session. Instead, every destructive or state-changing operation (cleanup,
-# claiming or releasing the heartbeat) takes an optional ``is_current`` guard, checked under the
-# per-scan lock right before acting. This module never calls the recon control plane itself; the
-# guard is the caller's own closure. These tests exercise session_manager's own half: the guard
-# is honored, the lock serializes creation, and an absent guard stays fully unconditional.
+# overlapping its own retry) must never let one tear down the other's cached sandbox session, and
+# must never each start their own heartbeat for it. session_manager settles both without trying
+# to tell the two attempts apart by identity - several review rounds on an identity-keyed design
+# kept finding real gaps, including a regression against the ordinary, legitimate case of a later
+# PHASE of the same scan reusing and eventually tearing down the same session. Instead:
+# - cleanup takes an optional ``is_current`` guard, checked under the per-scan lock right before
+#   evicting the session, with a refusal a no-op. This module never calls the recon control
+#   plane itself; the guard is the caller's own closure.
+# - the sandbox's own heartbeat belongs to the sandbox, not to any one attempt: create_or_reuse
+#   is the only place one is ever started (via an injected ``heartbeat_factory``, under the same
+#   per-scan lock), and cleanup's own internal stop is the only place one is ever stopped. There
+#   is exactly one per sandbox, so no attempt ever needs to decide whose heartbeat it is.
 
 
 @dataclass
@@ -60,10 +63,36 @@ class _Session:
 
 
 class _Heartbeat:
-    """Stands in for runner._SandboxHeartbeat: just enough state for claim_heartbeat to touch."""
+    """Stands in for runner._SandboxHeartbeat: just enough state for a heartbeat_factory to
+    hand back and for create_or_reuse/cleanup to touch."""
 
-    def __init__(self) -> None:
+    def __init__(self, path: str) -> None:
+        self.path = path
         self.alive: Any = None
+        self.started = False
+        self.stop_calls = 0
+
+    def start(self, _name: str) -> None:
+        self.started = True
+
+    @property
+    def stopped(self) -> bool:
+        return not self.started or self.stop_calls > 0
+
+    async def stop(self) -> None:
+        self.stop_calls += 1
+
+
+def _make_heartbeat_factory(made: list[_Heartbeat]) -> Any:
+    """A heartbeat_factory that records every heartbeat it hands back, so a test can assert
+    exactly how many were ever created for a scan_id."""
+
+    def _factory(existing_path: str) -> _Heartbeat:
+        hb = _Heartbeat(existing_path or f"fresh-{len(made)}")
+        made.append(hb)
+        return hb
+
+    return _factory
 
 
 async def _no_caido(*_args: Any, **_kwargs: Any) -> None:
@@ -150,115 +179,119 @@ async def test_cleanup_with_a_guard_still_succeeds_when_nothing_is_cached() -> N
 
 
 @pytest.mark.asyncio
-async def test_claim_heartbeat_installs_without_a_guard(backend: _Backend) -> None:
-    del backend  # only needed to register the fake sandbox backend _create relies on
-    scan_id = "guard-claim-install"
-    bundle = await _create(scan_id)
-    hb = _Heartbeat()
-    claimed = await session_manager.claim_heartbeat(scan_id, bundle, hb, "alive-callback")
-    assert claimed is True
-    assert hb.alive == "alive-callback"
-    assert bundle["_heartbeat"] is hb
-    await session_manager.cleanup(scan_id)
+async def test_create_or_reuse_starts_exactly_one_heartbeat(backend: _Backend) -> None:
+    scan_id = "heartbeat-create"
+    made: list[_Heartbeat] = []
+    try:
+        bundle = await _create(scan_id, heartbeat_factory=_make_heartbeat_factory(made))
+        assert len(made) == 1
+        hb = made[0]
+        assert bundle["_heartbeat"] is hb
+        assert hb.started is True
+        assert bundle["_heartbeat_path"] == hb.path
+        del backend  # only needed to register the fake sandbox backend _create relies on
+    finally:
+        await session_manager.cleanup(scan_id)
+        assert made[0].stop_calls == 1
 
 
 @pytest.mark.asyncio
-async def test_claim_heartbeat_honors_a_refusing_guard(backend: _Backend) -> None:
-    del backend  # only needed to register the fake sandbox backend _create relies on
-    scan_id = "guard-claim-refused"
-    bundle = await _create(scan_id)
-    original_hb = _Heartbeat()
-    original_hb.alive = "original"
-    bundle["_heartbeat"] = original_hb
-    stale_hb = _Heartbeat()
-    claimed = await session_manager.claim_heartbeat(
-        scan_id, bundle, stale_hb, "stale-callback", is_current=_never_current
-    )
-    assert claimed is False
-    # The session's own recorded heartbeat and its liveness callback are untouched.
-    assert bundle["_heartbeat"] is original_hb
-    assert original_hb.alive == "original"
-    assert stale_hb.alive is None
-    await session_manager.cleanup(scan_id)
+async def test_reuse_with_a_live_heartbeat_starts_no_second_one(backend: _Backend) -> None:
+    scan_id = "heartbeat-reuse-live"
+    made: list[_Heartbeat] = []
+    try:
+        factory = _make_heartbeat_factory(made)
+        first = await _create(scan_id, heartbeat_factory=factory)
+        second = await _create(scan_id, heartbeat_factory=factory)
+        assert second is first
+        assert len(made) == 1  # the live heartbeat was reused, never recreated
+        del backend  # only needed to register the fake sandbox backend _create relies on
+    finally:
+        await session_manager.cleanup(scan_id)
 
 
 @pytest.mark.asyncio
-async def test_claim_heartbeat_can_release_the_alive_callback(backend: _Backend) -> None:
-    """The retain-between-phases path: giving up the liveness callback (``alive=None``) without
-    tearing anything down, same guard as installing it."""
-    del backend  # only needed to register the fake sandbox backend _create relies on
-    scan_id = "guard-claim-release"
-    bundle = await _create(scan_id)
-    hb = _Heartbeat()
-    hb.alive = "watching"
-    await session_manager.claim_heartbeat(scan_id, bundle, hb, "watching")
-    released = await session_manager.claim_heartbeat(scan_id, bundle, hb, None)
-    assert released is True
-    assert hb.alive is None
-    await session_manager.cleanup(scan_id)
-
-
-@pytest.mark.asyncio
-async def test_a_stale_attempts_duplicate_heartbeat_can_never_stop_the_live_one(
+async def test_reuse_with_a_stopped_heartbeat_starts_a_fresh_one_on_the_same_path(
     backend: _Backend,
 ) -> None:
-    """The scenario #4803 names, and the reason runner.py's own heartbeat-start before the lock
-    is harmless under this design: attempt A creates the session and claims its heartbeat.
-    Attempt B, a genuinely concurrent retry, reuses the cache entry, starts its OWN heartbeat
-    object (modelled here directly, the way runner.py would), and tries to claim it - but B's
-    own guard (asking the control plane whether B is still current) refuses. B's heartbeat is
-    never recorded or stopped as if it were the real one; A's own heartbeat and liveness callback
-    survive untouched, and A can still clean up normally afterward.
-    """
-    scan_id = "guard-overlap"
-    bundle = await _create(scan_id)
-    a_hb = _Heartbeat()
-    await session_manager.claim_heartbeat(scan_id, bundle, a_hb, "a-watchdog")
-
-    b_hb = _Heartbeat()  # B's own, independently started heartbeat object
-    b_claimed = await session_manager.claim_heartbeat(
-        scan_id, bundle, b_hb, "b-watchdog", is_current=_never_current
-    )
-    assert b_claimed is False
-    assert bundle["_heartbeat"] is a_hb
-    assert a_hb.alive == "a-watchdog"
-    assert b_hb.alive is None  # B's own object was never touched by the guard refusal either
-
-    torn_down = await session_manager.cleanup(scan_id, is_current=_always_current)
-    assert torn_down is True
-    assert backend.client.deleted == [backend.session]
+    scan_id = "heartbeat-reuse-stopped"
+    made: list[_Heartbeat] = []
+    try:
+        factory = _make_heartbeat_factory(made)
+        bundle = await _create(scan_id, heartbeat_factory=factory)
+        original_path = made[0].path
+        made[0].stop_calls = 1  # simulate a heartbeat that stopped on its own
+        reused = await _create(scan_id, heartbeat_factory=factory)
+        assert reused is bundle
+        assert len(made) == 2
+        assert made[1].path == original_path  # same file the sandbox's own backend still names
+        assert bundle["_heartbeat"] is made[1]
+        del backend  # only needed to register the fake sandbox backend _create relies on
+    finally:
+        await session_manager.cleanup(scan_id)
 
 
 @pytest.mark.asyncio
-async def test_a_later_phase_can_take_over_and_eventually_tear_down(backend: _Backend) -> None:
-    """The regression a later review round found in the identity-keyed design: a phased scan
-    deliberately retains ONE shared sandbox across several phases, each its own activity
-    dispatch. Nothing here compares identities at all, so a later phase reusing the session,
-    claiming its own heartbeat, and eventually tearing it down at the end of the LAST phase all
-    just work - there is no "recorded owner" for a legitimate later phase to mismatch against.
-    """
-    scan_id = "guard-phase-handoff"
-    bundle = await _create(scan_id)
+async def test_concurrent_misses_start_exactly_one_heartbeat(backend: _Backend) -> None:
+    """The scenario #4803 names: two genuinely concurrent attempts both miss the cache. Without
+    the per-scan lock covering heartbeat creation too, each would start its own heartbeat before
+    either reached the lock. create_or_reuse now starts the heartbeat under that same lock, so
+    the second caller's own create_or_reuse call never even looks at heartbeat_factory - it
+    simply gets the first's already-live heartbeat back."""
+    scan_id = "heartbeat-concurrent"
+    made: list[_Heartbeat] = []
+    factory = _make_heartbeat_factory(made)
+    backend.gate.clear()
+    try:
+        first = asyncio.create_task(
+            session_manager.create_or_reuse(
+                scan_id, image="img", local_sources=[], heartbeat_factory=factory
+            )
+        )
+        await asyncio.sleep(0)
+        second = asyncio.create_task(
+            session_manager.create_or_reuse(
+                scan_id, image="img", local_sources=[], heartbeat_factory=factory
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        backend.gate.set()
+        first_bundle = await first
+        second_bundle = await second
+        assert second_bundle is first_bundle
+        assert len(made) == 1
+    finally:
+        backend.gate.set()
+        await session_manager.cleanup(scan_id)
 
-    # Phase 1 claims the heartbeat, then retains the sandbox (gives up its own alive callback).
-    phase1_hb = _Heartbeat()
-    await session_manager.claim_heartbeat(scan_id, bundle, phase1_hb, "phase1-watchdog")
-    await session_manager.claim_heartbeat(scan_id, bundle, phase1_hb, None)
-    assert phase1_hb.alive is None
 
-    # Phase 2 reuses the SAME cached session (a different dispatch, same scan_id) and installs
-    # its own watchdog - never refused, because nothing here is keyed to phase 1's identity.
-    reused = await _create(scan_id)
+@pytest.mark.asyncio
+async def test_a_later_phase_reuses_the_same_heartbeat_and_eventually_tears_down(
+    backend: _Backend,
+) -> None:
+    """The regression a review round found in the now-removed identity-keyed design: a phased
+    scan deliberately retains ONE shared sandbox across several phases, each its own activity
+    dispatch. Nothing here tracks identity at all, so a later phase reusing the session and
+    eventually tearing it down at the end of the LAST phase just works."""
+    scan_id = "heartbeat-phase-handoff"
+    made: list[_Heartbeat] = []
+    factory = _make_heartbeat_factory(made)
+    bundle = await _create(scan_id, heartbeat_factory=factory)
+    hb = bundle["_heartbeat"]
+    hb.alive = None  # phase 1 retains: gives up its own liveness callback, unconditionally
+
+    # Phase 2 reuses the SAME cached session (a different dispatch, same scan_id).
+    reused = await _create(scan_id, heartbeat_factory=factory)
     assert reused is bundle
-    phase2_hb = _Heartbeat()
-    claimed = await session_manager.claim_heartbeat(scan_id, bundle, phase2_hb, "phase2-watchdog")
-    assert claimed is True
-    assert bundle["_heartbeat"] is phase2_hb
+    assert len(made) == 1  # still the one heartbeat the sandbox has ever had
+    hb.alive = "phase2-watchdog"
 
     # Phase 2 is the final phase: its own cleanup_on_exit tears the session down normally.
     torn_down = await session_manager.cleanup(scan_id)
     assert torn_down is True
     assert backend.client.deleted == [backend.session]
+    assert hb.stop_calls == 1
 
 
 @pytest.mark.asyncio
