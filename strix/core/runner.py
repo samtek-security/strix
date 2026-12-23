@@ -209,8 +209,10 @@ def _save_stop_artifacts() -> None:
         report_state.save_run_data(status="stopped")
 
 
-async def _cleanup_after_audit_failure(scan_id: str, *, attempt_key: str = "") -> None:
-    task = asyncio.create_task(session_manager.cleanup(scan_id, attempt_key=attempt_key))
+async def _cleanup_after_audit_failure(
+    scan_id: str, *, is_current: Callable[[], bool] | None = None
+) -> None:
+    task = asyncio.create_task(session_manager.cleanup(scan_id, is_current=is_current))
     while not task.done():
         try:
             await asyncio.shield(task)
@@ -528,63 +530,6 @@ async def _run_root_until_fatal(
     return result
 
 
-def _positive_int_or_none(value: Any) -> int | None:
-    """``value`` if it is a real, non-bool int of at least 1, else ``None``."""
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
-        return value
-    return None
-
-
-def _positive_int_or_one(value: Any) -> int:
-    """``value`` if it is a real, non-bool int of at least 1, else ``1``."""
-    found = _positive_int_or_none(value)
-    return found if found is not None else 1
-
-
-def _owns_cached_session(coverage_context: Any, scan_id: str) -> bool:
-    """Whether this attempt's own identity is the session cached for ``scan_id``'s recorded
-    owner (recon#4803) - the SAME question, and the same answer, as
-    :func:`session_manager.cleanup`'s own ownership guard decides for ``attempt_key``, so a
-    caller never sees the runner trust a session cleanup itself would have refused to touch (or
-    the reverse).
-
-    Nothing cached at all: always "yes" - there is no owner to conflict with. Something cached:
-    exact match against :func:`session_manager.session_attempt_key`, with no special case for
-    either side being empty - a caller with no coverage context (``own_attempt_key == ""``)
-    reusing a session a REAL identity created is a genuine mismatch, not a free pass, because
-    that is exactly the asymmetry :func:`session_manager.cleanup` already refuses.
-
-    Read directly from the real session cache (:func:`session_manager.session_exists` /
-    ``session_attempt_key``), never from whatever ``session_manager.cleanup`` /
-    ``_cleanup_after_audit_failure`` happen to return: a caller that replaces either with its own
-    stand-in (every existing test fixture that does not model attempt ownership at all) never
-    touches the real cache, so it reads as "nothing cached" here and keeps the pre-#4803
-    unconditional "yes, proceed" for free.
-    """
-    if not session_manager.session_exists(scan_id):
-        return True
-    own_attempt_key = _session_attempt_key(coverage_context)
-    return session_manager.session_attempt_key(scan_id) == own_attempt_key
-
-
-def _session_attempt_key(coverage_context: Any) -> str:
-    """This scan's own attempt identity, for :func:`session_manager.create_or_reuse`.
-
-    Reads the same three ``coverage_context.ref`` fields, with the same fallbacks, as the
-    engine's own ``recon_engine.coverage_worker._attempt_identity`` (recon#4789/#4803): absent or
-    non-``coverage_context`` callers (no coverage context at all, or a double with no ``ref``)
-    get ``""``, matching every caller before this field existed.
-    """
-    ref = getattr(coverage_context, "ref", None)
-    if not isinstance(ref, dict):
-        return ""
-    launch_id = ref.get("broker_launch_id")
-    launch_id = launch_id if isinstance(launch_id, str) else ""
-    dispatch_seq = _positive_int_or_none(ref.get("dispatch_seq"))
-    attempt = _positive_int_or_one(ref.get("lease_generation"))
-    return session_manager.encode_attempt_key(launch_id, dispatch_seq, attempt)
-
-
 async def _run_scan(
     *,
     scan_config: dict[str, Any],
@@ -630,8 +575,19 @@ async def _run_scan(
     tier_models: TierModels | None = None,
     finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
     stop_descendants_only: bool = False,
+    is_current: Callable[[], bool] | None = None,
 ) -> RunResultBase | None:
     """Shared scan body for :func:`run_strix_scan` and :func:`run_recon_scan`.
+
+    ``is_current`` (recon#4803) is forwarded to every call this run makes to
+    :func:`strix.runtime.session_manager.cleanup` and :func:`~strix.runtime.session_manager.
+    claim_heartbeat`: a destructive or state-changing decision about a session this run did not
+    necessarily create (a reused sandbox a different, genuinely concurrent attempt may still own)
+    is checked against it right before acting, under the same per-scan lock session creation
+    uses. This module never calls the recon control plane itself; the caller supplies its own
+    closure (typically asking the control plane's lease authority whether this attempt's own
+    identity is still current). Omitted (``None``, the default): unconditional, matching every
+    caller before this guard existed.
 
     ``root_instructions_override`` adds root scan instructions to the rendered
     root prompt without replacing the system-verified scope block.
@@ -833,17 +789,15 @@ async def _run_scan(
     # a call it rejects (another engagement, a changed gateway policy) must not swap the callback of
     # the run that really owns the cached sandbox.
     #
-    # KNOWN, DELIBERATELY OPEN GAP (recon#4803, round 4's own finding, not fixed here): this
-    # heartbeat object is created and started BEFORE create_or_reuse's own per-scan_id lock is
-    # ever reached, so two attempts that both miss the cache at this exact point can each start
-    # their own heartbeat before either one reaches that lock. Holding the lock across this whole
-    # block closes it, but requires calling create_or_reuse's lock-free internal implementation
-    # directly - which bypasses every existing test's monkeypatch of the public create_or_reuse
-    # (replacing the whole function, including its lock), causing those tests to actually attempt
-    # a real sandbox backend and hang. Escalated to the PM rather than patched past that conflict.
+    # A genuinely concurrent attempt that also misses the cache at this exact point starts its
+    # own heartbeat too, before either one reaches create_or_reuse's own lock - but that is
+    # harmless on its own (recon#4803): claim_heartbeat below is the only thing that lets a
+    # heartbeat become the one anything else looks at, or clears a liveness callback, and it is
+    # guarded; a heartbeat this attempt started but never gets to claim just never matters to
+    # anyone, and is never stopped as if it were the real one either (nothing but cleanup's own
+    # guarded path stops the session's actual recorded heartbeat).
     if started_heartbeat:
         heartbeat.start(f"heartbeat-{scan_id}")
-    own_attempt_key = _session_attempt_key(coverage_context)
     try:
         bundle = await session_manager.create_or_reuse(
             scan_id,
@@ -860,24 +814,18 @@ async def _run_scan(
             # {RECON_CRED_<role>: password} lands in the container Environment so the
             # agent (and the header-auth authz probes) read the secret from env.
             extra_env=scan_config.get("sandbox_env") or {},
-            attempt_key=own_attempt_key,
         )
     except BaseException:
         if started_heartbeat:
             _stop_heartbeat_after_discards(heartbeat, scan_id)
         raise
-    # Decided ONCE, right here, right after create_or_reuse returned - and reused for every
-    # later heartbeat decision in this function (the alive callback below, and teardown's
-    # stop/retain decisions further down), never re-derived from a fresh cache read at that later
-    # point. A fresh re-check there would race a genuinely concurrent attempt's own in-flight
-    # teardown, which pops the cache entry before it is actually done with the heartbeat it
-    # shares with this attempt (recon#4803, round 3's own finding) - reading "nothing cached" at
-    # that moment is not the same fact as "this attempt owns it," and only this earlier point,
-    # before anyone's teardown has run, answers the right question.
-    owns_the_session = _owns_cached_session(coverage_context, scan_id)
-    if owns_the_session:
-        heartbeat.alive = heartbeat_alive
-    bundle["_heartbeat"] = heartbeat
+    # Guarded (see is_current's own docstring above): a reused session's heartbeat is shared with
+    # whichever other attempt it belongs to, so this attempt only becomes its recorded heartbeat
+    # owner, and only installs its own liveness callback, when is_current (or no guard at all)
+    # says it still may.
+    await session_manager.claim_heartbeat(
+        scan_id, bundle, heartbeat, heartbeat_alive, is_current=is_current
+    )
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -1573,19 +1521,20 @@ async def _run_scan(
         released = False
 
         async def _release_sandbox() -> None:
-            """Drop this scan's sandbox from the session cache, if this attempt still owns it
-            (``owns_the_session``, decided once above, right after create_or_reuse returned - see
-            its own comment for why this never re-derives the decision here). Runs at most once.
-            """
+            """Drop this scan's sandbox from the session cache - or, if ``is_current`` says this
+            attempt no longer may, leave it for whichever attempt actually owns it. Runs at most
+            once. session_manager.cleanup makes this decision itself, under its own per-scan
+            lock, including stopping the session's own recorded heartbeat when it proceeds - see
+            its own docstring."""
             nonlocal released
             if released:
                 return
             released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
             await _guarded_await(
-                _cleanup_after_audit_failure(scan_id, attempt_key=own_attempt_key)
+                _cleanup_after_audit_failure(scan_id, is_current=is_current)
                 if audit_failed
-                else session_manager.cleanup(scan_id, attempt_key=own_attempt_key),
+                else session_manager.cleanup(scan_id, is_current=is_current),
                 bounded=False,
             )
 
@@ -1600,22 +1549,29 @@ async def _run_scan(
         if cleanup_on_exit or scan_abnormal:
             await _release_sandbox()
             # Last, so the sandbox looks live to the reaper through coverage and teardown. Only
-            # this attempt's own heartbeat callback: a refused cleanup leaves a different,
-            # still-live attempt as the session's owner, and its heartbeat must keep ticking.
-            if owns_the_session:
+            # ever THIS attempt's own heartbeat object, and only when it is the one nobody else
+            # could be relying on: started_heartbeat means create_or_reuse found nothing cached
+            # to reuse, so this heartbeat is exclusively this attempt's, whether or not it ever
+            # became the session's own recorded one (claim_heartbeat's own guard decides that).
+            # A REUSED heartbeat is never stopped directly here - cleanup's own guarded internal
+            # stop, above, is the only thing that may touch a heartbeat this attempt did not
+            # start itself, because that one could still be a different, live attempt's own.
+            if started_heartbeat:
                 await _guarded_await(heartbeat.stop(), bounded=False)
-        elif owns_the_session:
-            # Retaining the sandbox for a later phase: only the attempt that owns it may give up
-            # its own watchdog. A different attempt's own retain-without-release must not disable
-            # the real owner's stall detection (recon#4803, round 3's own finding).
-            heartbeat.alive = None
+        else:
+            # Retaining the sandbox for a later phase: only release this attempt's OWN liveness
+            # callback, guarded exactly like installing it was - a different, still-live
+            # attempt's retain-without-release must not disable the real owner's stall detection.
+            await session_manager.claim_heartbeat(
+                scan_id, bundle, heartbeat, None, is_current=is_current
+            )
         logger.info("Strix scan %s done", scan_id)
         _guarded_call(teardown_logging)
         if scan_abnormal and not released:
             # Only the two callbacks above can get here: one of them was interrupted after the
             # decision, and a failed phase's sandbox must not stay cached for a retry.
             await _release_sandbox()
-            if owns_the_session:
+            if started_heartbeat:
                 await _guarded_await(heartbeat.stop(), bounded=False)
 
         # The scan body's own exception is already unwinding and stays primary. A
@@ -1893,6 +1849,7 @@ async def run_recon_scan(
     tier_models: TierModels | None = None,
     finish_precheck: Callable[[str], Awaitable[str | None]] | None = None,
     stop_descendants_only: bool = False,
+    is_current: Callable[[], bool] | None = None,
 ) -> RunResultBase | None:
     """Recon's scan entrypoint: :func:`run_strix_scan` plus trusted egress + coverage.
 
@@ -1946,6 +1903,10 @@ async def run_recon_scan(
     refuses too. Unset, ``agent_finish`` is unchanged.
     ``stop_descendants_only`` makes ``stop_agent`` refuse a target that is not the caller's own
     descendant, so a specialist cannot end a sibling's or an ancestor's work.
+    ``is_current`` is documented on :func:`_run_scan`: Recon passes a closure asking the control
+    plane's lease authority whether this attempt's own identity is still current, so a
+    destructive or state-changing decision about a session a genuinely concurrent attempt might
+    still own is never made on timing alone.
     """
     return await _run_scan(
         scan_config=scan_config,
@@ -1991,4 +1952,5 @@ async def run_recon_scan(
         tier_models=tier_models,
         finish_precheck=finish_precheck,
         stop_descendants_only=stop_descendants_only,
+        is_current=is_current,
     )

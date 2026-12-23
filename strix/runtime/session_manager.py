@@ -51,24 +51,6 @@ _CONTAINER_CAIDO_PORT = 48080
 
 _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 
-# No caller identity: matches every deployment before attempt_key existed, same as how an absent
-# launch_id or dispatch_seq already compares in the engine's own attempt identity (recon#4789).
-_NO_ATTEMPT_KEY = ""
-
-
-def encode_attempt_key(launch_id: str, dispatch_seq: int | None, attempt: int) -> str:
-    """Render one caller's own attempt identity as the opaque string ``create_or_reuse`` and
-    ``cleanup`` key a cached session by.
-
-    Takes the same three fields the engine's own ``coverage_worker._attempt_identity`` computes
-    (``launch_id``, ``dispatch_seq``, ``lease_generation`` a.k.a. ``attempt``) so a caller on
-    either side of the recon_engine/strix boundary derives the identical key from the identical
-    inputs, without this module importing anything engine-specific. NUL-joined: none of the three
-    fields can contain it, so two different triples never collide on their rendering.
-    """
-    return "\x00".join((launch_id, "" if dispatch_seq is None else str(dispatch_seq), str(attempt)))
-
-
 # What each sandbox's browser refusal listener recorded, read as the sandbox is torn down, so the
 # record outlives whichever path tore it down. The engine takes it with take_browser_refusals().
 _BROWSER_REFUSALS: dict[str, bytes] = {}
@@ -546,17 +528,10 @@ def _creation_lock(scan_id: str) -> asyncio.Lock:
 async def held_creation_lock(scan_id: str) -> AsyncIterator[None]:
     """Hold ``scan_id``'s creation lock, reference-counted (see :func:`_creation_lock`).
 
-    Public for a caller that would need to decide something ELSE under the same exclusion as
-    session creation - :func:`strix.core.runner._run_scan`'s own heartbeat setup reads and may
-    start a heartbeat BEFORE calling :func:`create_or_reuse` at all, so two attempts that both
-    miss the cache can each start their own heartbeat before either one reaches the lock this
-    module enforces on its own (recon#4803, round 4's own finding - open, not yet closed: such a
-    caller would need ``_create_or_reuse_locked`` directly, since the public ``create_or_reuse``
-    would try to acquire this same, non-reentrant lock a second time and deadlock, and every
-    existing test that monkeypatches the public function - replacing its own lock along with it
-    - would then hit the real, unmocked internal implementation instead and hang on a real
-    backend. Fixing it needs that conflict resolved first, tracked separately rather than forced
-    here).
+    :func:`create_or_reuse` holds it across its own check-cache/bring-up/cache-write sequence;
+    :func:`cleanup` and :func:`claim_heartbeat` hold it across checking their own ``is_current``
+    guard and acting, so a destructive or state-changing decision is never made from a cache read
+    a concurrent creation or teardown could already have invalidated.
     """
     _CREATION_LOCK_WAITERS[scan_id] = _CREATION_LOCK_WAITERS.get(scan_id, 0) + 1
     try:
@@ -585,12 +560,15 @@ async def create_or_reuse(
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
     engagement_id: str = "",
-    attempt_key: str = _NO_ATTEMPT_KEY,
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
 
     Serializes on ``scan_id`` (see :func:`held_creation_lock`): a second, concurrent call for the
     same ``scan_id`` waits for this one to finish instead of racing it to create its own sandbox.
+    A caller that starts its own resource (a heartbeat, say) before this returns and must decide
+    later whether it is still entitled to touch the cached session uses :func:`cleanup` or
+    :func:`claim_heartbeat`'s own ``is_current`` guard for that - this function is never itself
+    gated, because creating or reusing a session is never, on its own, destructive.
     """
     async with held_creation_lock(scan_id):
         return await _create_or_reuse_locked(
@@ -606,7 +584,6 @@ async def create_or_reuse(
             gateway_spec_json=gateway_spec_json,
             gateway_target_ports=gateway_target_ports,
             engagement_id=engagement_id,
-            attempt_key=attempt_key,
         )
 
 
@@ -624,7 +601,6 @@ async def _create_or_reuse_locked(  # noqa: PLR0915
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
     engagement_id: str = "",
-    attempt_key: str = _NO_ATTEMPT_KEY,
 ) -> dict[str, Any]:
     """The actual body of :func:`create_or_reuse`, run under its per-scan_id lock.
 
@@ -649,13 +625,6 @@ async def _create_or_reuse_locked(  # noqa: PLR0915
     The gateway policy inputs (``gateway_spec_path`` / ``gateway_spec_json``,
     ``gateway_target_ports``, backend) are fingerprinted; reusing a cached
     session under a different policy raises.
-
-    ``attempt_key`` (see :func:`encode_attempt_key`) names the caller's own attempt; it is
-    recorded on a newly created bundle but never compared or overwritten on a cache hit, so a
-    later, genuinely concurrent caller's reuse can never relabel who the session belongs to.
-    :func:`session_attempt_key` reads it back; this function makes no ownership decision from it
-    (recon#4803) - that needs the caller's own authority to fence a stale attempt, which this
-    submodule does not have.
     """
 
     def report(phase: str) -> None:
@@ -825,7 +794,6 @@ async def _create_or_reuse_locked(  # noqa: PLR0915
             "_gateway_policy_fingerprint": fingerprint,
             "_engagement_id": engagement_id,
             "_heartbeat_path": heartbeat_path,
-            "_attempt_key": attempt_key,
         }
         _SESSION_CACHE[scan_id] = bundle
         logger.info("Sandbox session for scan %s deferred and cached", scan_id)
@@ -860,36 +828,50 @@ async def _create_or_reuse_locked(  # noqa: PLR0915
         "_gateway_policy_fingerprint": fingerprint,
         "_engagement_id": engagement_id,
         "_heartbeat_path": heartbeat_path,
-        "_attempt_key": attempt_key,
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
     return bundle
 
 
-def session_exists(scan_id: str) -> bool:
-    """Whether a session is currently cached for ``scan_id``, regardless of its attempt_key.
+async def claim_heartbeat(
+    scan_id: str,
+    bundle: dict[str, Any],
+    heartbeat: Any,
+    alive: Callable[[], bool] | None,
+    *,
+    is_current: Callable[[], bool] | None = None,
+) -> bool:
+    """Record ``heartbeat`` as ``bundle``'s own heartbeat and set its liveness callback, unless
+    ``is_current`` says this caller no longer may.
 
-    A caller must check this before treating an empty :func:`session_attempt_key` as meaningful:
-    that function returns ``""`` both when nothing is cached (nothing to protect; any attempt may
-    proceed) and when something IS cached but was created with no identity (a bare, non-Recon
-    scan) - two cases a caller comparing for ownership must not conflate, or "nothing is here"
-    and "a real session with no name is here" would read as the same refusal or the same match
-    for the wrong reason.
+    ``bundle`` is whatever :func:`create_or_reuse` returned to this caller - for a real session
+    this is the SAME object :func:`_SESSION_CACHE` holds, so setting it here is visible to every
+    other reader of the cache too; a caller whose own ``create_or_reuse`` is replaced by a
+    stand-in (every existing test fixture that does not model a real session) still gets its own
+    bundle updated, because this never re-looks the bundle up by ``scan_id`` on its own.
+
+    The guard is still checked under the same per-scan lock :func:`create_or_reuse` and
+    :func:`cleanup` use (see :func:`held_creation_lock`), right before acting, so the decision is
+    never made from a cache read a concurrent creation or teardown could already have
+    invalidated - and only when a REAL session is cached under ``scan_id``: nothing to protect
+    means nothing to refuse. ``is_current`` omitted (``None``, the default): unconditional,
+    matching every caller before this guard existed.
+
+    This module never calls the recon control plane itself; a real guard is the caller's own
+    closure (see ``strix.core.runner``), typically asking the control plane's lease authority
+    whether this attempt's own identity is still the current one. A caller whose guard refuses
+    keeps whatever heartbeat and liveness callback are already recorded, unchanged - its own,
+    locally started heartbeat (if it started one before learning it is not current) simply never
+    becomes the one anything else looks at, and so can never be stopped as if it were.
     """
-    return scan_id in _SESSION_CACHE
-
-
-def session_attempt_key(scan_id: str) -> str:
-    """The attempt identity the currently cached session for ``scan_id`` was created under, or
-    ``""`` when nothing is cached or the caller that created it supplied none - see
-    :func:`session_exists` to tell those two ``""`` cases apart.
-
-    A caller reads this to tell whether a reused bundle is the one its OWN attempt is entitled to
-    treat as live, before doing anything the bundle's identity should gate - this module only
-    records the tag (see :func:`create_or_reuse`); it is not itself the fence."""
-    cached = _SESSION_CACHE.get(scan_id)
-    return cached.get("_attempt_key", _NO_ATTEMPT_KEY) if cached is not None else _NO_ATTEMPT_KEY
+    async with held_creation_lock(scan_id):
+        if scan_id in _SESSION_CACHE and is_current is not None and not is_current():
+            logger.info("claim_heartbeat(%s): guard refused; heartbeat left as is", scan_id)
+            return False
+        bundle["_heartbeat"] = heartbeat
+        heartbeat.alive = alive
+        return True
 
 
 # Teardowns still running, by scan ID: a sandbox keeps looking live to the reaper until its own
@@ -1069,7 +1051,7 @@ async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> byte
     return joined + b"\n" if joined else b""
 
 
-async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> bool:
+async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None) -> bool:  # noqa: PLR0912
     """Tear down ``scan_id``'s container and drop its cache entry.
 
     Best-effort: any error during ``client.delete`` is logged and
@@ -1077,34 +1059,26 @@ async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> bool:
     scan from starting; the worst case is a stranded container that
     the independent reaper removes at its TTL deadline.
 
-    ``attempt_key`` omitted (``None``, the default): unconditional teardown, unchanged from
-    before this parameter existed - for a caller with no single attempt in mind, such as final
-    engagement-level teardown. Given, it must match the cached bundle's own ``_attempt_key``
-    (:func:`session_attempt_key`) or this is a no-op: a stale attempt's cleanup call, however it
-    got here, can never tear down a session a later attempt already recreated or still owns.
+    ``is_current`` is checked under the same per-scan lock :func:`create_or_reuse` and
+    :func:`claim_heartbeat` use, right before the cache entry is evicted, so the decision is
+    never made from a read a concurrent creation could already have invalidated. Omitted
+    (``None``, the default): unconditional, matching every caller before this guard existed -
+    for a caller with no single attempt's currency to ask about, such as final engagement-level
+    teardown. This module never calls the recon control plane itself; a real guard is the
+    caller's own closure (see ``strix.core.runner``).
 
     Returns ``True`` when this call actually tore the session down, or there was nothing cached
-    to tear down; ``False`` only when it refused because ``attempt_key`` named a different owner
-    than one actually recorded on an EXISTING session - never when nothing is cached at all (see
-    :func:`session_exists`: an absent session is never "another owner's," so there is nothing to
-    refuse). A caller sharing anything else with the session (a heartbeat callback, for one)
-    should not rely on this alone to decide whether it is still safe to touch that shared state:
-    a replaced caller (every test fixture that stands in for this function without modelling
-    attempt ownership) never calls the real teardown at all, so this return value only reaches
-    code that goes through the genuine implementation. ``core.runner`` reads
-    :func:`session_exists` and :func:`session_attempt_key` directly, before calling this, for
-    exactly that reason.
+    to tear down; ``False`` only when ``is_current`` refused it. An absent session is never
+    "someone else's" to refuse - the guard is only asked when there is something to protect.
     """
-    mismatched = session_exists(scan_id) and session_attempt_key(scan_id) != attempt_key
-    if attempt_key is not None and mismatched:
-        logger.info(
-            "cleanup(%s): attempt %r is not the session's own attempt %r; not torn down",
-            scan_id,
-            attempt_key,
-            session_attempt_key(scan_id),
-        )
-        return False
-    bundle = _SESSION_CACHE.pop(scan_id, None)
+    async with held_creation_lock(scan_id):
+        if scan_id not in _SESSION_CACHE:
+            logger.debug("cleanup(%s): no cached session", scan_id)
+            return True
+        if is_current is not None and not is_current():
+            logger.info("cleanup(%s): guard refused; session left as is", scan_id)
+            return False
+        bundle = _SESSION_CACHE.pop(scan_id, None)
     if bundle is None:
         logger.debug("cleanup(%s): no cached session", scan_id)
         return True
