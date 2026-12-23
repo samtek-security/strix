@@ -1193,21 +1193,40 @@ def _keep(scan_id: str, record: bytes | None) -> None:
         del _BROWSER_REFUSALS[next(iter(_BROWSER_REFUSALS))]
 
 
-def take_browser_refusals(scan_id: str) -> bytes:
-    """The refusal records of ``scan_id``'s torn-down sandboxes, once; b"" when there are none."""
+def take_browser_refusals(scan_id: str, *, is_current: Callable[[], bool] | None = None) -> bytes:
+    """The refusal records of ``scan_id``'s torn-down sandboxes, once; b"" when there are none.
+
+    ``is_current`` (recon#4856): checked immediately before the pop, the same fail-closed guard
+    :func:`cleanup`/:func:`create_or_reuse`/:func:`set_heartbeat_alive` already carry. Omitted
+    (``None``, the default): unconditional, matching every caller before this guard existed.
+    ``_BROWSER_REFUSALS`` keeps growing for a scan_id across however many sandboxes it tears
+    down, so a stale caller reaching this pop could otherwise take records a newer attempt's own
+    later teardown just deposited, before that attempt ever gets to read them for itself."""
+    if not _passes_guard(is_current, "take_browser_refusals", scan_id):
+        raise SessionNotCurrentError(
+            f"take_browser_refusals({scan_id}): is_current refused; nothing was taken"
+        )
     return _BROWSER_REFUSALS.pop(scan_id, b"")
 
 
-async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> bytes:
+async def collect_browser_refusals(
+    scan_id: str, deadline: float = 10.0, *, is_current: Callable[[], bool] | None = None
+) -> bytes:
     """Every refusal record of ``scan_id`` not yet collected: those kept from torn-down sandboxes
-    and the live sandbox's own, which its teardown then does not keep again."""
+    and the live sandbox's own, which its teardown then does not keep again.
+
+    ``is_current`` (recon#4856): a caller's own recheck immediately before calling this cannot
+    close the ownership race by itself - the live read below awaits the sandbox, real time a
+    newer attempt can take this scan_id over in, so the actual check has to sit immediately
+    before the destructive take that follows it, not only before this whole call. Passed
+    straight to :func:`take_browser_refusals`, which is where that check now lives."""
     bundle = _SESSION_CACHE.get(scan_id)
     # A failed read's None is for a caller about to lose this bundle, so it can mark the record
     # incomplete before that happens. The bundle is still here for this call, so the caller still
     # has it to check on its own (session_manager._left_unread), the same as a failed read ever did.
     live = (await _read_browser_refusals(scan_id, bundle, deadline) or b"") if bundle else b""
     # Taken only now: a caller cancelled during the live read leaves them for the next collection.
-    kept = take_browser_refusals(scan_id)
+    kept = take_browser_refusals(scan_id, is_current=is_current)
     joined = b"\n".join(part.rstrip(b"\n") for part in (kept, live) if part)
     return joined + b"\n" if joined else b""
 

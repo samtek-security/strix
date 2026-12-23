@@ -640,3 +640,60 @@ async def test_a_failed_or_partial_read_after_a_complete_one_clears_the_read_mar
     await session_manager.collect_browser_refusals("scan-mark")
     assert bundle["_browser_refusals_read"] is False
     session_manager._SESSION_CACHE.pop("scan-mark", None)
+
+
+def _always_current() -> bool:
+    return True
+
+
+def _never_current() -> bool:
+    return False
+
+
+def test_take_browser_refusals_with_no_guard_stays_unconditional(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Backward compatibility: a caller that asks nothing about currency (``is_current`` omitted,
+    the default) gets the same unconditional take every caller before this guard existed did."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-take": b'{"kept": 1}\n'})
+    assert session_manager.take_browser_refusals("scan-take") == b'{"kept": 1}\n'
+
+
+def test_take_browser_refusals_honors_a_refusing_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """recon#4856: a stale attempt's own take must not consume records a current attempt has not
+    read yet - the record stays for whichever attempt the guard confirms as current."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-take-2": b'{"kept": 1}\n'})
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        session_manager.take_browser_refusals("scan-take-2", is_current=_never_current)
+    assert session_manager._BROWSER_REFUSALS["scan-take-2"] == b'{"kept": 1}\n'  # never popped
+    assert (
+        session_manager.take_browser_refusals("scan-take-2", is_current=_always_current)
+        == b'{"kept": 1}\n'
+    )
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_refusals_refuses_the_take_when_the_guard_says_no(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """recon#4856: a caller-side recheck before calling collect_browser_refusals cannot close the
+    ownership race by itself, because the live sandbox read inside it is real time a newer attempt
+    can take the scan over in. The guard passed through to the destructive take is what actually
+    closes it - a refusal there must raise, not silently hand a stale caller someone else's
+    record, and the kept record must survive for a legitimate, later collection."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-take-3": b'{"kept": 1}\n'})
+    client = _RecordingClient(b'{"live": 1}\n')
+    session_manager._SESSION_CACHE["scan-take-3"] = {"client": client, "session": object()}
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.collect_browser_refusals("scan-take-3", is_current=_never_current)
+    # The live read still ran and was tracked (nothing about the read itself is gated), but
+    # nothing was taken: both the kept and the live record are there for the next, current call.
+    assert session_manager._BROWSER_REFUSALS["scan-take-3"] == b'{"kept": 1}\n'
+    # The live read itself already counted the one line toward this bundle's running total (the
+    # read is not gated, only the take); a second read of the same unchanged record returns no
+    # new lines, but the kept record the refused take above left alone still comes through.
+    collected = await session_manager.collect_browser_refusals(
+        "scan-take-3", is_current=_always_current
+    )
+    assert collected == b'{"kept": 1}\n'
+    session_manager._SESSION_CACHE.pop("scan-take-3", None)
