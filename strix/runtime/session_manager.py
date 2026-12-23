@@ -962,7 +962,7 @@ async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> byte
     return joined + b"\n" if joined else b""
 
 
-async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> None:
+async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> bool:
     """Tear down ``scan_id``'s container and drop its cache entry.
 
     Best-effort: any error during ``client.delete`` is logged and
@@ -975,6 +975,15 @@ async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> None:
     engagement-level teardown. Given, it must match the cached bundle's own ``_attempt_key``
     (:func:`session_attempt_key`) or this is a no-op: a stale attempt's cleanup call, however it
     got here, can never tear down a session a later attempt already recreated or still owns.
+
+    Returns ``True`` when this call actually tore the session down, or there was nothing cached
+    to tear down; ``False`` only when it refused because ``attempt_key`` named a different owner
+    than the one recorded. A caller sharing anything else with the session (a heartbeat
+    callback, for one) should not rely on this alone to decide whether it is still safe to touch
+    that shared state: a replaced caller (every test fixture that stands in for this function
+    without modelling attempt ownership) never calls the real teardown at all, so this return
+    value only reaches code that goes through the genuine implementation. ``core.runner`` reads
+    :func:`session_attempt_key` directly, before calling this, for exactly that reason.
     """
     if attempt_key is not None and session_attempt_key(scan_id) != attempt_key:
         logger.info(
@@ -983,11 +992,11 @@ async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> None:
             attempt_key,
             session_attempt_key(scan_id),
         )
-        return
+        return False
     bundle = _SESSION_CACHE.pop(scan_id, None)
     if bundle is None:
         logger.debug("cleanup(%s): no cached session", scan_id)
-        return
+        return True
 
     # Stopped last: until the sandbox is gone the reaper must keep seeing a live owner, or a retry
     # could reap, recreate and then have its new CA volume deleted by this teardown.
@@ -1040,3 +1049,4 @@ async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> None:
         if heartbeat is not None:
             with contextlib.suppress(Exception):
                 await heartbeat.stop()
+    return True

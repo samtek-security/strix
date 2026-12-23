@@ -541,6 +541,23 @@ def _positive_int_or_one(value: Any) -> int:
     return found if found is not None else 1
 
 
+def _owns_cached_session(coverage_context: Any, scan_id: str) -> bool:
+    """Whether this attempt's own identity is the session cached for ``scan_id``'s recorded
+    owner (recon#4803).
+
+    Read directly from :func:`session_manager.session_attempt_key`, never from whatever
+    ``session_manager.cleanup``/``_cleanup_after_audit_failure`` happen to return: a caller that
+    replaces either with its own stand-in (every existing test fixture that does not model
+    attempt ownership at all, since none of them touch the real session cache) keeps getting the
+    pre-#4803 behavior of an unconditional "yes, proceed," because both sides of this comparison
+    come out empty for them. Either identity empty (no coverage context on either side) also
+    reads as "yes" - matching every caller before attempt identity existed.
+    """
+    own_attempt_key = _session_attempt_key(coverage_context)
+    cached_attempt_key = session_manager.session_attempt_key(scan_id)
+    return not own_attempt_key or not cached_attempt_key or cached_attempt_key == own_attempt_key
+
+
 def _session_attempt_key(coverage_context: Any) -> str:
     """This scan's own attempt identity, for :func:`session_manager.create_or_reuse`.
 
@@ -1525,15 +1542,28 @@ async def _run_scan(
             _guarded_call(post_scan, suppress_exceptions=False)
 
         released = False
+        # Whether THIS attempt's own identity is the cached session's recorded owner (recon#4803).
+        # A reused session's heartbeat is shared with whichever other attempt it belongs to;
+        # stopping it after a cleanup call that session_manager refused (a different attempt owns
+        # the session) would still kill that heartbeat out from under the attempt that IS still
+        # live, letting the reaper remove a sandbox that is not abandoned at all. Read directly
+        # from session_attempt_key BEFORE cleanup pops the cache entry, never from whatever
+        # cleanup()/_cleanup_after_audit_failure happen to return: a caller that replaces either
+        # with its own stand-in (every existing test fixture that does not model attempt
+        # ownership at all) must keep getting the pre-#4803 behavior of an unconditional stop,
+        # which this gives it for free since neither side of the comparison below involves them.
+        owns_the_session = False
 
         async def _release_sandbox() -> None:
-            """Drop this scan's sandbox from the session cache. Runs at most once."""
-            nonlocal released
+            """Drop this scan's sandbox from the session cache, if this attempt still owns it.
+            Runs at most once."""
+            nonlocal released, owns_the_session
             if released:
                 return
             released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
             own_attempt_key = _session_attempt_key(coverage_context)
+            owns_the_session = _owns_cached_session(coverage_context, scan_id)
             await _guarded_await(
                 _cleanup_after_audit_failure(scan_id, attempt_key=own_attempt_key)
                 if audit_failed
@@ -1551,8 +1581,11 @@ async def _run_scan(
         # here rather than earlier, so a step interrupted anywhere above still releases it.
         if cleanup_on_exit or scan_abnormal:
             await _release_sandbox()
-            # Last, so the sandbox looks live to the reaper through coverage and teardown.
-            await _guarded_await(heartbeat.stop(), bounded=False)
+            # Last, so the sandbox looks live to the reaper through coverage and teardown. Only
+            # this attempt's own heartbeat callback: a refused cleanup leaves a different,
+            # still-live attempt as the session's owner, and its heartbeat must keep ticking.
+            if owns_the_session:
+                await _guarded_await(heartbeat.stop(), bounded=False)
         else:
             heartbeat.alive = None
         logger.info("Strix scan %s done", scan_id)
@@ -1561,7 +1594,8 @@ async def _run_scan(
             # Only the two callbacks above can get here: one of them was interrupted after the
             # decision, and a failed phase's sandbox must not stay cached for a retry.
             await _release_sandbox()
-            await _guarded_await(heartbeat.stop(), bounded=False)
+            if owns_the_session:
+                await _guarded_await(heartbeat.stop(), bounded=False)
 
         # The scan body's own exception is already unwinding and stays primary. A
         # teardown-originated one is raised here instead, scrubbed like a scan failure when it

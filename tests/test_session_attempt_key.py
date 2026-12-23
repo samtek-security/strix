@@ -157,11 +157,15 @@ async def test_cleanup_refuses_a_mismatched_attempt(backend: _Backend) -> None:
     scan_id = "attempt-key-cleanup-refused"
     await _create(scan_id, attempt_key="attempt-a")
     # A stale attempt's own cleanup call, however it got here, must not tear down a session a
-    # newer attempt is recorded as owning.
-    await session_manager.cleanup(scan_id, attempt_key="attempt-stale")
+    # newer attempt is recorded as owning. Its own return value says so too: a caller sharing
+    # anything else with the session (a heartbeat - see test_cleanup_after_audit_failure_*)
+    # must be able to tell a refusal from a real teardown without re-deriving it.
+    refused = await session_manager.cleanup(scan_id, attempt_key="attempt-stale")
+    assert refused is False
     assert session_manager.session_attempt_key(scan_id) == "attempt-a"
     assert backend.client.deleted == []
-    await session_manager.cleanup(scan_id, attempt_key="attempt-a")
+    torn_down = await session_manager.cleanup(scan_id, attempt_key="attempt-a")
+    assert torn_down is True
     assert backend.client.deleted == [backend.session]
 
 
@@ -194,10 +198,55 @@ async def test_overlapping_attempts_only_the_recorded_owner_can_tear_down(
     reused = await _create(scan_id, attempt_key="attempt-b")
     assert reused is bundle
     # B, believing it owns the session it just reused, cannot tear it down under its own name.
-    await session_manager.cleanup(scan_id, attempt_key="attempt-b")
+    b_torn_down = await session_manager.cleanup(scan_id, attempt_key="attempt-b")
+    assert b_torn_down is False
     assert backend.client.deleted == []
     assert session_manager.session_attempt_key(scan_id) == "attempt-a"
     # Only a call naming the session's actual recorded owner succeeds.
-    await session_manager.cleanup(scan_id, attempt_key="attempt-a")
+    a_torn_down = await session_manager.cleanup(scan_id, attempt_key="attempt-a")
+    assert a_torn_down is True
     assert backend.client.deleted == [backend.session]
     assert session_manager.session_attempt_key(scan_id) == ""
+
+
+def test_owns_cached_session_ignores_a_replaced_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real fix for a review round's finding on this PR: ``runner._run_scan`` only stops the
+    SANDBOX HEARTBEAT shared with a reused session when this attempt is the session's recorded
+    owner. It must decide that from :func:`session_manager.session_attempt_key` directly, never
+    from whatever ``session_manager.cleanup`` returns - every existing test fixture replaces
+    ``cleanup`` with a stand-in that does not model ownership at all, and must keep getting the
+    pre-#4803 "yes, this attempt owns it" so their heartbeat assertions are unaffected by this PR.
+    """
+
+    async def _stand_in_cleanup(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(session_manager, "cleanup", _stand_in_cleanup)
+    # Nothing in the real cache, and this fixture never populates it: both sides read empty, so
+    # this reads as "yes, proceed" regardless of what the replaced cleanup would have done.
+    assert runner._owns_cached_session(None, "scan-with-a-replaced-cleanup") is True
+    ctx = _FakeCoverageContext({"lease_generation": 1})
+    assert runner._owns_cached_session(ctx, "scan-x") is True
+
+
+@pytest.mark.asyncio
+async def test_owns_cached_session_reads_the_real_cache(backend: _Backend) -> None:
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "attempt-key-owns-cached"
+    try:
+        await _create(scan_id, attempt_key="attempt-a")
+        a_ctx = _FakeCoverageContext({"broker_launch_id": "attempt-a"})
+        b_ctx = _FakeCoverageContext({"broker_launch_id": "attempt-b"})
+        # Patches encode_attempt_key's own rendering so the fakes above read as the exact strings
+        # the real session was created under, without needing dispatch_seq/lease_generation too.
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(session_manager, "encode_attempt_key", lambda launch_id, *_a: launch_id)
+        try:
+            assert runner._owns_cached_session(a_ctx, scan_id) is True
+            assert runner._owns_cached_session(b_ctx, scan_id) is False
+            # No coverage context at all (own identity ""): never in conflict with any owner.
+            assert runner._owns_cached_session(None, scan_id) is True
+        finally:
+            monkeypatch.undo()
+    finally:
+        await session_manager.cleanup(scan_id)
