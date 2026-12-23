@@ -769,6 +769,17 @@ async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
             "deferred sandbox bring-up is not supported with contained egress "
             f"(backend {backend_name!r})"
         )
+    if defer and heartbeat_alive is not None:
+        # The deferred branch below caches and returns the heartbeat without ever installing a
+        # liveness callback on it (that assignment only happens on the non-deferred success path,
+        # right before publish) - so a watchdog would run unconditionally forever, even once the
+        # deferred bring-up succeeds. No caller combines these today (recon's own runner never
+        # passes defer=True), so refuse the combination explicitly instead of silently losing the
+        # callback until deferred bring-up can install one of its own without racing a newer
+        # caller that reused the session in the meantime.
+        raise ValueError(
+            "deferred sandbox bring-up does not yet support a heartbeat_alive callback"
+        )
 
     if is_k8s:
         entries: dict[str | Path, BaseEntry] = {}
@@ -958,6 +969,18 @@ async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
     try:
         _require_current(is_current, "create_or_reuse", scan_id)
     except BaseException:
+        # caido_client is already live here (a scheduled CaidoBootstrapHandle task on the
+        # non-contained path, a connected GatewayCaptureClient on the contained path) - close it
+        # the same way cleanup() does, or its background task or connection outlives the sandbox
+        # _discard_session is about to delete out from under it.
+        try:
+            await caido_client.aclose()
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "create_or_reuse(%s): caido_client.aclose() raised on lease refusal",
+                scan_id,
+                exc_info=True,
+            )
         discard = asyncio.ensure_future(_discard_session(client, session))
         _track_discard(scan_id, discard)
         if new_heartbeat is not None:

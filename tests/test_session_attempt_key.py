@@ -581,3 +581,55 @@ async def test_heartbeat_alive_stays_unconditional_through_a_slow_bring_up(
     finally:
         backend.gate.set()
         await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_a_lease_flip_during_bring_up_closes_the_caido_client(
+    backend: _Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """recon#4814: the publish-time discard branch (same scenario as
+    test_a_lease_flip_during_bring_up_discards_the_result) must close caido_client before
+    discarding the sandbox, same as every other discard/cleanup path in this module - or its
+    scheduled CaidoBootstrapHandle task outlives the sandbox being deleted out from under it."""
+    scan_id = "guard-lease-flip-closes-caido"
+    closed: list[Any] = []
+    real_aclose = session_manager.CaidoBootstrapHandle.aclose
+
+    async def _tracking_aclose(self: Any) -> None:
+        closed.append(self)
+        await real_aclose(self)
+
+    monkeypatch.setattr(session_manager.CaidoBootstrapHandle, "aclose", _tracking_aclose)
+
+    calls = {"n": 0}
+
+    def flipping_guard() -> bool:
+        calls["n"] += 1
+        return calls["n"] == 1  # current for the early check, stale by the time of the recheck
+
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.create_or_reuse(
+            scan_id, image="img", local_sources=[], is_current=flipping_guard
+        )
+    assert closed  # the scheduled caido bootstrap was closed, not leaked
+    assert session_manager._SESSION_CACHE.get(scan_id) is None
+    assert backend.client.deleted == [backend.session]
+
+
+@pytest.mark.asyncio
+async def test_deferred_bring_up_rejects_a_heartbeat_alive_callback(backend: _Backend) -> None:
+    """recon#4814 (dormant gap): the deferred branch caches and returns the heartbeat without
+    ever installing a liveness callback on it, so a watchdog would run unconditionally forever
+    even once bring-up succeeds. No caller combines these today - refuse the combination
+    explicitly rather than silently losing the callback."""
+    scan_id = "guard-defer-rejects-heartbeat-alive"
+    with pytest.raises(ValueError, match="heartbeat_alive"):
+        await session_manager.create_or_reuse(
+            scan_id,
+            image="img",
+            local_sources=[],
+            defer=True,
+            heartbeat_alive="watchdog",
+        )
+    assert session_manager._SESSION_CACHE.get(scan_id) is None
+    assert backend.client.deleted == []
