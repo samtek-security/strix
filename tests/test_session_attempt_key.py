@@ -467,12 +467,16 @@ async def test_a_refused_guard_never_touches_a_reused_session_either(backend: _B
 async def test_create_or_reuse_installs_the_alive_callback_atomically(backend: _Backend) -> None:
     """No separate claim step: is_current is confirmed and heartbeat_alive installed before the
     SAME call releases its lock, so there is no window for a concurrent cleanup or a replacement
-    session to invalidate what the caller thinks it just got."""
+    session to invalidate what the caller thinks it just got. Not via the deferred path
+    (_create): a deferred bring-up runs in its own background task and never reaches the
+    publish point this test is about within the call itself."""
     del backend  # only needed to register the fake sandbox backend _create relies on
     scan_id = "guard-create-atomic"
     made: list[_Heartbeat] = []
-    bundle = await _create(
+    bundle = await session_manager.create_or_reuse(
         scan_id,
+        image="img",
+        local_sources=[],
         heartbeat_factory=_make_heartbeat_factory(made),
         heartbeat_alive="watchdog",
         is_current=_always_current,
@@ -520,3 +524,60 @@ async def test_a_replacement_bundle_is_never_mistaken_for_an_earlier_one(backend
     assert replacement_bundle["_heartbeat"] is not first_hb
     assert session_manager._SESSION_CACHE[scan_id] is replacement_bundle
     await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_a_lease_flip_during_bring_up_discards_the_result(backend: _Backend) -> None:
+    """The PM's own follow-up finding: the per-scan lock only protects against a concurrent
+    LOCAL caller, never against the external lease authority changing its mind during the
+    real, genuinely slow bring-up. is_current is checked again right before publishing."""
+    scan_id = "guard-lease-flips"
+    made: list[_Heartbeat] = []
+    calls = {"n": 0}
+
+    def flipping_guard() -> bool:
+        calls["n"] += 1
+        return calls["n"] == 1  # current for the early check, stale by the time of the recheck
+
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.create_or_reuse(
+            scan_id,
+            image="img",
+            local_sources=[],
+            heartbeat_factory=_make_heartbeat_factory(made),
+            is_current=flipping_guard,
+        )
+    assert session_manager._SESSION_CACHE.get(scan_id) is None
+    assert made and made[0].stop_calls == 1  # discarded, not leaked
+    assert backend.client.deleted == [backend.session]
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_alive_stays_unconditional_through_a_slow_bring_up(
+    backend: _Backend,
+) -> None:
+    """heartbeat_alive is the AGENT's own progress watchdog; there is no agent running yet
+    during bring-up, so installing it early could make a merely slow (or failing) bring-up
+    look stalled and get reaped. It stays at the heartbeat's own None default until bring-up
+    has actually succeeded, installed only right before the bundle publishes."""
+    scan_id = "guard-slow-bring-up"
+    made: list[_Heartbeat] = []
+    backend.gate.clear()
+    task = asyncio.create_task(
+        session_manager.create_or_reuse(
+            scan_id,
+            image="img",
+            local_sources=[],
+            heartbeat_factory=_make_heartbeat_factory(made),
+            heartbeat_alive="watchdog",
+        )
+    )
+    try:
+        await asyncio.sleep(0.05)
+        assert made and made[0].alive is None  # still unconditional while bring-up is in flight
+        backend.gate.set()
+        bundle = await task
+        assert bundle["_heartbeat"].alive == "watchdog"
+    finally:
+        backend.gate.set()
+        await session_manager.cleanup(scan_id)

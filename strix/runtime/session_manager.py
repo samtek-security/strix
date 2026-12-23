@@ -833,7 +833,12 @@ async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
     new_heartbeat = ensure_heartbeat("") if heartbeat_factory is not None else None
     if new_heartbeat is not None:
         heartbeat_path = str(new_heartbeat.path)
-        new_heartbeat.alive = heartbeat_alive
+        # Left at its constructor default (always considered alive) through the whole bring-up
+        # below, deliberately: heartbeat_alive is the AGENT's own progress watchdog, and there is
+        # no agent running yet to make any progress during setup. Installing it this early could
+        # make a merely slow bring-up, or its own failure-path discard, look stalled and get
+        # reaped. It is only ever installed once bring-up has actually succeeded, right before
+        # the bundle is published below.
 
     async def _bring_up() -> tuple[Any, Any]:
         report("Starting sandbox container")
@@ -942,6 +947,26 @@ async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
         with contextlib.suppress(BaseException):
             await asyncio.shield(discard)
         raise
+
+    # Re-checked here, right before publishing - never earlier: the external lease authority
+    # can change its mind during the real, genuinely slow work above (_bring_up, the proxy
+    # setup), and the per-scan lock only ever protects against a concurrent LOCAL caller, never
+    # against that authority itself. A refusal or raise here discards everything just
+    # provisioned through the exact same path a failed proxy setup already uses, so a stale
+    # attempt never publishes a sandbox nobody will ever be able to claim or tear down. Any
+    # window after this point is covered by cleanup's and set_heartbeat_alive's own guards.
+    try:
+        _require_current(is_current, "create_or_reuse", scan_id)
+    except BaseException:
+        discard = asyncio.ensure_future(_discard_session(client, session))
+        _track_discard(scan_id, discard)
+        if new_heartbeat is not None:
+            _stop_heartbeat_eventually(new_heartbeat, scan_id)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(discard)
+        raise
+    if new_heartbeat is not None:
+        new_heartbeat.alive = heartbeat_alive
 
     bundle = {
         "client": client,
