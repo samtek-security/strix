@@ -784,11 +784,16 @@ async def _run_scan(
         extra_env=scan_config.get("sandbox_env") or {},
     )
     heartbeat: _SandboxHeartbeat | None = bundle.get("_heartbeat")
+    # Whether this heartbeat is the one session_manager itself manages (it came back from a
+    # REAL create_or_reuse, under its own lock) - as opposed to a local fallback built below for
+    # a caller that replaced create_or_reuse with a stand-in never modelling heartbeat_factory at
+    # all (every existing test fixture that mocks it wholesale). Only a session-managed
+    # heartbeat can race a concurrent teardown; a fallback one cannot, because nothing else in
+    # the process could possibly be contending for it.
+    session_managed = heartbeat is not None
     if heartbeat is None:
-        # create_or_reuse was replaced by a stand-in that does not model heartbeat_factory at
-        # all (every existing test fixture that mocks it wholesale) - build one locally, the
-        # same way every caller before this parameter existed did. No race to protect against
-        # here: a caller that replaces create_or_reuse this way is never genuinely concurrent.
+        # No race to protect against here: a caller that replaces create_or_reuse this way is
+        # never genuinely concurrent.
         heartbeat = _build_heartbeat("")
         heartbeat.start(f"heartbeat-{scan_id}")
         bundle["_heartbeat"] = heartbeat
@@ -796,9 +801,18 @@ async def _run_scan(
     # attempt can still hold the SAME object a current attempt reads - overwriting its liveness
     # callback would silently disable the real owner's own stall detection, even though nothing
     # here duplicated the heartbeat itself.
-    await session_manager.set_heartbeat_alive(
+    claimed = await session_manager.set_heartbeat_alive(
         scan_id, heartbeat, heartbeat_alive, is_current=is_current
     )
+    if not claimed:
+        # is_current already said this attempt is not the current one for this engagement. Its
+        # own guarded cleanup will refuse to evict the session too, so nothing local can recover
+        # from here - fail the run closed rather than drive the agent against a sandbox this
+        # attempt does not legitimately own.
+        raise RuntimeError(
+            f"scan {scan_id!r}: is_current refused this attempt before the sandbox was ready; "
+            "a different attempt now owns the session"
+        )
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -1501,15 +1515,15 @@ async def _run_scan(
             place that heartbeat is ever stopped (recon#4803): attempts never start or stop it
             directly, so a stale attempt can never silently take the live one down with it.
 
-            Also stops this run's OWN heartbeat reference directly - redundant with, and harmless
-            alongside, cleanup's own internal stop when cleanup actually ran for real - unless
-            cleanup's OWN return says it refused (``False``): stopping the one shared heartbeat
-            directly here, bypassing that refusal, would still make a session a different, live
-            attempt owns look dead to the reaper. Never a SEPARATE ``is_current()`` call of its
-            own: that would race cleanup's own, already-settled answer, and could disagree with
-            it. A caller whose ``session_manager.cleanup`` is replaced by a stand-in (every
-            existing test fixture, none of them return a real bool) reads as "not refused" here,
-            so it keeps the old unconditional stop.
+            When ``session_managed`` is false (every existing test fixture that replaces
+            session_manager.cleanup with a stand-in never touching a real heartbeat), also stops
+            this run's own LOCAL heartbeat reference directly, unconditionally - nothing else in
+            the process could possibly be contending for it. A session-managed heartbeat is
+            NEVER stopped directly here, even when cleanup's own return looks like success: two
+            attempts tearing down concurrently can each see "nothing cached" and each read that
+            as success, racing the first attempt's own still-running container delete. Only
+            cleanup's own internal stop, which runs after that delete settles, may ever touch a
+            session-managed heartbeat.
             """
             nonlocal released
             if released:
@@ -1522,7 +1536,7 @@ async def _run_scan(
                 else session_manager.cleanup(scan_id, is_current=is_current),
                 bounded=False,
             )
-            if cleaned_up is not False:
+            if not session_managed and cleaned_up is not False:
                 await _guarded_await(heartbeat.stop(), bounded=False)
 
         # Report artifacts first: they need nothing from the sandbox, and writing them before
