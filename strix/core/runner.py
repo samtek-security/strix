@@ -767,6 +767,13 @@ async def _run_scan(
         _prune_heartbeats(heartbeat_dir(run_dir).parent)
         return _SandboxHeartbeat(_attempt_heartbeat_path(heartbeat_dir(run_dir)))
 
+    # is_current is checked by create_or_reuse itself, under its own lock, before it creates a
+    # new sandbox or hands back a reused one - never a separate claim step afterward. A refusal
+    # (or the guard raising) raises SessionNotCurrentError before anything is created, started or
+    # handed back: no sandbox, no heartbeat, no cache entry, nothing for this attempt to clean
+    # up. heartbeat_alive is installed on the real heartbeat before create_or_reuse ever
+    # releases that lock, so there is no window left for a concurrent cleanup, or a replacement
+    # session, to invalidate what this call thinks it still holds.
     bundle = await session_manager.create_or_reuse(
         scan_id,
         image=image,
@@ -778,6 +785,8 @@ async def _run_scan(
         gateway_target_ports=gateway_target_ports,
         engagement_id=engagement_id,
         heartbeat_factory=_build_heartbeat,
+        heartbeat_alive=heartbeat_alive,
+        is_current=is_current,
         # Brokered credentials injected into the sandbox env, not the prompt (#34):
         # {RECON_CRED_<role>: password} lands in the container Environment so the
         # agent (and the header-auth authz probes) read the secret from env.
@@ -793,26 +802,11 @@ async def _run_scan(
     session_managed = heartbeat is not None
     if heartbeat is None:
         # No race to protect against here: a caller that replaces create_or_reuse this way is
-        # never genuinely concurrent.
+        # never genuinely concurrent, and never modelled is_current/heartbeat_alive either.
         heartbeat = _build_heartbeat("")
         heartbeat.start(f"heartbeat-{scan_id}")
+        heartbeat.alive = heartbeat_alive
         bundle["_heartbeat"] = heartbeat
-    # Guarded: there is exactly one heartbeat per sandbox, but a stale, genuinely concurrent
-    # attempt can still hold the SAME object a current attempt reads - overwriting its liveness
-    # callback would silently disable the real owner's own stall detection, even though nothing
-    # here duplicated the heartbeat itself.
-    claimed = await session_manager.set_heartbeat_alive(
-        scan_id, heartbeat, heartbeat_alive, is_current=is_current
-    )
-    if not claimed:
-        # is_current already said this attempt is not the current one for this engagement. Its
-        # own guarded cleanup will refuse to evict the session too, so nothing local can recover
-        # from here - fail the run closed rather than drive the agent against a sandbox this
-        # attempt does not legitimately own.
-        raise RuntimeError(
-            f"scan {scan_id!r}: is_current refused this attempt before the sandbox was ready; "
-            "a different attempt now owns the session"
-        )
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -1552,9 +1546,15 @@ async def _run_scan(
         else:
             # Retaining the sandbox for a later phase: guarded exactly like installing the
             # callback was - a stale attempt's own retain-without-release must not clear the
-            # real owner's liveness callback on the one heartbeat they share.
-            await session_manager.set_heartbeat_alive(
-                scan_id, heartbeat, None, is_current=is_current
+            # real owner's liveness callback on the one heartbeat they share. Routed through the
+            # same teardown guard as every other step here, so a cancellation while this await is
+            # still contending for the lock still reaches teardown_logging and the
+            # scan_abnormal/not-released fallback release below, instead of skipping them.
+            await _guarded_await(
+                session_manager.set_heartbeat_alive(
+                    scan_id, heartbeat, None, is_current=is_current
+                ),
+                bounded=False,
             )
         logger.info("Strix scan %s done", scan_id)
         _guarded_call(teardown_logging)

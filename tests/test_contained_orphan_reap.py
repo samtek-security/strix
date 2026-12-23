@@ -1044,12 +1044,13 @@ async def test_a_cold_retry_leaves_the_old_attempts_heartbeat_readable(
     run_dir = tmp_path / "recon_runs" / "scan-cold"
     monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: run_dir)
     monkeypatch.setattr(runner, "runtime_state_dir", lambda d: d / ".state")
-    passed: dict[str, str] = {}
+    passed: dict[str, Any] = {}
 
     async def _create_or_reuse(*_a: Any, **kw: Any) -> dict[str, Any]:
         hb = kw["heartbeat_factory"]("")
         hb.start("heartbeat-scan-cold")
         passed["path"] = str(hb.path)
+        passed["heartbeat"] = hb
         return {"client": object(), "session": object(), "caido_client": None, "_heartbeat": hb}
 
     async def _root(**_kwargs: Any) -> None:
@@ -1057,12 +1058,20 @@ async def test_a_cold_retry_leaves_the_old_attempts_heartbeat_readable(
 
     monkeypatch.setattr(session_manager, "create_or_reuse", _create_or_reuse)
     monkeypatch.setattr(runner, "run_agent_loop", _root)
-    await runner.run_strix_scan(
-        scan_config={"targets": [], "scan_mode": "deep"},
-        scan_id="scan-cold",
-        image="img",
-        coordinator=runner.AgentCoordinator(),
-    )
+    try:
+        await runner.run_strix_scan(
+            scan_config={"targets": [], "scan_mode": "deep"},
+            scan_id="scan-cold",
+            image="img",
+            coordinator=runner.AgentCoordinator(),
+        )
+    finally:
+        # This fake's own real heartbeat thread is never stopped by anything else - cleanup is
+        # mocked too (see _wire_runner) - and left running it could re-touch the file below right
+        # as the test ages it, making the reaping assertion timing-dependent. Stop it ourselves,
+        # even if an assertion above raises first.
+        if "heartbeat" in passed:
+            await passed["heartbeat"].stop()
     heartbeat = Path(passed["path"])
     assert run_dir not in heartbeat.parents, "the heartbeat must not live in the run directory"
     assert heartbeat.exists()

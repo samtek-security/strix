@@ -428,3 +428,95 @@ async def test_set_heartbeat_alive_fails_closed_when_the_guard_itself_raises(
     assert result is False
     assert hb.alive == "real-owner-watchdog"
     await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_guard_creates_no_sandbox_and_no_heartbeat(backend: _Backend) -> None:
+    """The PM's own spec for the folded create_or_reuse: a refusal before creation leaves
+    nothing behind - no sandbox, no heartbeat, no cache entry - for anyone to clean up."""
+    scan_id = "guard-create-refused"
+    made: list[_Heartbeat] = []
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await _create(
+            scan_id, heartbeat_factory=_make_heartbeat_factory(made), is_current=_never_current
+        )
+    assert made == []
+    assert backend.calls == 0
+    assert session_manager._SESSION_CACHE.get(scan_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_guard_never_touches_a_reused_session_either(backend: _Backend) -> None:
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-reuse-refused"
+    made: list[_Heartbeat] = []
+    factory = _make_heartbeat_factory(made)
+    bundle = await _create(scan_id, heartbeat_factory=factory)
+    original_hb = made[0]
+    original_hb.alive = "real-owner-watchdog"
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await _create(scan_id, heartbeat_factory=factory, is_current=_never_current)
+    # Untouched: still cached, same heartbeat, same callback - the refused call changed nothing.
+    assert session_manager._SESSION_CACHE[scan_id] is bundle
+    assert len(made) == 1
+    assert original_hb.alive == "real-owner-watchdog"
+    await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_create_or_reuse_installs_the_alive_callback_atomically(backend: _Backend) -> None:
+    """No separate claim step: is_current is confirmed and heartbeat_alive installed before the
+    SAME call releases its lock, so there is no window for a concurrent cleanup or a replacement
+    session to invalidate what the caller thinks it just got."""
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-create-atomic"
+    made: list[_Heartbeat] = []
+    bundle = await _create(
+        scan_id,
+        heartbeat_factory=_make_heartbeat_factory(made),
+        heartbeat_alive="watchdog",
+        is_current=_always_current,
+    )
+    assert made[0].alive == "watchdog"
+    assert bundle["_heartbeat"] is made[0]
+    await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_an_evicted_session_is_never_handed_out_as_if_still_live(backend: _Backend) -> None:
+    """A caller cannot be handed a session that is concurrently being torn down: create_or_reuse
+    and cleanup share the same per-scan lock, so a cleanup that already ran leaves nothing for a
+    later create_or_reuse call to mistake for the dying session - it gets a genuinely fresh one."""
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-evicted-session"
+    made: list[_Heartbeat] = []
+    factory = _make_heartbeat_factory(made)
+    await _create(scan_id, heartbeat_factory=factory)
+    first_hb = made[0]
+    await session_manager.cleanup(scan_id)
+    assert session_manager._SESSION_CACHE.get(scan_id) is None
+
+    second_bundle = await _create(scan_id, heartbeat_factory=factory)
+    assert len(made) == 2
+    assert second_bundle["_heartbeat"] is not first_hb
+    await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_bundle_is_never_mistaken_for_an_earlier_one(backend: _Backend) -> None:
+    """A caller that captured an earlier bundle, torn down and replaced since, must not mistake
+    the NEW bundle's heartbeat for the one it originally held - exercised here the same way
+    runner.py would notice: by identity, not just by scan_id."""
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-replacement-bundle"
+    made: list[_Heartbeat] = []
+    factory = _make_heartbeat_factory(made)
+    first_bundle = await _create(scan_id, heartbeat_factory=factory)
+    first_hb = first_bundle["_heartbeat"]
+    await session_manager.cleanup(scan_id)
+
+    replacement_bundle = await _create(scan_id, heartbeat_factory=factory)
+    assert replacement_bundle is not first_bundle
+    assert replacement_bundle["_heartbeat"] is not first_hb
+    assert session_manager._SESSION_CACHE[scan_id] is replacement_bundle
+    await session_manager.cleanup(scan_id)
