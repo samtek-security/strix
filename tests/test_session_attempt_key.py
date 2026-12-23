@@ -355,3 +355,42 @@ async def test_creation_lock_is_released_once_nobody_still_needs_it(backend: _Ba
     finally:
         backend.gate.set()
         await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_set_heartbeat_alive_with_no_guard_stays_unconditional(backend: _Backend) -> None:
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-alive-unconditional"
+    bundle = await _create(scan_id, heartbeat_factory=_make_heartbeat_factory([]))
+    hb = bundle["_heartbeat"]
+    assert await session_manager.set_heartbeat_alive(scan_id, hb, "watchdog") is True
+    assert hb.alive == "watchdog"
+    await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_set_heartbeat_alive_honors_a_refusing_guard(backend: _Backend) -> None:
+    """The scenario a review round found: a stale, genuinely concurrent attempt holds the SAME
+    heartbeat object a current attempt reads - overwriting its callback would silently disable
+    the real owner's own stall detection even though the object itself was never duplicated."""
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-alive-refused"
+    bundle = await _create(scan_id, heartbeat_factory=_make_heartbeat_factory([]))
+    hb = bundle["_heartbeat"]
+    await session_manager.set_heartbeat_alive(scan_id, hb, "real-owner-watchdog")
+    refused = await session_manager.set_heartbeat_alive(
+        scan_id, hb, "stale-attempts-watchdog", is_current=_never_current
+    )
+    assert refused is False
+    assert hb.alive == "real-owner-watchdog"
+    await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_set_heartbeat_alive_with_a_guard_still_succeeds_when_nothing_is_cached() -> None:
+    hb = _Heartbeat("standalone")
+    result = await session_manager.set_heartbeat_alive(
+        "guard-alive-nothing-cached", hb, "watchdog", is_current=_never_current
+    )
+    assert result is True
+    assert hb.alive == "watchdog"

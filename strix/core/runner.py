@@ -211,7 +211,10 @@ def _save_stop_artifacts() -> None:
 
 async def _cleanup_after_audit_failure(
     scan_id: str, *, is_current: Callable[[], bool] | None = None
-) -> None:
+) -> bool:
+    """Returns whatever ``session_manager.cleanup`` itself returned - see its own docstring -
+    or ``False`` if it never ran at all, so a caller deciding whether it may ALSO touch the
+    sandbox's shared heartbeat directly never does so on an unconfirmed outcome."""
     task = asyncio.create_task(session_manager.cleanup(scan_id, is_current=is_current))
     while not task.done():
         try:
@@ -221,9 +224,10 @@ async def _cleanup_after_audit_failure(
         except Exception:  # noqa: BLE001 - preserve the audit failure
             break
     try:
-        await task
+        return await task
     except (Exception, asyncio.CancelledError):
         logger.exception("Sandbox cleanup failed after audit failure for scan %s", scan_id)
+        return False
 
 
 def _note_exit_reason(reason: str) -> None:
@@ -788,10 +792,13 @@ async def _run_scan(
         heartbeat = _build_heartbeat("")
         heartbeat.start(f"heartbeat-{scan_id}")
         bundle["_heartbeat"] = heartbeat
-    # Never guarded: there is exactly one heartbeat per sandbox now, created under
-    # create_or_reuse's own lock, so there is no "someone else's" heartbeat to clobber by
-    # setting its liveness callback - unchanged from every caller before recon#4803 existed.
-    heartbeat.alive = heartbeat_alive
+    # Guarded: there is exactly one heartbeat per sandbox, but a stale, genuinely concurrent
+    # attempt can still hold the SAME object a current attempt reads - overwriting its liveness
+    # callback would silently disable the real owner's own stall detection, even though nothing
+    # here duplicated the heartbeat itself.
+    await session_manager.set_heartbeat_alive(
+        scan_id, heartbeat, heartbeat_alive, is_current=is_current
+    )
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")
 
@@ -1494,27 +1501,28 @@ async def _run_scan(
             place that heartbeat is ever stopped (recon#4803): attempts never start or stop it
             directly, so a stale attempt can never silently take the live one down with it.
 
-            Also stops this run's OWN heartbeat reference directly, unconditionally when
-            ``is_current`` is ``None`` (every caller before it existed, including every test
-            fixture that replaces session_manager.cleanup with a stand-in that never touches a
-            real heartbeat) - redundant with, and harmless alongside, cleanup's own internal
-            stop when cleanup actually ran for real. Skipped only when a REAL ``is_current``
-            guard says this attempt is no longer current: stopping the one shared heartbeat
-            directly here, bypassing cleanup's own refusal to evict the session, would still
-            make a session a different, live attempt owns look dead to the reaper.
+            Also stops this run's OWN heartbeat reference directly - redundant with, and harmless
+            alongside, cleanup's own internal stop when cleanup actually ran for real - unless
+            cleanup's OWN return says it refused (``False``): stopping the one shared heartbeat
+            directly here, bypassing that refusal, would still make a session a different, live
+            attempt owns look dead to the reaper. Never a SEPARATE ``is_current()`` call of its
+            own: that would race cleanup's own, already-settled answer, and could disagree with
+            it. A caller whose ``session_manager.cleanup`` is replaced by a stand-in (every
+            existing test fixture, none of them return a real bool) reads as "not refused" here,
+            so it keeps the old unconditional stop.
             """
             nonlocal released
             if released:
                 return
             released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
-            await _guarded_await(
+            cleaned_up = await _guarded_await(
                 _cleanup_after_audit_failure(scan_id, is_current=is_current)
                 if audit_failed
                 else session_manager.cleanup(scan_id, is_current=is_current),
                 bounded=False,
             )
-            if is_current is None or is_current():
+            if cleaned_up is not False:
                 await _guarded_await(heartbeat.stop(), bounded=False)
 
         # Report artifacts first: they need nothing from the sandbox, and writing them before
@@ -1528,10 +1536,12 @@ async def _run_scan(
         if cleanup_on_exit or scan_abnormal:
             await _release_sandbox()
         else:
-            # Retaining the sandbox for a later phase: unconditional, same as every caller
-            # before recon#4803 existed - there is exactly one heartbeat per sandbox now, so
-            # releasing this attempt's own liveness callback is never someone else's to protect.
-            heartbeat.alive = None
+            # Retaining the sandbox for a later phase: guarded exactly like installing the
+            # callback was - a stale attempt's own retain-without-release must not clear the
+            # real owner's liveness callback on the one heartbeat they share.
+            await session_manager.set_heartbeat_alive(
+                scan_id, heartbeat, None, is_current=is_current
+            )
         logger.info("Strix scan %s done", scan_id)
         _guarded_call(teardown_logging)
         if scan_abnormal and not released:

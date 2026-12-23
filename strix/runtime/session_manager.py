@@ -688,13 +688,6 @@ async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
         logger.info("Reusing existing sandbox session for scan %s", scan_id)
         return cached
 
-    # A brand new session: this is the only attempt that can possibly be creating one right now
-    # (the per-scan lock), so its heartbeat is started here, under that same lock, rather than by
-    # whichever caller happened to reach this function first outside it.
-    new_heartbeat = ensure_heartbeat("") if heartbeat_factory is not None else None
-    if new_heartbeat is not None:
-        heartbeat_path = str(new_heartbeat.path)
-
     is_k8s = backend_name in _K8S_BACKENDS
     contained = _truthy_env("RECON_CONTAINED_EGRESS") or backend_name in _CONTAINED_BACKENDS
     if defer and contained:
@@ -757,6 +750,15 @@ async def _create_or_reuse_locked(  # noqa: PLR0912, PLR0915
         backend_name,
         image,
     )
+
+    # A brand new session: this is the only attempt that can possibly be creating one right now
+    # (the per-scan lock), so its heartbeat is started here, under that same lock, rather than by
+    # whichever caller happened to reach this function first outside it. Started only now, after
+    # every synchronous setup step above that could still raise has already succeeded, so a
+    # rejected or invalid call never leaves a thread behind that nothing will ever stop.
+    new_heartbeat = ensure_heartbeat("") if heartbeat_factory is not None else None
+    if new_heartbeat is not None:
+        heartbeat_path = str(new_heartbeat.path)
 
     async def _bring_up() -> tuple[Any, Any]:
         report("Starting sandbox container")
@@ -1077,6 +1079,33 @@ async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> byte
     kept = take_browser_refusals(scan_id)
     joined = b"\n".join(part.rstrip(b"\n") for part in (kept, live) if part)
     return joined + b"\n" if joined else b""
+
+
+async def set_heartbeat_alive(
+    scan_id: str,
+    heartbeat: Any,
+    alive: Callable[[], bool] | None,
+    *,
+    is_current: Callable[[], bool] | None = None,
+) -> bool:
+    """Set ``heartbeat.alive``, unless ``is_current`` says this caller no longer may.
+
+    There is exactly one heartbeat per sandbox (see :func:`create_or_reuse`'s own
+    ``heartbeat_factory``), so a stale attempt that still holds a reference to it is holding the
+    SAME object a current attempt also reads - overwriting its liveness callback with a stale
+    attempt's own (or clearing it to retain a sandbox the stale attempt no longer owns) would
+    silently take over or disable the real owner's own stall detection, even though the object
+    itself was never duplicated. Checked under the same per-scan lock :func:`create_or_reuse` and
+    :func:`cleanup` use, right before acting, and only when a real session is cached under
+    ``scan_id`` - nothing to protect means nothing to refuse. ``is_current`` omitted (``None``,
+    the default): unconditional, matching every caller before this guard existed.
+    """
+    async with held_creation_lock(scan_id):
+        if scan_id in _SESSION_CACHE and is_current is not None and not is_current():
+            logger.info("set_heartbeat_alive(%s): guard refused; callback left as is", scan_id)
+            return False
+        heartbeat.alive = alive
+        return True
 
 
 async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None) -> bool:  # noqa: PLR0912
