@@ -698,3 +698,50 @@ async def test_collect_browser_refusals_refuses_the_take_when_the_guard_says_no(
     )
     assert collected == b'{"kept": 1}\n{"live": 1}\n'
     session_manager._SESSION_CACHE.pop("scan-take-3", None)
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_refusals_checks_ownership_exactly_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """recon#4856 round 2 review: is_current asks the control plane fresh every call, so two
+    separate rechecks (one gating the live read's own dedup commit, one gating the kept take)
+    could answer differently from each other - a caller passing the first and failing the second
+    would have the live read committed as "already returned" with nothing handed back for it,
+    lost for good. A guard that would refuse a second ask must never get the chance to: both
+    commits share exactly one answer."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-take-4": b'{"kept": 1}\n'})
+    client = _RecordingClient(b'{"live": 1}\n')
+    session_manager._SESSION_CACHE["scan-take-4"] = {"client": client, "session": object()}
+    calls = []
+
+    def current_once_then_not() -> bool:
+        # True on the first ask; a design with two separate rechecks would make a second ask,
+        # which this would answer False.
+        calls.append(None)
+        return len(calls) == 1
+
+    collected = await session_manager.collect_browser_refusals(
+        "scan-take-4", is_current=current_once_then_not
+    )
+    assert collected == b'{"kept": 1}\n{"live": 1}\n'
+    assert len(calls) == 1
+    session_manager._SESSION_CACHE.pop("scan-take-4", None)
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_refusals_still_returns_kept_records_on_an_ordinary_read_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An is_current refusal (round 1/2 above) must withhold the kept records; an ordinary read
+    failure (a daemon hiccup, nothing to do with ownership) must not - that loss predates this
+    guard and collect_browser_refusals must still hand back what this attempt is owed."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-take-5": b'{"kept": 1}\n'})
+    client = _RecordingClient(RuntimeError("daemon busy"))
+    session_manager._SESSION_CACHE["scan-take-5"] = {"client": client, "session": object()}
+    collected = await session_manager.collect_browser_refusals(
+        "scan-take-5", is_current=_always_current
+    )
+    assert collected == b'{"kept": 1}\n'
+    assert "scan-take-5" not in session_manager._BROWSER_REFUSALS
+    session_manager._SESSION_CACHE.pop("scan-take-5", None)
