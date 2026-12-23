@@ -1113,7 +1113,8 @@ _POD_READ_INCOMPLETE = b'{"pod_read_incomplete": true}'
 
 
 async def _read_browser_refusals(
-    scan_id: str, bundle: dict[str, Any], deadline: float
+    scan_id: str, bundle: dict[str, Any], deadline: float,
+    *, is_current: Callable[[], bool] | None = None,
 ) -> bytes | None:
     """The lines of the live sandbox's record that no earlier read of this bundle returned.
 
@@ -1125,6 +1126,15 @@ async def _read_browser_refusals(
 
     Reads of one bundle are serialized on its lock, held across the read and the update, and
     ``deadline`` bounds the lock wait with the read.
+
+    ``is_current`` (recon#4856): rechecked right after ``reader(session)`` returns, before the
+    running dedup total (``_browser_refusals_seen``) ever commits - that live network read is the
+    real-time gap a newer attempt can take this scan over in, the same shape resume_checkpoint's
+    own recheck-around-a-network-read already uses for its event counter. A refusal there is
+    treated exactly like any other failed read below (``None``, ``_browser_refusals_read``
+    cleared): committing the merge with these lines marked seen, with nothing to show for having
+    read them, would make them unreadably "already returned" to whichever attempt the guard says
+    is actually current - the same records lost for good.
 
     Known limit: a line names no Pod, so the same line from two Pods on separate partial reads is
     counted once (recon#4080).
@@ -1139,6 +1149,11 @@ async def _read_browser_refusals(
             if reader is None or session is None or pending:
                 return b""
             record = bytes(await reader(session))
+            if not _passes_guard(is_current, "_read_browser_refusals", scan_id):
+                raise SessionNotCurrentError(
+                    f"_read_browser_refusals({scan_id}): is_current refused; "
+                    "the read is discarded, not committed"
+                )
             lines, incomplete = _parse_record(record)
             already: Counter[bytes] = bundle.get("_browser_refusals_seen", Counter())
             # Consume the running total's budget in the record's own order, so a line already
@@ -1216,15 +1231,18 @@ async def collect_browser_refusals(
     and the live sandbox's own, which its teardown then does not keep again.
 
     ``is_current`` (recon#4856): a caller's own recheck immediately before calling this cannot
-    close the ownership race by itself - the live read below awaits the sandbox, real time a
-    newer attempt can take this scan_id over in, so the actual check has to sit immediately
-    before the destructive take that follows it, not only before this whole call. Passed
-    straight to :func:`take_browser_refusals`, which is where that check now lives."""
+    close the ownership race by itself - both the live read below and the kept-records take that
+    follows it have their own real-time gap a newer attempt can take this scan_id over in, so
+    each checks for itself, immediately before its own commit, rather than once at the top.
+    Passed to both :func:`_read_browser_refusals` and :func:`take_browser_refusals`, which is
+    where those checks now live."""
     bundle = _SESSION_CACHE.get(scan_id)
     # A failed read's None is for a caller about to lose this bundle, so it can mark the record
     # incomplete before that happens. The bundle is still here for this call, so the caller still
     # has it to check on its own (session_manager._left_unread), the same as a failed read ever did.
-    live = (await _read_browser_refusals(scan_id, bundle, deadline) or b"") if bundle else b""
+    live = (
+        await _read_browser_refusals(scan_id, bundle, deadline, is_current=is_current) or b""
+    ) if bundle else b""
     # Taken only now: a caller cancelled during the live read leaves them for the next collection.
     kept = take_browser_refusals(scan_id, is_current=is_current)
     joined = b"\n".join(part.rstrip(b"\n") for part in (kept, live) if part)

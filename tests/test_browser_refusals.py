@@ -678,22 +678,23 @@ async def test_collect_browser_refusals_refuses_the_take_when_the_guard_says_no(
 ) -> None:
     """recon#4856: a caller-side recheck before calling collect_browser_refusals cannot close the
     ownership race by itself, because the live sandbox read inside it is real time a newer attempt
-    can take the scan over in. The guard passed through to the destructive take is what actually
-    closes it - a refusal there must raise, not silently hand a stale caller someone else's
-    record, and the kept record must survive for a legitimate, later collection."""
+    can take the scan over in. A refusal must raise, not silently hand a stale caller someone
+    else's record, and - round 1 review - it must not cost the live record either: the read ran
+    and would otherwise mark those lines as already returned, unreadable to whoever the guard
+    says is actually current. Both the kept and the just-read live record must survive, whole,
+    for a legitimate, later collection."""
     monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-take-3": b'{"kept": 1}\n'})
     client = _RecordingClient(b'{"live": 1}\n')
     session_manager._SESSION_CACHE["scan-take-3"] = {"client": client, "session": object()}
     with pytest.raises(session_manager.SessionNotCurrentError):
         await session_manager.collect_browser_refusals("scan-take-3", is_current=_never_current)
-    # The live read still ran and was tracked (nothing about the read itself is gated), but
-    # nothing was taken: both the kept and the live record are there for the next, current call.
+    # Nothing was taken, and the live read's own dedup bookkeeping never committed either.
     assert session_manager._BROWSER_REFUSALS["scan-take-3"] == b'{"kept": 1}\n'
-    # The live read itself already counted the one line toward this bundle's running total (the
-    # read is not gated, only the take); a second read of the same unchanged record returns no
-    # new lines, but the kept record the refused take above left alone still comes through.
+    assert "_browser_refusals_seen" not in session_manager._SESSION_CACHE["scan-take-3"]
+    # The next, legitimate call gets everything: the kept record the refused take left alone, and
+    # the live line the refused read never marked seen.
     collected = await session_manager.collect_browser_refusals(
         "scan-take-3", is_current=_always_current
     )
-    assert collected == b'{"kept": 1}\n'
+    assert collected == b'{"kept": 1}\n{"live": 1}\n'
     session_manager._SESSION_CACHE.pop("scan-take-3", None)
