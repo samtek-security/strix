@@ -540,11 +540,19 @@ def _passes_guard(is_current: Callable[[], bool] | None, caller: str, scan_id: s
     ``set_heartbeat_alive`` entirely, and a caller that only wraps the ``await`` in a
     best-effort shield (catching the exception and treating the call as settled with no result)
     could then misread "unconfirmed" as "succeeded."
+
+    Checked by exact identity against ``True``, never ``bool(...)`` (matches
+    ``coverage_worker._browser_proof_session_confirmed_current``'s own guard, recon#4803 round
+    4 review): an async ``is_current`` called without awaiting returns a coroutine object, which
+    is always truthy, so a plain truthiness check would grant access without ever actually
+    confirming currency. This guard is documented and tested as synchronous
+    (``Callable[[], bool]``); a coroutine or any other non-``True`` truthy value refuses exactly
+    like ``False``.
     """
     if is_current is None:
         return True
     try:
-        if is_current():
+        if is_current() is True:
             return True
     except Exception:  # noqa: BLE001 - treated as a refusal, not a failure, below
         logger.warning(

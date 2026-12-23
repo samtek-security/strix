@@ -413,6 +413,53 @@ async def test_cleanup_fails_closed_when_the_guard_itself_raises(backend: _Backe
     await session_manager.cleanup(scan_id)  # no guard: still tears down normally afterward
 
 
+async def _async_current() -> bool:
+    return True
+
+
+def _truthy_non_bool_guard() -> int:
+    return 1
+
+
+def _none_guard() -> None:
+    return None
+
+
+@pytest.mark.asyncio
+async def test_cleanup_fails_closed_on_an_unawaited_async_guard(backend: _Backend) -> None:
+    """recon#4803 round 4 review: ``is_current`` is documented and typed as a synchronous
+    ``Callable[[], bool]``. A caller that mistakenly hands an async def still gets called the
+    same way here - never awaited - and the resulting coroutine object is always truthy, so a
+    plain truthiness check would grant access without the guard ever actually running. Checked
+    by exact identity against ``True`` instead, so this refuses exactly like ``False`` does."""
+    scan_id = "guard-cleanup-async-unawaited"
+    await _create(scan_id)
+    result = await session_manager.cleanup(scan_id, is_current=_async_current)
+    assert result is False
+    assert backend.client.deleted == []
+    await session_manager.cleanup(scan_id)  # no guard: still tears down normally afterward
+
+
+@pytest.mark.asyncio
+async def test_cleanup_fails_closed_on_a_truthy_non_bool_guard(backend: _Backend) -> None:
+    scan_id = "guard-cleanup-truthy-non-bool"
+    await _create(scan_id)
+    result = await session_manager.cleanup(scan_id, is_current=_truthy_non_bool_guard)
+    assert result is False
+    assert backend.client.deleted == []
+    await session_manager.cleanup(scan_id)  # no guard: still tears down normally afterward
+
+
+@pytest.mark.asyncio
+async def test_cleanup_fails_closed_on_a_guard_that_returns_none(backend: _Backend) -> None:
+    scan_id = "guard-cleanup-none"
+    await _create(scan_id)
+    result = await session_manager.cleanup(scan_id, is_current=_none_guard)
+    assert result is False
+    assert backend.client.deleted == []
+    await session_manager.cleanup(scan_id)  # no guard: still tears down normally afterward
+
+
 @pytest.mark.asyncio
 async def test_set_heartbeat_alive_fails_closed_when_the_guard_itself_raises(
     backend: _Backend,
