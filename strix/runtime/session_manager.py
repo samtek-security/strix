@@ -35,7 +35,7 @@ from strix.runtime.deferred_session import DeferredSandboxClient, DeferredSandbo
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from agents.sandbox.session import BaseSandboxSession
 
@@ -542,6 +542,35 @@ def _creation_lock(scan_id: str) -> asyncio.Lock:
     return lock
 
 
+@contextlib.asynccontextmanager
+async def held_creation_lock(scan_id: str) -> AsyncIterator[None]:
+    """Hold ``scan_id``'s creation lock, reference-counted (see :func:`_creation_lock`).
+
+    Public for a caller that would need to decide something ELSE under the same exclusion as
+    session creation - :func:`strix.core.runner._run_scan`'s own heartbeat setup reads and may
+    start a heartbeat BEFORE calling :func:`create_or_reuse` at all, so two attempts that both
+    miss the cache can each start their own heartbeat before either one reaches the lock this
+    module enforces on its own (recon#4803, round 4's own finding - open, not yet closed: such a
+    caller would need ``_create_or_reuse_locked`` directly, since the public ``create_or_reuse``
+    would try to acquire this same, non-reentrant lock a second time and deadlock, and every
+    existing test that monkeypatches the public function - replacing its own lock along with it
+    - would then hit the real, unmocked internal implementation instead and hang on a real
+    backend. Fixing it needs that conflict resolved first, tracked separately rather than forced
+    here).
+    """
+    _CREATION_LOCK_WAITERS[scan_id] = _CREATION_LOCK_WAITERS.get(scan_id, 0) + 1
+    try:
+        async with _creation_lock(scan_id):
+            yield
+    finally:
+        remaining = _CREATION_LOCK_WAITERS.get(scan_id, 1) - 1
+        if remaining <= 0:
+            _CREATION_LOCK_WAITERS.pop(scan_id, None)
+            _CREATION_LOCKS.pop(scan_id, None)
+        else:
+            _CREATION_LOCK_WAITERS[scan_id] = remaining
+
+
 async def create_or_reuse(
     scan_id: str,
     *,
@@ -560,34 +589,25 @@ async def create_or_reuse(
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
 
-    Serializes on ``scan_id`` (see :func:`_creation_lock`): a second, concurrent call for the
+    Serializes on ``scan_id`` (see :func:`held_creation_lock`): a second, concurrent call for the
     same ``scan_id`` waits for this one to finish instead of racing it to create its own sandbox.
     """
-    _CREATION_LOCK_WAITERS[scan_id] = _CREATION_LOCK_WAITERS.get(scan_id, 0) + 1
-    try:
-        async with _creation_lock(scan_id):
-            return await _create_or_reuse_locked(
-                scan_id,
-                image=image,
-                local_sources=local_sources,
-                extra_files=extra_files,
-                status_sink=status_sink,
-                defer=defer,
-                extra_env=extra_env,
-                heartbeat_path=heartbeat_path,
-                gateway_spec_path=gateway_spec_path,
-                gateway_spec_json=gateway_spec_json,
-                gateway_target_ports=gateway_target_ports,
-                engagement_id=engagement_id,
-                attempt_key=attempt_key,
-            )
-    finally:
-        remaining = _CREATION_LOCK_WAITERS.get(scan_id, 1) - 1
-        if remaining <= 0:
-            _CREATION_LOCK_WAITERS.pop(scan_id, None)
-            _CREATION_LOCKS.pop(scan_id, None)
-        else:
-            _CREATION_LOCK_WAITERS[scan_id] = remaining
+    async with held_creation_lock(scan_id):
+        return await _create_or_reuse_locked(
+            scan_id,
+            image=image,
+            local_sources=local_sources,
+            extra_files=extra_files,
+            status_sink=status_sink,
+            defer=defer,
+            extra_env=extra_env,
+            heartbeat_path=heartbeat_path,
+            gateway_spec_path=gateway_spec_path,
+            gateway_spec_json=gateway_spec_json,
+            gateway_target_ports=gateway_target_ports,
+            engagement_id=engagement_id,
+            attempt_key=attempt_key,
+        )
 
 
 async def _create_or_reuse_locked(  # noqa: PLR0915

@@ -832,6 +832,15 @@ async def _run_scan(
     # The active owner's liveness check stays in place until create_or_reuse has accepted this call:
     # a call it rejects (another engagement, a changed gateway policy) must not swap the callback of
     # the run that really owns the cached sandbox.
+    #
+    # KNOWN, DELIBERATELY OPEN GAP (recon#4803, round 4's own finding, not fixed here): this
+    # heartbeat object is created and started BEFORE create_or_reuse's own per-scan_id lock is
+    # ever reached, so two attempts that both miss the cache at this exact point can each start
+    # their own heartbeat before either one reaches that lock. Holding the lock across this whole
+    # block closes it, but requires calling create_or_reuse's lock-free internal implementation
+    # directly - which bypasses every existing test's monkeypatch of the public create_or_reuse
+    # (replacing the whole function, including its lock), causing those tests to actually attempt
+    # a real sandbox backend and hang. Escalated to the PM rather than patched past that conflict.
     if started_heartbeat:
         heartbeat.start(f"heartbeat-{scan_id}")
     own_attempt_key = _session_attempt_key(coverage_context)
