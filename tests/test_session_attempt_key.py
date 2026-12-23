@@ -319,3 +319,40 @@ async def test_concurrent_create_or_reuse_serializes_on_scan_id(backend: _Backen
     finally:
         backend.gate.set()
         await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_creation_lock_is_released_once_nobody_still_needs_it(backend: _Backend) -> None:
+    """A review round's own P2 finding: the per-scan_id lock dict must not grow by one entry for
+    every scan_id a long-running worker ever creates a session for. It also must not drop an
+    entry while a waiter still holds a reference to the OLD lock object - that would let a third,
+    later caller acquire a brand new lock for the same scan_id concurrently with the waiter still
+    running under the old one, reopening the exact race the lock exists to close."""
+    scan_id = "attempt-key-lock-cleanup"
+    assert scan_id not in session_manager._CREATION_LOCKS
+    assert scan_id not in session_manager._CREATION_LOCK_WAITERS
+    try:
+        backend.gate.clear()
+        first = asyncio.create_task(
+            session_manager.create_or_reuse(
+                scan_id, image="img", local_sources=[], attempt_key="attempt-a"
+            )
+        )
+        await asyncio.sleep(0)
+        second = asyncio.create_task(
+            session_manager.create_or_reuse(
+                scan_id, image="img", local_sources=[], attempt_key="attempt-b"
+            )
+        )
+        await asyncio.sleep(0.05)
+        # Two callers in flight for this scan_id (one still blocked on the gated bring-up): the
+        # lock must still be tracked for both, not dropped out from under the one still waiting.
+        assert session_manager._CREATION_LOCK_WAITERS.get(scan_id) == 2
+        backend.gate.set()
+        await first
+        await second
+        assert scan_id not in session_manager._CREATION_LOCKS
+        assert scan_id not in session_manager._CREATION_LOCK_WAITERS
+    finally:
+        backend.gate.set()
+        await session_manager.cleanup(scan_id)

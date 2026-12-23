@@ -525,6 +525,13 @@ def _engagement_kwargs(backend: Any, engagement_id: str) -> dict[str, str]:
 # anything after the fact - the second attempt simply waits, then gets the first's cached bundle
 # through the ordinary reuse path, never starting a second sandbox at all.
 _CREATION_LOCKS: dict[str, asyncio.Lock] = {}
+# Reference count of callers currently holding or waiting on each scan_id's lock. A lock is only
+# ever dropped from _CREATION_LOCKS once this reaches zero, so a caller already waiting to
+# acquire it never has it swapped out from under it for a fresh, independent Lock object that a
+# concurrent fourth caller could then acquire at the same time - that would silently reopen the
+# exact race the lock exists to close. Without this a long-running worker's dict would otherwise
+# grow by one entry per distinct scan_id it ever created a session for, never shrinking.
+_CREATION_LOCK_WAITERS: dict[str, int] = {}
 
 
 def _creation_lock(scan_id: str) -> asyncio.Lock:
@@ -556,22 +563,31 @@ async def create_or_reuse(
     Serializes on ``scan_id`` (see :func:`_creation_lock`): a second, concurrent call for the
     same ``scan_id`` waits for this one to finish instead of racing it to create its own sandbox.
     """
-    async with _creation_lock(scan_id):
-        return await _create_or_reuse_locked(
-            scan_id,
-            image=image,
-            local_sources=local_sources,
-            extra_files=extra_files,
-            status_sink=status_sink,
-            defer=defer,
-            extra_env=extra_env,
-            heartbeat_path=heartbeat_path,
-            gateway_spec_path=gateway_spec_path,
-            gateway_spec_json=gateway_spec_json,
-            gateway_target_ports=gateway_target_ports,
-            engagement_id=engagement_id,
-            attempt_key=attempt_key,
-        )
+    _CREATION_LOCK_WAITERS[scan_id] = _CREATION_LOCK_WAITERS.get(scan_id, 0) + 1
+    try:
+        async with _creation_lock(scan_id):
+            return await _create_or_reuse_locked(
+                scan_id,
+                image=image,
+                local_sources=local_sources,
+                extra_files=extra_files,
+                status_sink=status_sink,
+                defer=defer,
+                extra_env=extra_env,
+                heartbeat_path=heartbeat_path,
+                gateway_spec_path=gateway_spec_path,
+                gateway_spec_json=gateway_spec_json,
+                gateway_target_ports=gateway_target_ports,
+                engagement_id=engagement_id,
+                attempt_key=attempt_key,
+            )
+    finally:
+        remaining = _CREATION_LOCK_WAITERS.get(scan_id, 1) - 1
+        if remaining <= 0:
+            _CREATION_LOCK_WAITERS.pop(scan_id, None)
+            _CREATION_LOCKS.pop(scan_id, None)
+        else:
+            _CREATION_LOCK_WAITERS[scan_id] = remaining
 
 
 async def _create_or_reuse_locked(  # noqa: PLR0915
