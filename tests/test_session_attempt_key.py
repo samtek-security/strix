@@ -394,3 +394,37 @@ async def test_set_heartbeat_alive_with_a_guard_still_succeeds_when_nothing_is_c
     )
     assert result is True
     assert hb.alive == "watchdog"
+
+
+def _raising_guard() -> bool:
+    raise RuntimeError("the lease authority is unreachable")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_fails_closed_when_the_guard_itself_raises(backend: _Backend) -> None:
+    """A review round's own finding: a guard that raises must read exactly like one that
+    refused, never like an unconfirmed "maybe" a caller's own best-effort await could
+    mistake for success."""
+    scan_id = "guard-cleanup-raises"
+    await _create(scan_id)
+    result = await session_manager.cleanup(scan_id, is_current=_raising_guard)
+    assert result is False
+    assert backend.client.deleted == []
+    await session_manager.cleanup(scan_id)  # no guard: still tears down normally afterward
+
+
+@pytest.mark.asyncio
+async def test_set_heartbeat_alive_fails_closed_when_the_guard_itself_raises(
+    backend: _Backend,
+) -> None:
+    del backend  # only needed to register the fake sandbox backend _create relies on
+    scan_id = "guard-alive-raises"
+    bundle = await _create(scan_id, heartbeat_factory=_make_heartbeat_factory([]))
+    hb = bundle["_heartbeat"]
+    await session_manager.set_heartbeat_alive(scan_id, hb, "real-owner-watchdog")
+    result = await session_manager.set_heartbeat_alive(
+        scan_id, hb, "unconfirmed-watchdog", is_current=_raising_guard
+    )
+    assert result is False
+    assert hb.alive == "real-owner-watchdog"
+    await session_manager.cleanup(scan_id)

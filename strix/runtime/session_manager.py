@@ -524,6 +524,30 @@ def _creation_lock(scan_id: str) -> asyncio.Lock:
     return lock
 
 
+def _passes_guard(is_current: Callable[[], bool] | None, caller: str, scan_id: str) -> bool:
+    """``True`` when ``is_current`` is absent or says this caller still may act.
+
+    Fails CLOSED: a guard that itself raises is treated exactly like one that returned
+    ``False`` - this caller could not confirm it is still current, so it must not act as if it
+    were. Without this, an exception from the guard would propagate out of ``cleanup`` /
+    ``set_heartbeat_alive`` entirely, and a caller that only wraps the ``await`` in a
+    best-effort shield (catching the exception and treating the call as settled with no result)
+    could then misread "unconfirmed" as "succeeded."
+    """
+    if is_current is None:
+        return True
+    try:
+        if is_current():
+            return True
+    except Exception:  # noqa: BLE001 - treated as a refusal, not a failure, below
+        logger.warning(
+            "%s(%s): is_current raised; treating as not current", caller, scan_id, exc_info=True
+        )
+        return False
+    logger.info("%s(%s): guard refused", caller, scan_id)
+    return False
+
+
 @contextlib.asynccontextmanager
 async def held_creation_lock(scan_id: str) -> AsyncIterator[None]:
     """Hold ``scan_id``'s creation lock, reference-counted (see :func:`_creation_lock`).
@@ -1101,8 +1125,8 @@ async def set_heartbeat_alive(
     the default): unconditional, matching every caller before this guard existed.
     """
     async with held_creation_lock(scan_id):
-        if scan_id in _SESSION_CACHE and is_current is not None and not is_current():
-            logger.info("set_heartbeat_alive(%s): guard refused; callback left as is", scan_id)
+        guarded = scan_id in _SESSION_CACHE
+        if guarded and not _passes_guard(is_current, "set_heartbeat_alive", scan_id):
             return False
         heartbeat.alive = alive
         return True
@@ -1132,8 +1156,7 @@ async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None)
         if scan_id not in _SESSION_CACHE:
             logger.debug("cleanup(%s): no cached session", scan_id)
             return True
-        if is_current is not None and not is_current():
-            logger.info("cleanup(%s): guard refused; session left as is", scan_id)
+        if not _passes_guard(is_current, "cleanup", scan_id):
             return False
         bundle = _SESSION_CACHE.pop(scan_id, None)
     if bundle is None:
