@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from strix.core import runner
+from strix.runtime import session_manager
+from strix.runtime.backends import _BACKENDS, _BIND_MOUNT_BACKENDS, register_backend
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+# Two genuinely concurrent attempts of the SAME scan (recon#4803: a heartbeat-timed-out activity
+# overlapping its own retry) must never let one tear down, or silently take over, the other's
+# cached sandbox session. These tests exercise session_manager's own half of that: recording which
+# attempt a session belongs to, and refusing a cleanup call that does not name that attempt.
+
+
+@dataclass
+class _RuntimeSettings:
+    backend: str
+
+
+@dataclass
+class _Settings:
+    runtime: _RuntimeSettings
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.deleted: list[Any] = []
+
+    async def delete(self, session: Any) -> None:
+        self.deleted.append(session)
+
+
+async def _no_caido(*_args: Any, **_kwargs: Any) -> None:
+    return None
+
+
+class _Backend:
+    """Bring-up gated on an event, so a test can hold a session "mid-flight" the way an
+    overlapping retry would find it: already cached, not yet resolved."""
+
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.gate.set()  # resolves immediately unless a test clears it
+        self.calls = 0
+        self.client = _Client()
+        self.session = object()
+
+    async def __call__(self, **_kwargs: Any) -> tuple[Any, Any]:
+        self.calls += 1
+        await self.gate.wait()
+        return self.client, self.session
+
+
+@pytest.fixture
+def backend(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[_Backend]:
+    name = f"attempt-key-{request.node.name}"
+    fake = _Backend()
+    register_backend(name, fake, supports_bind_mounts=True)
+    monkeypatch.setattr(session_manager, "bootstrap_caido", _no_caido)
+    monkeypatch.setattr(
+        session_manager, "load_settings", lambda: _Settings(runtime=_RuntimeSettings(backend=name))
+    )
+    yield fake
+    _BACKENDS.pop(name, None)
+    _BIND_MOUNT_BACKENDS.discard(name)
+
+
+async def _settle() -> None:
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+async def _create(scan_id: str, *, attempt_key: str = "", **kwargs: Any) -> dict[str, Any]:
+    return await session_manager.create_or_reuse(
+        scan_id, image="img", local_sources=[], defer=True, attempt_key=attempt_key, **kwargs
+    )
+
+
+def test_encode_attempt_key_distinguishes_every_field() -> None:
+    base = session_manager.encode_attempt_key("launch-a", 3, 1)
+    assert base == session_manager.encode_attempt_key("launch-a", 3, 1)
+    assert base != session_manager.encode_attempt_key("launch-b", 3, 1)
+    assert base != session_manager.encode_attempt_key("launch-a", 4, 1)
+    assert base != session_manager.encode_attempt_key("launch-a", 3, 2)
+    # None dispatch_seq (no control-plane sequence issued) never collides with a real one.
+    none_seq = session_manager.encode_attempt_key("launch-a", None, 1)
+    zero_seq = session_manager.encode_attempt_key("launch-a", 0, 1)
+    assert none_seq != zero_seq
+
+
+class _FakeCoverageContext:
+    def __init__(self, ref: dict[str, Any] | None) -> None:
+        self.ref = ref
+
+
+def test_runner_session_attempt_key_matches_the_engine_fallbacks() -> None:
+    # No coverage context at all (a bare strix scan, or a double with none): "", unchanged from
+    # every caller before this field existed.
+    assert runner._session_attempt_key(None) == ""
+    assert runner._session_attempt_key(_FakeCoverageContext(None)) == ""
+    # A real ref with every field: matches encode_attempt_key's own rendering directly.
+    ctx = _FakeCoverageContext({"broker_launch_id": "L1", "dispatch_seq": 2, "lease_generation": 3})
+    assert runner._session_attempt_key(ctx) == session_manager.encode_attempt_key("L1", 2, 3)
+    # Missing/invalid fields fall back exactly like coverage_worker._attempt_identity does:
+    # absent launch -> "", absent/invalid dispatch_seq -> None, absent/invalid attempt -> 1.
+    ctx = _FakeCoverageContext({})
+    assert runner._session_attempt_key(ctx) == session_manager.encode_attempt_key("", None, 1)
+    ctx = _FakeCoverageContext({"dispatch_seq": 0, "lease_generation": True})
+    assert runner._session_attempt_key(ctx) == session_manager.encode_attempt_key("", None, 1)
+
+
+@pytest.mark.asyncio
+async def test_create_or_reuse_records_the_creating_attempt(backend: _Backend) -> None:
+    scan_id = "attempt-key-create"
+    try:
+        bundle = await _create(scan_id, attempt_key="attempt-a")
+        await _settle()
+        assert bundle["_attempt_key"] == "attempt-a"
+        assert session_manager.session_attempt_key(scan_id) == "attempt-a"
+        assert backend.calls == 1
+    finally:
+        await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_unknown_scan_has_no_attempt_key() -> None:
+    assert session_manager.session_attempt_key("no-such-scan") == ""
+
+
+@pytest.mark.asyncio
+async def test_reuse_by_a_different_attempt_never_relabels_the_session(backend: _Backend) -> None:
+    scan_id = "attempt-key-reuse"
+    try:
+        first = await _create(scan_id, attempt_key="attempt-a")
+        # A second, overlapping attempt reuses the SAME cached bundle (same scan_id, same policy)
+        # but must never become its recorded owner, and never pays for a second bring-up.
+        second = await _create(scan_id, attempt_key="attempt-b")
+        await _settle()
+        assert second is first
+        assert session_manager.session_attempt_key(scan_id) == "attempt-a"
+        assert backend.calls == 1
+    finally:
+        await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_refuses_a_mismatched_attempt(backend: _Backend) -> None:
+    scan_id = "attempt-key-cleanup-refused"
+    await _create(scan_id, attempt_key="attempt-a")
+    # A stale attempt's own cleanup call, however it got here, must not tear down a session a
+    # newer attempt is recorded as owning.
+    await session_manager.cleanup(scan_id, attempt_key="attempt-stale")
+    assert session_manager.session_attempt_key(scan_id) == "attempt-a"
+    assert backend.client.deleted == []
+    await session_manager.cleanup(scan_id, attempt_key="attempt-a")
+    assert backend.client.deleted == [backend.session]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_with_no_attempt_key_stays_unconditional(backend: _Backend) -> None:
+    """Backward compatibility: a caller that names no attempt (``attempt_key`` omitted, the
+    default ``None``) tears the session down regardless of who is recorded as owning it - exactly
+    the behavior every caller before this parameter existed relied on."""
+    scan_id = "attempt-key-cleanup-unconditional"
+    await _create(scan_id, attempt_key="attempt-a")
+    await session_manager.cleanup(scan_id)
+    assert backend.client.deleted == [backend.session]
+    assert session_manager.session_attempt_key(scan_id) == ""
+
+
+@pytest.mark.asyncio
+async def test_overlapping_attempts_only_the_recorded_owner_can_tear_down(
+    backend: _Backend,
+) -> None:
+    """The scenario #4803 names: attempt A creates the session, then a genuinely concurrent
+    attempt B (Temporal's own retry of a heartbeat-timed-out A) reuses the same cache entry and
+    tries to clean it up under its OWN identity. This module makes no recency or authority
+    judgement between A and B - that needs the caller's own fencing with the activity's lease
+    issuer, not this module's policy - it only ever honors a cleanup call that names the
+    CURRENTLY recorded owner, whichever attempt that is. B's own identity is refused; A's own
+    identity, unaffected by B's reuse, still tears the real session down.
+    """
+    scan_id = "attempt-key-overlap"
+    bundle = await _create(scan_id, attempt_key="attempt-a")
+    reused = await _create(scan_id, attempt_key="attempt-b")
+    assert reused is bundle
+    # B, believing it owns the session it just reused, cannot tear it down under its own name.
+    await session_manager.cleanup(scan_id, attempt_key="attempt-b")
+    assert backend.client.deleted == []
+    assert session_manager.session_attempt_key(scan_id) == "attempt-a"
+    # Only a call naming the session's actual recorded owner succeeds.
+    await session_manager.cleanup(scan_id, attempt_key="attempt-a")
+    assert backend.client.deleted == [backend.session]
+    assert session_manager.session_attempt_key(scan_id) == ""

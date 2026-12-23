@@ -51,6 +51,24 @@ _CONTAINER_CAIDO_PORT = 48080
 
 _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 
+# No caller identity: matches every deployment before attempt_key existed, same as how an absent
+# launch_id or dispatch_seq already compares in the engine's own attempt identity (recon#4789).
+_NO_ATTEMPT_KEY = ""
+
+
+def encode_attempt_key(launch_id: str, dispatch_seq: int | None, attempt: int) -> str:
+    """Render one caller's own attempt identity as the opaque string ``create_or_reuse`` and
+    ``cleanup`` key a cached session by.
+
+    Takes the same three fields the engine's own ``coverage_worker._attempt_identity`` computes
+    (``launch_id``, ``dispatch_seq``, ``lease_generation`` a.k.a. ``attempt``) so a caller on
+    either side of the recon_engine/strix boundary derives the identical key from the identical
+    inputs, without this module importing anything engine-specific. NUL-joined: none of the three
+    fields can contain it, so two different triples never collide on their rendering.
+    """
+    return "\x00".join((launch_id, "" if dispatch_seq is None else str(dispatch_seq), str(attempt)))
+
+
 # What each sandbox's browser refusal listener recorded, read as the sandbox is torn down, so the
 # record outlives whichever path tore it down. The engine takes it with take_browser_refusals().
 _BROWSER_REFUSALS: dict[str, bytes] = {}
@@ -513,6 +531,7 @@ async def create_or_reuse(  # noqa: PLR0915
     gateway_spec_json: str = "",
     gateway_target_ports: tuple[int, ...] = (),
     engagement_id: str = "",
+    attempt_key: str = _NO_ATTEMPT_KEY,
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
 
@@ -537,6 +556,13 @@ async def create_or_reuse(  # noqa: PLR0915
     The gateway policy inputs (``gateway_spec_path`` / ``gateway_spec_json``,
     ``gateway_target_ports``, backend) are fingerprinted; reusing a cached
     session under a different policy raises.
+
+    ``attempt_key`` (see :func:`encode_attempt_key`) names the caller's own attempt; it is
+    recorded on a newly created bundle but never compared or overwritten on a cache hit, so a
+    later, genuinely concurrent caller's reuse can never relabel who the session belongs to.
+    :func:`session_attempt_key` reads it back; this function makes no ownership decision from it
+    (recon#4803) - that needs the caller's own authority to fence a stale attempt, which this
+    submodule does not have.
     """
 
     def report(phase: str) -> None:
@@ -706,6 +732,7 @@ async def create_or_reuse(  # noqa: PLR0915
             "_gateway_policy_fingerprint": fingerprint,
             "_engagement_id": engagement_id,
             "_heartbeat_path": heartbeat_path,
+            "_attempt_key": attempt_key,
         }
         _SESSION_CACHE[scan_id] = bundle
         logger.info("Sandbox session for scan %s deferred and cached", scan_id)
@@ -740,10 +767,22 @@ async def create_or_reuse(  # noqa: PLR0915
         "_gateway_policy_fingerprint": fingerprint,
         "_engagement_id": engagement_id,
         "_heartbeat_path": heartbeat_path,
+        "_attempt_key": attempt_key,
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
     return bundle
+
+
+def session_attempt_key(scan_id: str) -> str:
+    """The attempt identity the currently cached session for ``scan_id`` was created under, or
+    ``""`` when nothing is cached or the caller that created it supplied none.
+
+    A caller reads this to tell whether a reused bundle is the one its OWN attempt is entitled to
+    treat as live, before doing anything the bundle's identity should gate - this module only
+    records the tag (see :func:`create_or_reuse`); it is not itself the fence."""
+    cached = _SESSION_CACHE.get(scan_id)
+    return cached.get("_attempt_key", _NO_ATTEMPT_KEY) if cached is not None else _NO_ATTEMPT_KEY
 
 
 # Teardowns still running, by scan ID: a sandbox keeps looking live to the reaper until its own
@@ -923,14 +962,28 @@ async def collect_browser_refusals(scan_id: str, deadline: float = 10.0) -> byte
     return joined + b"\n" if joined else b""
 
 
-async def cleanup(scan_id: str) -> None:
+async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> None:
     """Tear down ``scan_id``'s container and drop its cache entry.
 
     Best-effort: any error during ``client.delete`` is logged and
     swallowed. We never want a cleanup failure to prevent the next
     scan from starting; the worst case is a stranded container that
     the independent reaper removes at its TTL deadline.
+
+    ``attempt_key`` omitted (``None``, the default): unconditional teardown, unchanged from
+    before this parameter existed - for a caller with no single attempt in mind, such as final
+    engagement-level teardown. Given, it must match the cached bundle's own ``_attempt_key``
+    (:func:`session_attempt_key`) or this is a no-op: a stale attempt's cleanup call, however it
+    got here, can never tear down a session a later attempt already recreated or still owns.
     """
+    if attempt_key is not None and session_attempt_key(scan_id) != attempt_key:
+        logger.info(
+            "cleanup(%s): attempt %r is not the session's own attempt %r; not torn down",
+            scan_id,
+            attempt_key,
+            session_attempt_key(scan_id),
+        )
+        return
     bundle = _SESSION_CACHE.pop(scan_id, None)
     if bundle is None:
         logger.debug("cleanup(%s): no cached session", scan_id)

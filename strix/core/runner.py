@@ -209,8 +209,8 @@ def _save_stop_artifacts() -> None:
         report_state.save_run_data(status="stopped")
 
 
-async def _cleanup_after_audit_failure(scan_id: str) -> None:
-    task = asyncio.create_task(session_manager.cleanup(scan_id))
+async def _cleanup_after_audit_failure(scan_id: str, *, attempt_key: str = "") -> None:
+    task = asyncio.create_task(session_manager.cleanup(scan_id, attempt_key=attempt_key))
     while not task.done():
         try:
             await asyncio.shield(task)
@@ -528,6 +528,37 @@ async def _run_root_until_fatal(
     return result
 
 
+def _positive_int_or_none(value: Any) -> int | None:
+    """``value`` if it is a real, non-bool int of at least 1, else ``None``."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return None
+
+
+def _positive_int_or_one(value: Any) -> int:
+    """``value`` if it is a real, non-bool int of at least 1, else ``1``."""
+    found = _positive_int_or_none(value)
+    return found if found is not None else 1
+
+
+def _session_attempt_key(coverage_context: Any) -> str:
+    """This scan's own attempt identity, for :func:`session_manager.create_or_reuse`.
+
+    Reads the same three ``coverage_context.ref`` fields, with the same fallbacks, as the
+    engine's own ``recon_engine.coverage_worker._attempt_identity`` (recon#4789/#4803): absent or
+    non-``coverage_context`` callers (no coverage context at all, or a double with no ``ref``)
+    get ``""``, matching every caller before this field existed.
+    """
+    ref = getattr(coverage_context, "ref", None)
+    if not isinstance(ref, dict):
+        return ""
+    launch_id = ref.get("broker_launch_id")
+    launch_id = launch_id if isinstance(launch_id, str) else ""
+    dispatch_seq = _positive_int_or_none(ref.get("dispatch_seq"))
+    attempt = _positive_int_or_one(ref.get("lease_generation"))
+    return session_manager.encode_attempt_key(launch_id, dispatch_seq, attempt)
+
+
 async def _run_scan(
     *,
     scan_config: dict[str, Any],
@@ -793,6 +824,7 @@ async def _run_scan(
             # {RECON_CRED_<role>: password} lands in the container Environment so the
             # agent (and the header-auth authz probes) read the secret from env.
             extra_env=scan_config.get("sandbox_env") or {},
+            attempt_key=_session_attempt_key(coverage_context),
         )
     except BaseException:
         if started_heartbeat:
@@ -1501,10 +1533,11 @@ async def _run_scan(
                 return
             released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
+            own_attempt_key = _session_attempt_key(coverage_context)
             await _guarded_await(
-                _cleanup_after_audit_failure(scan_id)
+                _cleanup_after_audit_failure(scan_id, attempt_key=own_attempt_key)
                 if audit_failed
-                else session_manager.cleanup(scan_id),
+                else session_manager.cleanup(scan_id, attempt_key=own_attempt_key),
                 bounded=False,
             )
 
