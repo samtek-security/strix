@@ -1478,6 +1478,7 @@ async def _run_scan(
                             coverage_context,
                             report,
                             browser_xss_proof,
+                            is_current,
                         ),
                         timeout=_COVERAGE_DEADLINE_S,
                     )
@@ -1656,6 +1657,7 @@ async def _run_coverage_on_exit(
     coverage_context: Any,
     report: Callable[[str], None],
     browser_xss_proof: Any = None,
+    is_current: Callable[[], bool] | None = None,
 ) -> None:
     """Capture gateway coverage, then run the engine's deterministic coverage worker.
 
@@ -1683,6 +1685,13 @@ async def _run_coverage_on_exit(
     the worker's own XSS coverage executor can run the identical browser witness
     the agent uses, under the same per-attempt authority it was already built
     with — never a second instance, and never anything that outlives this call.
+
+    ``is_current`` is the SAME closure (if any) already guarding
+    ``session_manager.create_or_reuse``/``cleanup`` for this attempt (see
+    ``_run_scan``'s own parameter of that name, recon#4803). Handed through unchanged, never
+    rebuilt: the worker's own XSS gate asks it itself, right before pairing the credential-bearing
+    ``browser_proof_host`` with a gateway reader a genuinely concurrent retry's bring-up could have
+    replaced underneath it.
     """
     try:
         _ensure_engine_on_path()
@@ -1707,16 +1716,20 @@ async def _run_coverage_on_exit(
         # Observed-traffic coverage first: the worker and the engine both read it.
         await _capture_gateway_coverage(scan_id, run_dir)
         target_url = _primary_web_target_url(scan_config)
-        # ``browser_proof_host`` is new; an engine pinned before it lands has no such parameter.
-        # Passed only when the engine's own signature already names it, so a strix merge that
-        # outruns the engine's matching pin bump still runs the worker's every OTHER case,
-        # instead of the whole call raising TypeError and the worker silently not running at all.
+        # ``browser_proof_host``/``is_current`` are both new; an engine pinned before either lands
+        # has no such parameter. Each is passed only when the engine's own signature already names
+        # it, so a strix merge that outruns the engine's matching pin bump still runs the worker's
+        # every OTHER case, instead of the whole call raising TypeError and the worker silently not
+        # running at all.
         _authz_kwargs: dict[str, Any] = {
             "target_url": target_url,
             "coverage_context": coverage_context,
         }
-        if "browser_proof_host" in inspect.signature(run_authz_worker).parameters:
+        _authz_params = inspect.signature(run_authz_worker).parameters
+        if "browser_proof_host" in _authz_params:
             _authz_kwargs["browser_proof_host"] = browser_xss_proof
+        if "is_current" in _authz_params:
+            _authz_kwargs["is_current"] = is_current
         try:
             await run_authz_worker(scan_id, run_dir, **_authz_kwargs)
         except Exception:
