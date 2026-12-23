@@ -543,19 +543,28 @@ def _positive_int_or_one(value: Any) -> int:
 
 def _owns_cached_session(coverage_context: Any, scan_id: str) -> bool:
     """Whether this attempt's own identity is the session cached for ``scan_id``'s recorded
-    owner (recon#4803).
+    owner (recon#4803) - the SAME question, and the same answer, as
+    :func:`session_manager.cleanup`'s own ownership guard decides for ``attempt_key``, so a
+    caller never sees the runner trust a session cleanup itself would have refused to touch (or
+    the reverse).
 
-    Read directly from :func:`session_manager.session_attempt_key`, never from whatever
-    ``session_manager.cleanup``/``_cleanup_after_audit_failure`` happen to return: a caller that
-    replaces either with its own stand-in (every existing test fixture that does not model
-    attempt ownership at all, since none of them touch the real session cache) keeps getting the
-    pre-#4803 behavior of an unconditional "yes, proceed," because both sides of this comparison
-    come out empty for them. Either identity empty (no coverage context on either side) also
-    reads as "yes" - matching every caller before attempt identity existed.
+    Nothing cached at all: always "yes" - there is no owner to conflict with. Something cached:
+    exact match against :func:`session_manager.session_attempt_key`, with no special case for
+    either side being empty - a caller with no coverage context (``own_attempt_key == ""``)
+    reusing a session a REAL identity created is a genuine mismatch, not a free pass, because
+    that is exactly the asymmetry :func:`session_manager.cleanup` already refuses.
+
+    Read directly from the real session cache (:func:`session_manager.session_exists` /
+    ``session_attempt_key``), never from whatever ``session_manager.cleanup`` /
+    ``_cleanup_after_audit_failure`` happen to return: a caller that replaces either with its own
+    stand-in (every existing test fixture that does not model attempt ownership at all) never
+    touches the real cache, so it reads as "nothing cached" here and keeps the pre-#4803
+    unconditional "yes, proceed" for free.
     """
+    if not session_manager.session_exists(scan_id):
+        return True
     own_attempt_key = _session_attempt_key(coverage_context)
-    cached_attempt_key = session_manager.session_attempt_key(scan_id)
-    return not own_attempt_key or not cached_attempt_key or cached_attempt_key == own_attempt_key
+    return session_manager.session_attempt_key(scan_id) == own_attempt_key
 
 
 def _session_attempt_key(coverage_context: Any) -> str:
@@ -825,6 +834,7 @@ async def _run_scan(
     # the run that really owns the cached sandbox.
     if started_heartbeat:
         heartbeat.start(f"heartbeat-{scan_id}")
+    own_attempt_key = _session_attempt_key(coverage_context)
     try:
         bundle = await session_manager.create_or_reuse(
             scan_id,
@@ -841,13 +851,19 @@ async def _run_scan(
             # {RECON_CRED_<role>: password} lands in the container Environment so the
             # agent (and the header-auth authz probes) read the secret from env.
             extra_env=scan_config.get("sandbox_env") or {},
-            attempt_key=_session_attempt_key(coverage_context),
+            attempt_key=own_attempt_key,
         )
     except BaseException:
         if started_heartbeat:
             _stop_heartbeat_after_discards(heartbeat, scan_id)
         raise
-    heartbeat.alive = heartbeat_alive
+    # Only when this call's own identity is the bundle's recorded owner (never overwritten on a
+    # cache hit - see create_or_reuse): a reused session belonging to a genuinely different,
+    # still-live attempt must keep THAT attempt's own liveness callback, not have this one's
+    # watchdog silently take over the shared heartbeat (recon#4803, same review round that found
+    # the matching gap in the teardown path below).
+    if bundle.get("_attempt_key", "") == own_attempt_key:
+        heartbeat.alive = heartbeat_alive
     bundle["_heartbeat"] = heartbeat
     logger.info("Sandbox ready for scan %s", scan_id)
     set_scan_phase("agent_setup")

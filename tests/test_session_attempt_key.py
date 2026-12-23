@@ -244,9 +244,28 @@ async def test_owns_cached_session_reads_the_real_cache(backend: _Backend) -> No
         try:
             assert runner._owns_cached_session(a_ctx, scan_id) is True
             assert runner._owns_cached_session(b_ctx, scan_id) is False
-            # No coverage context at all (own identity ""): never in conflict with any owner.
-            assert runner._owns_cached_session(None, scan_id) is True
+            # No coverage context at all against a session a REAL identity owns: a genuine
+            # mismatch, not a free pass - exact-match, no special case for an empty side, is
+            # what keeps this consistent with session_manager.cleanup's own refusal for the
+            # identical case (a review round's own finding on this PR).
+            assert runner._owns_cached_session(None, scan_id) is False
         finally:
             monkeypatch.undo()
     finally:
         await session_manager.cleanup(scan_id)
+
+
+@pytest.mark.asyncio
+async def test_cleanup_with_an_attempt_key_still_succeeds_when_nothing_is_cached() -> None:
+    """A review round's own P2 finding: an attempt_key given against an absent session must not
+    read as "another owner's session," which session_exists lets cleanup (and
+    _owns_cached_session, below) tell apart from a real mismatch."""
+    assert session_manager.session_exists("never-created") is False
+    assert await session_manager.cleanup("never-created", attempt_key="attempt-a") is True
+
+
+def test_owns_cached_session_is_true_with_nothing_cached_regardless_of_identity() -> None:
+    assert session_manager.session_exists("owns-nothing-cached") is False
+    ctx = _FakeCoverageContext({"broker_launch_id": "someone"})
+    assert runner._owns_cached_session(ctx, "owns-nothing-cached") is True
+    assert runner._owns_cached_session(None, "owns-nothing-cached") is True

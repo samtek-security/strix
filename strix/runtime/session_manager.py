@@ -774,9 +774,23 @@ async def create_or_reuse(  # noqa: PLR0915
     return bundle
 
 
+def session_exists(scan_id: str) -> bool:
+    """Whether a session is currently cached for ``scan_id``, regardless of its attempt_key.
+
+    A caller must check this before treating an empty :func:`session_attempt_key` as meaningful:
+    that function returns ``""`` both when nothing is cached (nothing to protect; any attempt may
+    proceed) and when something IS cached but was created with no identity (a bare, non-Recon
+    scan) - two cases a caller comparing for ownership must not conflate, or "nothing is here"
+    and "a real session with no name is here" would read as the same refusal or the same match
+    for the wrong reason.
+    """
+    return scan_id in _SESSION_CACHE
+
+
 def session_attempt_key(scan_id: str) -> str:
     """The attempt identity the currently cached session for ``scan_id`` was created under, or
-    ``""`` when nothing is cached or the caller that created it supplied none.
+    ``""`` when nothing is cached or the caller that created it supplied none - see
+    :func:`session_exists` to tell those two ``""`` cases apart.
 
     A caller reads this to tell whether a reused bundle is the one its OWN attempt is entitled to
     treat as live, before doing anything the bundle's identity should gate - this module only
@@ -978,14 +992,18 @@ async def cleanup(scan_id: str, *, attempt_key: str | None = None) -> bool:
 
     Returns ``True`` when this call actually tore the session down, or there was nothing cached
     to tear down; ``False`` only when it refused because ``attempt_key`` named a different owner
-    than the one recorded. A caller sharing anything else with the session (a heartbeat
-    callback, for one) should not rely on this alone to decide whether it is still safe to touch
-    that shared state: a replaced caller (every test fixture that stands in for this function
-    without modelling attempt ownership) never calls the real teardown at all, so this return
-    value only reaches code that goes through the genuine implementation. ``core.runner`` reads
-    :func:`session_attempt_key` directly, before calling this, for exactly that reason.
+    than one actually recorded on an EXISTING session - never when nothing is cached at all (see
+    :func:`session_exists`: an absent session is never "another owner's," so there is nothing to
+    refuse). A caller sharing anything else with the session (a heartbeat callback, for one)
+    should not rely on this alone to decide whether it is still safe to touch that shared state:
+    a replaced caller (every test fixture that stands in for this function without modelling
+    attempt ownership) never calls the real teardown at all, so this return value only reaches
+    code that goes through the genuine implementation. ``core.runner`` reads
+    :func:`session_exists` and :func:`session_attempt_key` directly, before calling this, for
+    exactly that reason.
     """
-    if attempt_key is not None and session_attempt_key(scan_id) != attempt_key:
+    mismatched = session_exists(scan_id) and session_attempt_key(scan_id) != attempt_key
+    if attempt_key is not None and mismatched:
         logger.info(
             "cleanup(%s): attempt %r is not the session's own attempt %r; not torn down",
             scan_id,
