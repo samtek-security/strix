@@ -517,7 +517,25 @@ def _engagement_kwargs(backend: Any, engagement_id: str) -> dict[str, str]:
     return {"engagement_id": engagement_id} if takes_it else {}
 
 
-async def create_or_reuse(  # noqa: PLR0915
+# One lock per scan_id, held across the whole check-cache/bring-up/cache-write sequence below
+# (recon#4803, round 3's own finding): two genuinely concurrent attempts can both miss the cache
+# before the long `_bring_up()` await, then each write its own bundle, the second silently
+# orphaning the first's container AND its heartbeat (nothing is left to ever stop it, since
+# create_or_reuse's own cache no longer names it). A lock serializes them instead of comparing
+# anything after the fact - the second attempt simply waits, then gets the first's cached bundle
+# through the ordinary reuse path, never starting a second sandbox at all.
+_CREATION_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _creation_lock(scan_id: str) -> asyncio.Lock:
+    lock = _CREATION_LOCKS.get(scan_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CREATION_LOCKS[scan_id] = lock
+    return lock
+
+
+async def create_or_reuse(
     scan_id: str,
     *,
     image: str,
@@ -534,6 +552,45 @@ async def create_or_reuse(  # noqa: PLR0915
     attempt_key: str = _NO_ATTEMPT_KEY,
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
+
+    Serializes on ``scan_id`` (see :func:`_creation_lock`): a second, concurrent call for the
+    same ``scan_id`` waits for this one to finish instead of racing it to create its own sandbox.
+    """
+    async with _creation_lock(scan_id):
+        return await _create_or_reuse_locked(
+            scan_id,
+            image=image,
+            local_sources=local_sources,
+            extra_files=extra_files,
+            status_sink=status_sink,
+            defer=defer,
+            extra_env=extra_env,
+            heartbeat_path=heartbeat_path,
+            gateway_spec_path=gateway_spec_path,
+            gateway_spec_json=gateway_spec_json,
+            gateway_target_ports=gateway_target_ports,
+            engagement_id=engagement_id,
+            attempt_key=attempt_key,
+        )
+
+
+async def _create_or_reuse_locked(  # noqa: PLR0915
+    scan_id: str,
+    *,
+    image: str,
+    local_sources: list[dict[str, Any]],
+    extra_files: list[dict[str, Any]] | Awaitable[list[dict[str, Any]] | None] | None = None,
+    status_sink: StatusSink | None = None,
+    defer: bool = False,
+    extra_env: dict[str, str] | None = None,
+    heartbeat_path: str = "",
+    gateway_spec_path: str = "",
+    gateway_spec_json: str = "",
+    gateway_target_ports: tuple[int, ...] = (),
+    engagement_id: str = "",
+    attempt_key: str = _NO_ATTEMPT_KEY,
+) -> dict[str, Any]:
+    """The actual body of :func:`create_or_reuse`, run under its per-scan_id lock.
 
     Each ``local_sources`` entry exposes its host ``source_path`` at
     ``/workspace/<workspace_subdir>`` inside the container: copied in, or

@@ -857,12 +857,16 @@ async def _run_scan(
         if started_heartbeat:
             _stop_heartbeat_after_discards(heartbeat, scan_id)
         raise
-    # Only when this call's own identity is the bundle's recorded owner (never overwritten on a
-    # cache hit - see create_or_reuse): a reused session belonging to a genuinely different,
-    # still-live attempt must keep THAT attempt's own liveness callback, not have this one's
-    # watchdog silently take over the shared heartbeat (recon#4803, same review round that found
-    # the matching gap in the teardown path below).
-    if bundle.get("_attempt_key", "") == own_attempt_key:
+    # Decided ONCE, right here, right after create_or_reuse returned - and reused for every
+    # later heartbeat decision in this function (the alive callback below, and teardown's
+    # stop/retain decisions further down), never re-derived from a fresh cache read at that later
+    # point. A fresh re-check there would race a genuinely concurrent attempt's own in-flight
+    # teardown, which pops the cache entry before it is actually done with the heartbeat it
+    # shares with this attempt (recon#4803, round 3's own finding) - reading "nothing cached" at
+    # that moment is not the same fact as "this attempt owns it," and only this earlier point,
+    # before anyone's teardown has run, answers the right question.
+    owns_the_session = _owns_cached_session(coverage_context, scan_id)
+    if owns_the_session:
         heartbeat.alive = heartbeat_alive
     bundle["_heartbeat"] = heartbeat
     logger.info("Sandbox ready for scan %s", scan_id)
@@ -1558,28 +1562,17 @@ async def _run_scan(
             _guarded_call(post_scan, suppress_exceptions=False)
 
         released = False
-        # Whether THIS attempt's own identity is the cached session's recorded owner (recon#4803).
-        # A reused session's heartbeat is shared with whichever other attempt it belongs to;
-        # stopping it after a cleanup call that session_manager refused (a different attempt owns
-        # the session) would still kill that heartbeat out from under the attempt that IS still
-        # live, letting the reaper remove a sandbox that is not abandoned at all. Read directly
-        # from session_attempt_key BEFORE cleanup pops the cache entry, never from whatever
-        # cleanup()/_cleanup_after_audit_failure happen to return: a caller that replaces either
-        # with its own stand-in (every existing test fixture that does not model attempt
-        # ownership at all) must keep getting the pre-#4803 behavior of an unconditional stop,
-        # which this gives it for free since neither side of the comparison below involves them.
-        owns_the_session = False
 
         async def _release_sandbox() -> None:
-            """Drop this scan's sandbox from the session cache, if this attempt still owns it.
-            Runs at most once."""
-            nonlocal released, owns_the_session
+            """Drop this scan's sandbox from the session cache, if this attempt still owns it
+            (``owns_the_session``, decided once above, right after create_or_reuse returned - see
+            its own comment for why this never re-derives the decision here). Runs at most once.
+            """
+            nonlocal released
             if released:
                 return
             released = True
             logger.info("Tearing down sandbox session for scan %s", scan_id)
-            own_attempt_key = _session_attempt_key(coverage_context)
-            owns_the_session = _owns_cached_session(coverage_context, scan_id)
             await _guarded_await(
                 _cleanup_after_audit_failure(scan_id, attempt_key=own_attempt_key)
                 if audit_failed
@@ -1602,7 +1595,10 @@ async def _run_scan(
             # still-live attempt as the session's owner, and its heartbeat must keep ticking.
             if owns_the_session:
                 await _guarded_await(heartbeat.stop(), bounded=False)
-        else:
+        elif owns_the_session:
+            # Retaining the sandbox for a later phase: only the attempt that owns it may give up
+            # its own watchdog. A different attempt's own retain-without-release must not disable
+            # the real owner's stall detection (recon#4803, round 3's own finding).
             heartbeat.alive = None
         logger.info("Strix scan %s done", scan_id)
         _guarded_call(teardown_logging)

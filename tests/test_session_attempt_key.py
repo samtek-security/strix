@@ -39,6 +39,21 @@ class _Client:
         self.deleted.append(session)
 
 
+@dataclass
+class _Endpoint:
+    host: str = "127.0.0.1"
+    port: int = 8080
+    tls: bool = False
+
+
+class _Session:
+    """Just enough of a real sandbox session for the non-deferred create_or_reuse path, which
+    resolves Caido's exposed port before bootstrap_caido (patched to a no-op below) ever runs."""
+
+    async def resolve_exposed_port(self, _port: int) -> _Endpoint:
+        return _Endpoint()
+
+
 async def _no_caido(*_args: Any, **_kwargs: Any) -> None:
     return None
 
@@ -52,7 +67,7 @@ class _Backend:
         self.gate.set()  # resolves immediately unless a test clears it
         self.calls = 0
         self.client = _Client()
-        self.session = object()
+        self.session = _Session()
 
     async def __call__(self, **_kwargs: Any) -> tuple[Any, Any]:
         self.calls += 1
@@ -269,3 +284,38 @@ def test_owns_cached_session_is_true_with_nothing_cached_regardless_of_identity(
     ctx = _FakeCoverageContext({"broker_launch_id": "someone"})
     assert runner._owns_cached_session(ctx, "owns-nothing-cached") is True
     assert runner._owns_cached_session(None, "owns-nothing-cached") is True
+
+
+@pytest.mark.asyncio
+async def test_concurrent_create_or_reuse_serializes_on_scan_id(backend: _Backend) -> None:
+    """A review round's own third P1: without a lock, two attempts that BOTH miss the cache
+    before the long bring-up await can each cache their own bundle, with the second silently
+    orphaning the first's container and heartbeat. create_or_reuse now serializes on scan_id, so
+    the second caller waits for the first instead of racing its own bring-up."""
+    scan_id = "attempt-key-lock"
+    backend.gate.clear()  # hold bring-up open so both calls are genuinely in flight together
+    try:
+        first = asyncio.create_task(
+            session_manager.create_or_reuse(
+                scan_id, image="img", local_sources=[], attempt_key="attempt-a"
+            )
+        )
+        await asyncio.sleep(0)  # let the first task start and take the lock
+        second = asyncio.create_task(
+            session_manager.create_or_reuse(
+                scan_id, image="img", local_sources=[], attempt_key="attempt-b"
+            )
+        )
+        await asyncio.sleep(0.05)
+        # Blocked on the lock, not racing its own bring-up: only one call ever reached backend.
+        assert not second.done()
+        assert backend.calls == 1
+        backend.gate.set()
+        first_bundle = await first
+        second_bundle = await second
+        assert second_bundle is first_bundle
+        assert backend.calls == 1
+        assert session_manager.session_attempt_key(scan_id) == "attempt-a"
+    finally:
+        backend.gate.set()
+        await session_manager.cleanup(scan_id)
