@@ -1129,16 +1129,16 @@ async def _read_browser_refusals(
     Reads of one bundle are serialized on its lock, held across the read and the update, and
     ``deadline`` bounds the lock wait with the read.
 
-    ``is_current`` (recon#4856): rechecked right after ``reader(session)`` returns, before the
-    running dedup total (``_browser_refusals_seen``) ever commits - that live network read is the
-    real-time gap a newer attempt can take this scan over in. A refusal raises
-    ``SessionNotCurrentError`` straight out (never folded into the generic "failed read" ``None``
-    below), so a caller can tell a confirmed refusal from an ordinary read failure, which - round
-    2 review - must still let a current attempt's kept records through below.
+    ``is_current``: rechecked right after ``reader(session)`` returns, before the running dedup
+    total (``_browser_refusals_seen``) ever commits - that live network read is the real-time gap
+    a newer attempt can take this scan over in. A refusal raises ``SessionNotCurrentError``
+    straight out (never folded into the generic "failed read" ``None`` below), so a caller can
+    tell a confirmed refusal from an ordinary read failure, which must still let a current
+    attempt's kept records through below.
 
-    ``also_take`` (round 2 review): a SEPARATE recheck for a later, separately-awaited take
-    (round 1's own shape) can answer differently than this one, since ``is_current`` asks the
-    control plane fresh every call - a caller could pass this check and fail that one, with the
+    ``also_take``: a SEPARATE recheck for a later, separately-awaited take can answer differently
+    than this one, since ``is_current`` asks the control plane fresh every call - a caller could
+    pass this check and fail that one, with the
     live read already committed as "already returned" and nothing handed back for it: lost for
     good, the exact failure this guard exists to prevent. Set only by
     :func:`collect_browser_refusals`, this pops ``_BROWSER_REFUSALS[scan_id]`` and combines it
@@ -1164,8 +1164,8 @@ async def _read_browser_refusals(
                     "the read is discarded, not committed"
                 )
             if no_live_read:
-                # Round 3 review: nothing was read, so none of the live-read bookkeeping below
-                # may run - it would otherwise mark this bundle read (``_browser_refusals_read``)
+                # Nothing was read, so none of the live-read bookkeeping below may run - it
+                # would otherwise mark this bundle read (``_browser_refusals_read``)
                 # for a read that never happened, hiding a later, real read's own incompleteness.
                 # The guarded take of ``also_take``'s stored records below still applies: there is
                 # just no live record to combine it with.
@@ -1207,17 +1207,17 @@ async def _read_browser_refusals(
         raise
     except Exception:  # noqa: BLE001 - a lost record must never stop the caller
         logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
-        # Round 3 review: checked once here, before either of the two writes below, and reused
-        # for both - a stale caller that asked again between them could get a different answer
-        # (is_current asks the control plane fresh every call) and clear the read mark on its
-        # way to a take this single check would have refused outright.
+        # Checked once here, before either of the two writes below, and reused for both - a
+        # stale caller that asked again between them could get a different answer (is_current
+        # asks the control plane fresh every call) and clear the read mark on its way to a take
+        # this single check would have refused outright.
         if not _passes_guard(is_current, "_read_browser_refusals", scan_id):
             raise SessionNotCurrentError(
                 f"_read_browser_refusals({scan_id}): is_current refused after a failed read; "
                 "the unread mark and the kept records were left untouched"
             )
-        # Round 6 review: no lock here, on purpose. Both this write and locked_read's own
-        # successful commit run to completion with no ``await`` inside them, so on a
+        # No lock here, on purpose. Both this write and locked_read's own successful commit run
+        # to completion with no ``await`` inside them, so on a
         # single-threaded event loop neither can ever be interrupted mid-write by the other -
         # there is no true interleaving a lock could prevent, only a choice of which one lands
         # last, and a lock changes nothing about that. Acquiring one here would only add a
@@ -1232,6 +1232,13 @@ async def _read_browser_refusals(
             # (already re-raised above) - this attempt still owns scan_id's kept records, same
             # guarantee take_browser_refusals gives standing alone, just with no live lines to
             # combine them with this time, under the SAME guard answer as the mark above.
+            if _SESSION_CACHE.get(scan_id) is not bundle:
+                # This bundle's own cache entry is already gone - a concurrent cleanup() already
+                # popped it and is tearing the sandbox down, so the mark above lands on a dict
+                # nobody will read again. Without this, the failed live read's own loss goes
+                # unrecorded: this call still hands back whatever was kept, as a confirmed clean
+                # set, though the live record this read was supposed to add never came back.
+                _keep(scan_id, None)
             return _BROWSER_REFUSALS.pop(scan_id, b"")
         return None
 
@@ -1259,7 +1266,7 @@ def _keep(scan_id: str, record: bytes | None) -> None:
 def take_browser_refusals(scan_id: str, *, is_current: Callable[[], bool] | None = None) -> bytes:
     """The refusal records of ``scan_id``'s torn-down sandboxes, once; b"" when there are none.
 
-    ``is_current`` (recon#4856): checked immediately before the pop, the same fail-closed guard
+    ``is_current``: checked immediately before the pop, the same fail-closed guard
     :func:`cleanup`/:func:`create_or_reuse`/:func:`set_heartbeat_alive` already carry. Omitted
     (``None``, the default): unconditional, matching every caller before this guard existed.
     ``_BROWSER_REFUSALS`` keeps growing for a scan_id across however many sandboxes it tears
@@ -1278,15 +1285,15 @@ async def collect_browser_refusals(
     """Every refusal record of ``scan_id`` not yet collected: those kept from torn-down sandboxes
     and the live sandbox's own, which its teardown then does not keep again.
 
-    ``is_current`` (recon#4856): a caller's own recheck immediately before calling this cannot
-    close the ownership race by itself. With a live session cached, the live read's own dedup
-    commit and the kept-records take happen together inside :func:`_read_browser_refusals`
-    (``also_take=True``), under one ``is_current`` answer - round 2 review: two separate checks,
-    one per commit, could each ask the control plane fresh and disagree with each other, letting
-    a caller pass the first and fail the second, with the live read already committed and
-    nothing handed back for it. With no live session there is nothing to combine, so the only
-    destructive step is the take itself - already atomic with its own single check, no live-read
-    gap to close - and :func:`take_browser_refusals` is called directly."""
+    ``is_current``: a caller's own recheck immediately before calling this cannot close the
+    ownership race by itself. With a bundle cached - live session or not - the live read's own
+    dedup commit (if any) and the kept-records take happen together inside
+    :func:`_read_browser_refusals` (``also_take=True``), under one ``is_current`` answer: two
+    separate checks, one per commit, could each ask the control plane fresh and disagree with
+    each other, letting a caller pass the first and fail the second, with the live read already
+    committed and nothing handed back for it. With no cached bundle at all there is nothing to
+    combine, so the only destructive step is the take itself - already atomic with its own single
+    check, no live-read gap to close - and :func:`take_browser_refusals` is called directly."""
     bundle = _SESSION_CACHE.get(scan_id)
     if not bundle:
         return take_browser_refusals(scan_id, is_current=is_current)
@@ -1344,6 +1351,12 @@ async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None)
     Returns ``True`` when this call actually tore the session down, or there was nothing cached
     to tear down; ``False`` only when ``is_current`` refused it. An absent session is never
     "someone else's" to refuse - the guard is only asked when there is something to protect.
+
+    The bundle is popped from ``_SESSION_CACHE`` before any of this runs, so once that happens
+    nothing else will ever read or keep this scan's browser-refusal record for it. A cancellation
+    landing anywhere before the record is kept (the proxy close, the auth purge, or the read
+    itself) still leaves an explicit incomplete marker behind, the same as a failed read does -
+    never a silent, confirmed-clean record for work this call never finished.
     """
     async with held_creation_lock(scan_id):
         if scan_id not in _SESSION_CACHE:
@@ -1359,6 +1372,7 @@ async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None)
     # Stopped last: until the sandbox is gone the reaper must keep seeing a live owner, or a retry
     # could reap, recreate and then have its new CA volume deleted by this teardown.
     heartbeat = bundle.get("_heartbeat")
+    kept = False
     try:
         caido_client = bundle.get("caido_client")
         if caido_client is not None:
@@ -1388,6 +1402,7 @@ async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None)
             # its loss is final: no later read of another sandbox may clear it.
             last = last.rstrip(b"\n") + b'\n{"incomplete": true}\n'
         _keep(scan_id, last)
+        kept = True
         try:
             await client.delete(bundle["session"])
             logger.info("Cleaned up sandbox session for scan %s", scan_id)
@@ -1404,6 +1419,13 @@ async def cleanup(scan_id: str, *, is_current: Callable[[], bool] | None = None)
             except Exception:  # noqa: BLE001
                 logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
     finally:
+        if not kept:
+            # The bundle is already popped from _SESSION_CACHE, so nothing else will ever read or
+            # keep this scan's final record for it. A cancellation landing anywhere above before
+            # _keep ran (the proxy close, the auth purge, or the read itself) must not let a
+            # later caller read this as a confirmed, clean zero - the same loss the None marker
+            # above already covers, just arriving here instead of from a failed read.
+            _keep(scan_id, None)
         if heartbeat is not None:
             with contextlib.suppress(Exception):
                 await heartbeat.stop()
