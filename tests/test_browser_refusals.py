@@ -770,6 +770,23 @@ async def test_a_read_with_no_live_session_never_marks_an_incomplete_read_comple
 
 
 @pytest.mark.asyncio
+async def test_a_read_with_no_live_session_still_takes_non_empty_kept_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """round 5 review: the other no-live-session test above only ever pops an empty
+    _BROWSER_REFUSALS dict, so a regression that skipped the guarded take on this branch (only
+    the bookkeeping is supposed to be skipped, never the take) would still pass it. Kept records
+    must come back whole when there is nothing live to combine them with."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-no-live-2": b'{"kept": 1}\n'})
+    bundle = {"client": _RecordingClient(b""), "session": None}
+    session_manager._SESSION_CACHE["scan-no-live-2"] = bundle
+    collected = await session_manager.collect_browser_refusals("scan-no-live-2")
+    assert collected == b'{"kept": 1}\n'
+    assert "_browser_refusals_read" not in bundle  # no live read ran, so nothing was marked
+    session_manager._SESSION_CACHE.pop("scan-no-live-2", None)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_refused_by_the_guard_leaves_the_mark_and_kept_records_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
