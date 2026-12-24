@@ -1156,37 +1156,43 @@ async def _read_browser_refusals(
             session = bundle.get("session")
             pending = isinstance(session, DeferredSandboxSession) and session.pending
             reader = getattr(bundle.get("client"), "browser_refusals", None)
-            if reader is None or session is None or pending:
-                record = b""
-            else:
-                record = bytes(await reader(session))
+            no_live_read = reader is None or session is None or pending
+            record = b"" if no_live_read else bytes(await reader(session))
             if not _passes_guard(is_current, "_read_browser_refusals", scan_id):
                 raise SessionNotCurrentError(
                     f"_read_browser_refusals({scan_id}): is_current refused; "
                     "the read is discarded, not committed"
                 )
-            lines, incomplete = _parse_record(record)
-            already: Counter[bytes] = bundle.get("_browser_refusals_seen", Counter())
-            # Consume the running total's budget in the record's own order, so a line already
-            # counted is dropped from wherever it falls, not grouped to the front or back of
-            # the result.
-            remaining = already.copy()
-            new_lines = []
-            for line in lines:
-                if remaining[line] > 0:
-                    remaining[line] -= 1
-                else:
-                    new_lines.append(line)
-            # The running total only ever grows: a Pod that already answered keeps its count even
-            # when this read could not reach it again.
-            merged = already.copy()
-            for line, count in Counter(lines).items():
-                merged[line] = max(merged[line], count)
-            bundle["_browser_refusals_seen"] = merged
-            bundle["_browser_refusals_read"] = not incomplete
-            if incomplete:
-                new_lines.append(_POD_READ_INCOMPLETE)
-            live = b"\n".join(new_lines) + b"\n" if new_lines else b""
+            if no_live_read:
+                # Round 3 review: nothing was read, so none of the live-read bookkeeping below
+                # may run - it would otherwise mark this bundle read (``_browser_refusals_read``)
+                # for a read that never happened, hiding a later, real read's own incompleteness.
+                # The guarded take of ``also_take``'s stored records below still applies: there is
+                # just no live record to combine it with.
+                live = b""
+            else:
+                lines, incomplete = _parse_record(record)
+                already: Counter[bytes] = bundle.get("_browser_refusals_seen", Counter())
+                # Consume the running total's budget in the record's own order, so a line already
+                # counted is dropped from wherever it falls, not grouped to the front or back of
+                # the result.
+                remaining = already.copy()
+                new_lines = []
+                for line in lines:
+                    if remaining[line] > 0:
+                        remaining[line] -= 1
+                    else:
+                        new_lines.append(line)
+                # The running total only ever grows: a Pod that already answered keeps its count
+                # even when this read could not reach it again.
+                merged = already.copy()
+                for line, count in Counter(lines).items():
+                    merged[line] = max(merged[line], count)
+                bundle["_browser_refusals_seen"] = merged
+                bundle["_browser_refusals_read"] = not incomplete
+                if incomplete:
+                    new_lines.append(_POD_READ_INCOMPLETE)
+                live = b"\n".join(new_lines) + b"\n" if new_lines else b""
             if not also_take:
                 return live
             # Committed together with the dedup total above, under the same lock and the same
@@ -1200,17 +1206,26 @@ async def _read_browser_refusals(
     except SessionNotCurrentError:
         raise
     except Exception:  # noqa: BLE001 - a lost record must never stop the caller
+        logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
+        # Round 3 review: checked once here, before either of the two writes below, and reused
+        # for both - a stale caller that asked again between them could get a different answer
+        # (is_current asks the control plane fresh every call) and clear the read mark on its
+        # way to a take this single check would have refused outright.
+        if not _passes_guard(is_current, "_read_browser_refusals", scan_id):
+            raise SessionNotCurrentError(
+                f"_read_browser_refusals({scan_id}): is_current refused after a failed read; "
+                "the unread mark and the kept records were left untouched"
+            )
         # Marked unread, so the teardown that follows tries again and no caller takes the record
         # as read in full. A timeout here can be the read itself or just the lock wait; either
         # way this call gets nothing of the live record.
         bundle["_browser_refusals_read"] = False
-        logger.warning("browser refusal record of scan %s not read", scan_id, exc_info=True)
         if also_take:
             # The live read failed for an ordinary reason, not a confirmed ownership refusal
             # (already re-raised above) - this attempt still owns scan_id's kept records, same
             # guarantee take_browser_refusals gives standing alone, just with no live lines to
-            # combine them with this time.
-            return take_browser_refusals(scan_id, is_current=is_current)
+            # combine them with this time, under the SAME guard answer as the mark above.
+            return _BROWSER_REFUSALS.pop(scan_id, b"")
         return None
 
 
