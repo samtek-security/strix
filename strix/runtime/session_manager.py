@@ -1216,35 +1216,24 @@ async def _read_browser_refusals(
                 f"_read_browser_refusals({scan_id}): is_current refused after a failed read; "
                 "the unread mark and the kept records were left untouched"
             )
-        def _commit_failure() -> bytes | None:
-            # Marked unread, so the teardown that follows tries again and no caller takes the
-            # record as read in full. A timeout here can be the read itself or just the lock
-            # wait; either way this call gets nothing of the live record.
-            bundle["_browser_refusals_read"] = False
-            if also_take:
-                # The live read failed for an ordinary reason, not a confirmed ownership refusal
-                # (already re-raised above) - this attempt still owns scan_id's kept records,
-                # same guarantee take_browser_refusals gives standing alone, just with no live
-                # lines to combine them with this time, under the SAME guard answer as the mark
-                # above.
-                return _BROWSER_REFUSALS.pop(scan_id, b"")
-            return None
-
-        # Round 5 review: `locked_read`'s own successful commit runs under `lock` - this failure
-        # path must too, or a concurrent call on the SAME bundle that succeeds (or starts its own
-        # failure handling) right as this one resumes after the guard check above can interleave
-        # with these two writes and clobber whichever one lands second. The guard answer is
-        # already captured locally, so re-acquiring here asks nothing of the control plane again.
-        #
-        # Not unconditionally, though: if the lock is STILL held (the deadline above can fire
-        # while only waiting for it, never acquiring it - cleanup()'s own short deadline relies
-        # on exactly that to outrun a reader stuck far longer than it), blocking here would make
-        # this failure path wait as long as the thing its own deadline exists to bound. Checked
-        # and entered with no ``await`` between them, so nothing else can grab it in between.
-        if lock.locked():
-            return _commit_failure()
-        async with lock:
-            return _commit_failure()
+        # Round 6 review: no lock here, on purpose. Both this write and locked_read's own
+        # successful commit run to completion with no ``await`` inside them, so on a
+        # single-threaded event loop neither can ever be interrupted mid-write by the other -
+        # there is no true interleaving a lock could prevent, only a choice of which one lands
+        # last, and a lock changes nothing about that. Acquiring one here would only add a
+        # suspension point this call's own deadline has already expired at: a lock that is free
+        # but queued behind another waiter still has to await its turn, unbounded, and a
+        # cancellation during that await would skip the mark-clear and the pop below entirely -
+        # strictly worse than this path's own prior, fully synchronous shape, which could not be
+        # interrupted mid-write at all.
+        bundle["_browser_refusals_read"] = False
+        if also_take:
+            # The live read failed for an ordinary reason, not a confirmed ownership refusal
+            # (already re-raised above) - this attempt still owns scan_id's kept records, same
+            # guarantee take_browser_refusals gives standing alone, just with no live lines to
+            # combine them with this time, under the SAME guard answer as the mark above.
+            return _BROWSER_REFUSALS.pop(scan_id, b"")
+        return None
 
 
 def _keep(scan_id: str, record: bytes | None) -> None:

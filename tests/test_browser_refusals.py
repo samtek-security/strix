@@ -580,13 +580,18 @@ async def test_cleanup_does_not_wait_past_its_own_deadline_for_the_lock(
             return b""
 
     client = _HoldsTheLock(b"")
-    session_manager._SESSION_CACHE["scan-17"] = {"client": client, "session": object()}
+    bundle = {"client": client, "session": object()}
+    session_manager._SESSION_CACHE["scan-17"] = bundle
     slow_collection = asyncio.ensure_future(session_manager.collect_browser_refusals("scan-17"))
     await client.entered_slow_read.wait()
 
     # cleanup's own 0.05 s deadline must be honored even though the lock is held far longer.
     await asyncio.wait_for(session_manager.cleanup("scan-17"), timeout=1.0)
     assert client.deleted
+    # round 6 review: the failure path (no lock to wait for - its own read never got that far)
+    # still marks the record unread, so a later collection tries the live sandbox again rather
+    # than trusting a read that never happened.
+    assert bundle["_browser_refusals_read"] is False
 
     release_slow_read.set()
     await slow_collection
