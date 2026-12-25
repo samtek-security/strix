@@ -4,6 +4,8 @@
 - lib/request/redirecthandler.py: the same for the address a redirect leads to
 - lib/controller/checks.py: no random number in place of the value, it can be somebody else's record
 - sqlmap.py: only the options in allowed_options.py
+- lib/core/common.py: a question sqlmap asks itself gets a no, unless allowed_options.py names it
+- extra/boundarycheck: removed. It creates and drops tables in a database, and sqlmap never uses it.
 - extra/esperanto: removed. It is a second injection scanner with a start of its own, which none of
   the limits reach. sqlmap loads it only for --esperanto, which is not allowed.
 - thirdparty/identywaf/identYwaf.py: no start of its own, it sends attack texts. sqlmap uses only
@@ -40,7 +42,8 @@ SOCKET = "            if webSocket:\n                ws = websocket.WebSocket()\
 START = "    sys.dont_write_bytecode = True\n"
 PARSED = "        args = cmdLineParser()\n"
 GUESS = "    kb.matchRatio = None\n    dynResult = None\n    randInt = randomInt()\n"
-REMOVED = "extra/esperanto"
+REMOVED = ("extra/esperanto", "extra/boundarycheck")
+ASK = "    if message and IS_TTY:\n"
 OWN_START = 'if __name__ == "__main__":\n    try:\n        main()\n'
 IMPORT = "from lib.request.read_only import require_read  # Added by Samtek\n"
 REDIRECT = "    def _redirect_request(self, req, fp, code, msg, headers, newurl):\n"
@@ -90,6 +93,13 @@ PATCHES = {
         ),
         (PARSED, PARSED + "        vars(args).update(checked_fields)  # Added by Samtek\n"),
     ),
+    "lib/core/common.py": (
+        (
+            ASK,
+            "    from allowed_options import answered  # Added by Samtek\n"
+            "    retVal = answered(message, boolean)\n" + ASK,
+        ),
+    ),
     "lib/controller/checks.py": (
         (GUESS, "    return None  # Added by Samtek: the check sends a random number\n" + GUESS),
     ),
@@ -123,16 +133,17 @@ def limit(root: Path) -> None:
             "test",
             lambda test, name=name: name in EMPTIED or _wide_test(test),
         )
-    if not (root / REMOVED).is_dir():
-        sys.exit(f"limit-sqlmap: {REMOVED} is not there; find the second scanner again")
-    shutil.rmtree(root / REMOVED)
+    for name in REMOVED:
+        if not (root / name).is_dir():
+            sys.exit(f"limit-sqlmap: {name} is not there; find the program again")
+        shutil.rmtree(root / name)
     _drop(
         root / "data/xml/boundaries.xml", "boundary", lambda entry: WIDE_AROUND.search(_sent(entry))
     )
 
 
 def problems(root: Path) -> list[str]:
-    found = [f"{REMOVED} is still there"] if (root / REMOVED).exists() else []
+    found = [f"{name} is still there" for name in REMOVED if (root / name).exists()]
     for name, target in ADDED.items():
         if (root / target).read_text() != Path(__file__).with_name(name).read_text():
             found.append(f"{target} differs")

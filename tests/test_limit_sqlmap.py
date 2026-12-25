@@ -33,7 +33,7 @@ options = _load("allowed_options")
 @pytest.fixture
 def sqlmap(tmp_path):
     (tmp_path / "lib/request").mkdir(parents=True)
-    for folder in ("lib/controller", "thirdparty/identywaf", "extra/esperanto"):
+    for folder in ("lib/controller", "lib/core", "thirdparty/identywaf", *limit.REMOVED):
         (tmp_path / folder).mkdir(parents=True)
     for name, patches in limit.PATCHES.items():
         (tmp_path / name).write_text("".join(before for before, _ in patches))
@@ -108,12 +108,13 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
     assert _run(sqlmap).returncode != 0
 
 
-def test_the_second_scanner_in_the_package_is_removed(sqlmap):
+@pytest.mark.parametrize("name", limit.REMOVED)
+def test_the_other_programs_in_the_package_are_removed(sqlmap, name):
     assert _run(sqlmap).returncode == 0
-    assert not (sqlmap / "extra/esperanto").exists()
-    (sqlmap / "extra/esperanto").mkdir()
+    assert not (sqlmap / name).exists()
+    (sqlmap / name).mkdir()
     check = _run("--check", sqlmap)
-    assert check.returncode != 0 and "extra/esperanto is still there" in check.stderr
+    assert check.returncode != 0 and f"{name} is still there" in check.stderr
 
 
 def test_the_build_fails_when_the_second_scanner_has_moved(sqlmap):
@@ -261,7 +262,8 @@ def test_no_value_becomes_another_option(option, smuggled, joined):
         "--risk=3",
         "--technique=U",
         "--technique=BEU",
-        "--answers=extending=Y",
+        "--answers=bypass=Y",
+        "--answers=extending=N",
         "--multi-bit",
         "--graphql",
         "--hql",
@@ -309,7 +311,6 @@ def test_any_other_option_stops_with_one_line(extra, capsys):
         ("--technique=E", "BE"),
         ("--technique=BEU", "BE"),
         ("--risk=2", "1"),
-        ("--answers=x=Y", "extending=N"),
     ],
 )
 def test_a_choice_the_image_does_not_give_is_never_ignored(extra, only, capsys):
@@ -319,10 +320,55 @@ def test_a_choice_the_image_does_not_give_is_never_ignored(extra, only, capsys):
 
 
 def test_a_fixed_value_can_only_be_repeated():
-    given = options.checked([*TARGET, "--answers=extending=N", "--risk=1", "--technique=BE"])
+    given = options.checked([*TARGET, "--risk=1", "--technique=BE"])
     assert given.items() >= options.FIXED.items()
     with pytest.raises(SystemExit):
-        options.checked([*TARGET, "--answers=extending=N", "--answers=extending=Y"])
+        options.checked([*TARGET, "--risk=1", "--risk=2"])
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "do you want sqlmap to try to automatically bypass the WAF/IPS during the run? [Y/n] ",
+        "do you want to include all tests for 'MySQL' extending provided level (1)? [Y/n]",
+        "do you want to crack them via a dictionary-based attack? [Y/n/q]",
+        "do you want to use common table existence check? [Y/n/q] ",
+        "a question nobody has seen yet? [Y/n]",
+    ],
+)
+def test_a_question_the_image_does_not_know_gets_a_no(question):
+    assert {options.answered(question, yes_or_no=known) for known in (True, False)} == {"N"}
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "are you sure that you want to continue with further target testing? [Y/n] ",
+        "Do you want to skip test payloads specific for other DBMSes? [Y/n]",
+        "got a 302 redirect to 'http://a.test/x'. Do you want to follow? [Y/n] ",
+        "how do you want to proceed? [(C)ontinue/(s)tring/(r)egex/(q)uit] ",
+        "do you want sqlmap to consider provided column(s):\n[1] as LIKE column names (default)",
+    ],
+)
+def test_a_known_question_keeps_the_answer_of_the_scanner(question):
+    assert options.answered(question, yes_or_no="[Y/n]" in question) is None
+
+
+def test_an_unknown_question_that_is_not_yes_or_no_stops_the_scan():
+    code = (
+        "import allowed_options as o; o.answered('which one?\\n[1] all', False); print('went on')"
+    )
+    asked = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=SQLMAP, capture_output=True, text=True, check=False
+    )
+    assert asked.returncode == 2 and "went on" not in asked.stdout
+    assert "Refused: sqlmap asks something" in asked.stdout
+
+
+def test_every_question_goes_through_the_closed_list(sqlmap):
+    assert _run(sqlmap).returncode == 0
+    text = (sqlmap / "lib/core/common.py").read_text()
+    assert text.index("retVal = answered(message, boolean)") < text.index(limit.ASK)
 
 
 def test_the_image_limits_the_installed_scanner():
