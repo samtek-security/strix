@@ -61,6 +61,19 @@ sqlmap -u "http://127.0.0.1:8099/?id=1" -p id --output-dir /tmp/page.out >/tmp/s
 kill "$page"
 if grep -q "GET /?id=1.*AND" /tmp/page.log && ! grep -q "Refused:" /tmp/sqlmap.log; then echo "ok    sqlmap sends a reading request"
 else echo "FAIL  sqlmap: $(tail -n1 /tmp/sqlmap.log)"; fail=1; fi
+# A redirect to an address that names an action is not followed.
+python3 /usr/local/lib/recon/sqlmap/smoke_redirect.py >/tmp/old.log 2>&1 & page=$!
+for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8098/ && break; sleep 0.5; done
+sqlmap -u "http://127.0.0.1:8098/old?id=1" -p id --output-dir /tmp/old.out >/tmp/sqlmap-old.log 2>&1
+kill "$page"
+if grep -q "GET /old?id=1" /tmp/old.log && grep -q "Refused:" /tmp/sqlmap-old.log && ! grep -q "GET /delete" /tmp/old.log; then
+    echo "ok    sqlmap stops at a redirect to an action"
+else echo "FAIL  sqlmap: redirect, $(tail -n1 /tmp/sqlmap-old.log)"; fail=1; fi
+for program in "-m extra.esperanto" thirdparty/identywaf/identYwaf.py; do
+    if (cd /usr/share/sqlmap && python3 $program http://127.0.0.1:9/ 2>&1) | grep -q "No module named\|Refused:"; then
+        echo "ok    sqlmap: $program does not start"
+    else echo "FAIL  sqlmap: $program started"; fail=1; fi
+done
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
 check naabu naabu -version

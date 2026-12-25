@@ -33,7 +33,8 @@ options = _load("allowed_options")
 @pytest.fixture
 def sqlmap(tmp_path):
     (tmp_path / "lib/request").mkdir(parents=True)
-    (tmp_path / "lib/controller").mkdir()
+    for folder in ("lib/controller", "thirdparty/identywaf", "extra/esperanto"):
+        (tmp_path / folder).mkdir(parents=True)
     for name, patches in limit.PATCHES.items():
         (tmp_path / name).write_text("".join(before for before, _ in patches))
     folder = tmp_path / "data/xml/payloads"
@@ -104,6 +105,19 @@ def test_only_tests_that_narrow_the_rows_stay(sqlmap):
 )
 def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
     (sqlmap / name).write_text(text)
+    assert _run(sqlmap).returncode != 0
+
+
+def test_the_second_scanner_in_the_package_is_removed(sqlmap):
+    assert _run(sqlmap).returncode == 0
+    assert not (sqlmap / "extra/esperanto").exists()
+    (sqlmap / "extra/esperanto").mkdir()
+    check = _run("--check", sqlmap)
+    assert check.returncode != 0 and "extra/esperanto is still there" in check.stderr
+
+
+def test_the_build_fails_when_the_second_scanner_has_moved(sqlmap):
+    (sqlmap / "extra/esperanto").rename(sqlmap / "extra/other")
     assert _run(sqlmap).returncode != 0
 
 

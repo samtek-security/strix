@@ -4,6 +4,10 @@
 - lib/request/redirecthandler.py: the same for the address a redirect leads to
 - lib/controller/checks.py: no random number in place of the value, it can be somebody else's record
 - sqlmap.py: only the options in allowed_options.py
+- extra/esperanto: removed. It is a second injection scanner with a start of its own, which none of
+  the limits reach. sqlmap loads it only for --esperanto, which is not allowed.
+- thirdparty/identywaf/identYwaf.py: no start of its own, it sends attack texts. sqlmap uses only
+  its patterns.
 - the tests: boolean and error only, at risk 1, none with OR or a comment. A comment cuts off what
   follows in the statement, the WHERE included. The same for the text around a test, boundaries.xml.
   None that replaces the value: what it puts there can be somebody else's record.
@@ -36,6 +40,8 @@ SOCKET = "            if webSocket:\n                ws = websocket.WebSocket()\
 START = "    sys.dont_write_bytecode = True\n"
 PARSED = "        args = cmdLineParser()\n"
 GUESS = "    kb.matchRatio = None\n    dynResult = None\n    randInt = randomInt()\n"
+REMOVED = "extra/esperanto"
+OWN_START = 'if __name__ == "__main__":\n    try:\n        main()\n'
 IMPORT = "from lib.request.read_only import require_read  # Added by Samtek\n"
 REDIRECT = "    def _redirect_request(self, req, fp, code, msg, headers, newurl):\n"
 PATCHES = {
@@ -87,6 +93,14 @@ PATCHES = {
     "lib/controller/checks.py": (
         (GUESS, "    return None  # Added by Samtek: the check sends a random number\n" + GUESS),
     ),
+    "thirdparty/identywaf/identYwaf.py": (
+        (
+            OWN_START,
+            OWN_START.replace(
+                "main()", 'sys.exit("Refused: it sends attacks")  # Changed by Samtek'
+            ),
+        ),
+    ),
 }
 
 
@@ -109,13 +123,16 @@ def limit(root: Path) -> None:
             "test",
             lambda test, name=name: name in EMPTIED or _wide_test(test),
         )
+    if not (root / REMOVED).is_dir():
+        sys.exit(f"limit-sqlmap: {REMOVED} is not there; find the second scanner again")
+    shutil.rmtree(root / REMOVED)
     _drop(
         root / "data/xml/boundaries.xml", "boundary", lambda entry: WIDE_AROUND.search(_sent(entry))
     )
 
 
 def problems(root: Path) -> list[str]:
-    found = []
+    found = [f"{REMOVED} is still there"] if (root / REMOVED).exists() else []
     for name, target in ADDED.items():
         if (root / target).read_text() != Path(__file__).with_name(name).read_text():
             found.append(f"{target} differs")
