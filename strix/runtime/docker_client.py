@@ -372,6 +372,13 @@ def wait_container_ready(container: Any, timeout_s: int = 120) -> bool:
     return False
 
 
+def _end_all(container: Any) -> bool:
+    """End everything in this container but PID 1. No fork slips past the kill, and exit 0 says it
+    was sent, not that there was anything left to end."""
+    code, _ = container.exec_run(["/bin/sh", "-c", "kill -9 -1; exit 0"], stdin=False)
+    return bool(code == 0)
+
+
 def _refusal_record(container: Any) -> bytes:
     """What the browser's refusal listener in this container recorded, b"" for none."""
     command = browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS)
@@ -665,8 +672,8 @@ class ProofBrowser:
     # False from the moment a replacement is asked for until the new container is up. An old one
     # that could not be removed stays known for teardown and is never rendered in again.
     ready: bool = False
-    # What replaced containers' refusal listeners had recorded, marked short: what one is refused
-    # after its last read is in no record.
+    # What replaced containers' refusal listeners had recorded, marked short when one was not ended
+    # before that read: what it is refused afterwards is in no record.
     replaced_refusals: bytes = b""
 
 
@@ -925,6 +932,18 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             stdout=stdout or b"", stderr=stderr or b"", exit_code=137 if code is None else code
         )
 
+    async def _end_proof_browser(self, container: Any) -> bool:
+        """End the browser and all it left running, its refusal listener too: that one writes each
+        refusal down before it answers it."""
+        ended = False
+        try:
+            ended = await asyncio.wait_for(asyncio.to_thread(_end_all, container), timeout=5)
+        except Exception as exc:  # noqa: BLE001 - its record is still worth reading
+            logger.warning("ending the replaced proof browser failed: %s", type(exc).__name__)
+        if not ended:
+            logger.warning("the replaced proof browser's last refusals may be missing")
+        return ended
+
     async def replace_proof_browser(self, session: SandboxSession) -> None:
         """A new proof browser in place of one whose render crashed or ran out of time.
 
@@ -939,11 +958,12 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         old, earlier = proof.container, proof.replaced_refusals
         # Read once: a replacement asked for again after a failed one has this record already.
         if was_ready:
+            # A count taken meanwhile lacks this record, so the mark goes last.
             proof.replaced_refusals += b'{"incomplete": true}\n'
             try:
-                proof.replaced_refusals += await asyncio.wait_for(
-                    asyncio.to_thread(_refusal_record, old), timeout=5
-                )
+                ended = await self._end_proof_browser(old)
+                record = await asyncio.wait_for(asyncio.to_thread(_refusal_record, old), timeout=5)
+                proof.replaced_refusals = (earlier if ended else proof.replaced_refusals) + record
             except asyncio.CancelledError:
                 proof.ready, proof.replaced_refusals = True, earlier  # its record is still there
                 raise

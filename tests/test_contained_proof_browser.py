@@ -228,16 +228,21 @@ def test_a_crashed_workers_proof_network_is_reaped_with_the_rest() -> None:
 
 
 class _Container:
-    def __init__(self, name: str, events: list[str], record: Any = (3, None)) -> None:
+    def __init__(
+        self, name: str, events: list[str], record: Any = (3, None), ended: Any = (0, b"")
+    ) -> None:
         self.name, self.events, self.record, self.status = name, events, record, "running"
+        self.ended = ended
 
     def exec_run(self, command: Any, **_k: Any) -> Any:
         if command == "test -f /tmp/recon-agent-ready":
             return 0, b""
-        self.events.append(f"read {self.name}")
-        if isinstance(self.record, Exception):
-            raise self.record
-        return self.record
+        ends = command == ["/bin/sh", "-c", "kill -9 -1; exit 0"]
+        self.events.append(f"{'end' if ends else 'read'} {self.name}")
+        answer = self.ended if ends else self.record
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def reload(self) -> None: ...
 
@@ -390,28 +395,29 @@ def test_a_start_that_is_still_waiting_is_already_known_to_teardown(
 
 
 @pytest.mark.parametrize(
-    ("record", "kept"),
+    ("ended", "record", "kept"),
     [
-        ((0, (b'{"old": 1}\n', None)), b'{"old": 1}\n'),
-        ((3, None), b""),
-        ((1, None), b""),
-        (docker.errors.APIError("gone"), b""),
+        ((0, b""), (0, (b'{"old": 1}\n', None)), b'{"old": 1}\n'),
+        ((0, b""), (3, None), b""),
+        ((0, b""), (1, None), LOST),
+        ((0, b""), docker.errors.APIError("gone"), LOST),
+        # Not ended: what it is refused after that read is in no record, so the count is short.
+        ((137, b""), (0, (b'{"old": 1}\n', None)), LOST + b'{"old": 1}\n'),
+        (docker.errors.APIError("gone"), (0, (b'{"old": 1}\n', None)), LOST + b'{"old": 1}\n'),
     ],
 )
-def test_a_replaced_proof_browser_is_gone_first_and_its_refusals_still_count(
-    monkeypatch: pytest.MonkeyPatch, record: Any, kept: bytes
+def test_a_replaced_proof_browser_is_ended_and_gone_first_and_its_refusals_still_count(
+    monkeypatch: pytest.MonkeyPatch, ended: Any, record: Any, kept: bytes
 ) -> None:
     events: list[str] = []
     client, _, session = _client(
         monkeypatch,
-        _Container("old", events, record),
+        _Container("old", events, record, ended),
         _Container("new", events, (0, (b'{"now": "proof"}\n', None))),
     )
     client.start_proof_browser()
     asyncio.run(client.replace_proof_browser(session))
-    assert events == ["start old", "read old", "remove old", "start new"]
-    # What the old browser is refused after that read is in no record, so the count is short.
-    kept = LOST + kept
+    assert events == ["start old", "end old", "read old", "remove old", "start new"]
     assert asyncio.run(client.browser_refusals(session)) == kept + (
         b'{"now": "agent"}\n{"now": "proof"}\n'
     )
@@ -435,7 +441,7 @@ def test_a_replaced_browsers_refusals_survive_an_agent_read_that_fails(
     with pytest.raises(docker.errors.NotFound):
         asyncio.run(client.browser_refusals(session))
     asyncio.run(client.replace_proof_browser(session))
-    assert asyncio.run(client.browser_refusals(session)) == LOST + (
+    assert asyncio.run(client.browser_refusals(session)) == (
         b'{"old": 1}\n{"pod_read_incomplete": true}\n'
     )
 
@@ -469,10 +475,10 @@ def test_a_replacement_cancelled_while_it_reads_loses_no_refusal(
     with monkeypatch.context() as patched:
         patched.setattr(docker_client, "_refusal_record", stalled)
         asyncio.run(cancelled())
-    assert events == ["start old"] and client.recon_proof.replaced_refusals == b""
+    assert events == ["start old", "end old"] and client.recon_proof.replaced_refusals == b""
     asyncio.run(client.replace_proof_browser(session))
-    assert events == ["start old", "read old", "remove old", "start new"]
-    assert client.recon_proof.replaced_refusals == LOST + b'{"old": 1}\n'
+    assert events[2:] == ["end old", "read old", "remove old", "start new"]
+    assert client.recon_proof.replaced_refusals == b'{"old": 1}\n'
 
 
 def test_a_proof_browser_that_cannot_be_removed_is_never_joined_by_another(
@@ -498,7 +504,7 @@ def test_a_proof_browser_that_cannot_be_removed_is_never_joined_by_another(
     monkeypatch.setattr(stuck, "remove", remove)
     asyncio.run(client.replace_proof_browser(session))
     assert len(asked) == 2
-    assert client.recon_proof.replaced_refusals == LOST + b'{"old": 1}\n'
+    assert client.recon_proof.replaced_refusals == b'{"old": 1}\n'
 
 
 def test_teardown_removes_the_proof_browser_before_its_network(
