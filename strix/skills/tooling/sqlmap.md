@@ -42,7 +42,9 @@ Common patterns:
 
 Use it only on an address that reads:
 - A GET can write too. Do not point it at an address that saves, deletes, sends, signs out or counts.
-  sqlmap cannot tell when the address does not say so. If the statement keeps the id in a list, the
+  sqlmap stops when the address names an action, also after a redirect. If you know that such an
+  address only reads, test it by hand with a true and a false `AND`. It cannot tell when the address
+  does not say so. If the statement keeps the id in a list, the
   plain `AND` then hits more than its own record: `folder IN (5 AND 1=1)` is all of folder 1, and in a
   `NOT IN` it is nearly the whole table.
 - Never call the package from Python or change its files to get past the limits. Never move a value from

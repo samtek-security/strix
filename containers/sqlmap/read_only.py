@@ -72,8 +72,9 @@ def require_read(url, headers, bodies, *methods):
         stop("the method " + writing[0] if writing else override[0])
     if word := write_word(str(url)):
         stop(
-            f"the address names an action, {word}. Recon's own injection check skips such a path "
-            "too, so file this address as not tested"
+            f"the address names an action, {word} in {urlsplit(str(url)).path}. If you know that "
+            "it only reads, test it by hand with a true and a false AND. Otherwise file it as not "
+            "tested: Recon's own injection check skips such a path too"
         )
 
 

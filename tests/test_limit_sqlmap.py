@@ -89,6 +89,7 @@ def test_only_tests_that_narrow_the_rows_stay(sqlmap):
     [
         ("lib/request/connect.py", "changed"),
         ("sqlmap.py", "changed"),
+        ("lib/request/redirecthandler.py", "changed"),
         ("lib/controller/checks.py", "changed"),
         ("data/xml/payloads/error_based.xml", "<root></root>"),
         ("data/xml/payloads/error_based.xml", f"<root>{SAFE * 5}</root>"),
@@ -157,6 +158,27 @@ def test_a_request_that_may_write_ends_the_scan(call, why):
     )
     assert done.returncode == 2
     assert why in done.stderr.splitlines()[-1]
+
+
+@pytest.mark.parametrize(("target", "status"), [("/items/delete?id=5", 2), ("/items?id=5", 0)])
+def test_a_redirect_is_followed_only_to_a_reading_address(tmp_path, target, status):
+    ((before, after),) = limit.PATCHES["lib/request/redirecthandler.py"]
+    assert after.endswith(before)
+    for name in ("read_only.py", "allowed_options.py"):
+        (tmp_path / name).write_text((SQLMAP / name).read_text())
+    code = f"""import types, urllib.error, urllib.request
+_urllib = types.SimpleNamespace(request=urllib.request, error=urllib.error)
+class Handler(urllib.request.HTTPRedirectHandler):
+{after.replace("lib.request.read_only", "read_only")}        pass
+request = urllib.request.Request("http://a.test/hop?id=5")
+sent = Handler().redirect_request(request, None, 302, "", {{}}, "http://a.test{target}")
+print(sent.full_url)
+"""
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd=tmp_path
+    )
+    assert done.returncode == status, done.stderr
+    assert (target in done.stdout) is (status == 0)
 
 
 def test_a_reading_request_passes():

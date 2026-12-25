@@ -1,6 +1,7 @@
 """Limit the installed sqlmap to requests and tests that cannot change a customer's rows.
 
 - lib/request/connect.py: the one function that sends a request refuses all but GET and HEAD
+- lib/request/redirecthandler.py: the same for the address a redirect leads to
 - lib/controller/checks.py: no random number in place of the value, it can be somebody else's record
 - sqlmap.py: only the options in allowed_options.py
 - the tests: boolean and error only, at risk 1, none with OR or a comment. A comment cuts off what
@@ -36,6 +37,7 @@ START = "    sys.dont_write_bytecode = True\n"
 PARSED = "        args = cmdLineParser()\n"
 GUESS = "    kb.matchRatio = None\n    dynResult = None\n    randInt = randomInt()\n"
 IMPORT = "from lib.request.read_only import require_read  # Added by Samtek\n"
+REDIRECT = "    def _redirect_request(self, req, fp, code, msg, headers, newurl):\n"
 PATCHES = {
     "lib/request/connect.py": (
         (
@@ -56,6 +58,19 @@ PATCHES = {
             + 'require_read(url, (), (), "WebSocket")\n'
             + SOCKET.split("\n")[1]
             + "\n",
+        ),
+    ),
+    "lib/request/redirecthandler.py": (
+        (
+            REDIRECT,
+            "    def redirect_request(self, req, fp, code, msg, headers, newurl):\n"
+            + " " * 8
+            + IMPORT
+            + "        require_read(newurl, (), ())\n"
+            + "        return _urllib.request.HTTPRedirectHandler.redirect_request(\n"
+            + "            self, req, fp, code, msg, headers, newurl\n"
+            + "        )\n\n"
+            + REDIRECT,
         ),
     ),
     "sqlmap.py": (
