@@ -520,6 +520,44 @@ def _require_own_targets_network(attrs: dict[str, Any], name: str, engagement_id
         )
 
 
+def _create_internal_network(
+    dc: Any, name: str, labels: dict[str, str], heartbeat_path: str | None
+) -> Any:
+    """An empty network of this run's own with no route to the host or out, or a refusal."""
+    import docker
+
+    try:
+        net = dc.networks.create(
+            name,
+            driver="bridge",
+            internal=True,
+            options=host_isolation.isolated_options(),
+            check_duplicate=True,
+            labels={**labels, "recon.heartbeat_path": heartbeat_path or ""},
+        )
+    except docker.errors.APIError as exc:
+        raise RuntimeError(f"contained network {name!r} could not be created: {exc}") from exc
+    try:
+        net.reload()
+        host_isolation.require_isolated_network(net.attrs, name)
+        if (
+            net.attrs.get("Name") != name
+            or net.attrs.get("Driver") != "bridge"
+            or net.attrs.get("Internal") is not True
+            or any((net.attrs.get("Labels") or {}).get(k) != v for k, v in labels.items())
+            or bool(net.attrs.get("Containers"))
+        ):
+            raise RuntimeError(  # noqa: TRY301  # The enclosing guard removes the network.
+                f"contained network {name!r} failed ownership/driver/isolation/attachment checks; "
+                "refusing to start gateway or agent"
+            )
+    except BaseException:
+        with _Suppress():
+            net.remove()
+        raise
+    return net
+
+
 async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary checks precede allocation.
     *,
     image: str,
@@ -668,47 +706,9 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     )
 
     # 1. Internal-only network (no NAT/gateway to host or internet).
-    network_created = False
-    try:
-        internal_net = dc.networks.create(
-            net_name,
-            driver="bridge",
-            internal=True,
-            options=host_isolation.isolated_options(),
-            check_duplicate=True,
-            labels={
-                **boundary_labels,
-                "recon.role": "agent-gateway-network",
-                "recon.heartbeat_path": heartbeat_path or "",
-            },
-        )
-        network_created = True
-    except docker.errors.APIError as exc:
-        raise RuntimeError(f"contained network {net_name!r} could not be created: {exc}") from exc
-    internal_net.reload()
-    net_attrs = internal_net.attrs
-    try:
-        host_isolation.require_isolated_network(net_attrs, net_name)
-    except RuntimeError:
-        if network_created:
-            with _Suppress():
-                internal_net.remove()
-        raise
-    expected_net_labels = {**boundary_labels, "recon.role": "agent-gateway-network"}
-    if (
-        net_attrs.get("Name") != net_name
-        or net_attrs.get("Driver") != "bridge"
-        or net_attrs.get("Internal") is not True
-        or any((net_attrs.get("Labels") or {}).get(k) != v for k, v in expected_net_labels.items())
-        or bool(net_attrs.get("Containers"))
-    ):
-        if network_created:
-            with _Suppress():
-                internal_net.remove()
-        raise RuntimeError(
-            f"contained network {net_name!r} failed ownership/driver/isolation/attachment checks; "
-            "refusing to start gateway or agent"
-        )
+    internal_net = _create_internal_network(
+        dc, net_name, {**boundary_labels, "recon.role": "agent-gateway-network"}, heartbeat_path
+    )
 
     expected_ca_labels = {**boundary_labels, "recon.role": "gateway-ca-volume"}
     ca_created = False
@@ -1013,19 +1013,9 @@ def _wait_agent_ready(client: Any, session: Any, timeout_s: int = 120) -> bool:
         container = client.docker_client.containers.get(container_id)
     except Exception:
         return False
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        try:
-            container.reload()
-            if container.status != "running":
-                return False
-            code, _ = container.exec_run("test -f /tmp/recon-agent-ready")
-            if code == 0:
-                return True
-        except Exception:
-            return False
-        time.sleep(1)
-    return False
+    from strix.runtime.docker_client import wait_container_ready
+
+    return wait_container_ready(container, timeout_s)
 
 
 class _Suppress:
