@@ -95,11 +95,7 @@ Failure recovery:
 If uncertain, query web_search with:
 `site:docs.projectdiscovery.io katana <flag> usage`
 
-Complementary crawlers / JS endpoint extractors in the sandbox:
-- `gospider -s https://target.tld -d 3 -c 5 -t 1 --blacklist '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe'`
-  — alternate crawler; picks up things Katana misses on weird sites; use it as a second pass when
-  Katana output looks thin. It prints a link and requests it in the same step, so there is no list to
-  check first: `--blacklist` is what keeps it off addresses that act, and every run needs it.
+JS endpoint extractors in the sandbox:
 - Do not run `~/tools/JS-Snooper/js_snooper.sh` or `~/tools/jsniper.sh/jsniper.sh` against a target.
   Both start their own katana crawl without `-cos`. Crawl with the `-jc` command above instead,
   download the JS files it lists, put their paths in `js-files.txt`, and run

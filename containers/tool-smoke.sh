@@ -63,14 +63,14 @@ if grep -q "GET /?id=1.*AND" /tmp/page.log && ! grep -q "Refused:" /tmp/sqlmap.l
 else echo "FAIL  sqlmap: $(tail -n1 /tmp/sqlmap.log)"; fail=1; fi
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
-check naabu naabu -version
 check ffuf ffuf -V
 check httpx httpx -version
 check katana katana -version
 if command -v vulnx >/dev/null 2>&1; then echo "FAIL  vulnx: must not be installed, its search reaches a public API"; fail=1; else echo "ok    vulnx absent"; fi
-check gospider gospider --version
 if command -v interactsh-client >/dev/null 2>&1; then echo "FAIL  interactsh-client: must not be installed (recon#3451)"; fail=1; else echo "ok    interactsh-client absent"; fi
-check arjun arjun --help
+for tool in naabu arjun gospider; do
+    if command -v "$tool" >/dev/null 2>&1; then echo "FAIL  $tool: must not be installed (recon#5174)"; fail=1; else echo "ok    $tool absent"; fi
+done
 check dirsearch dirsearch --version
 check wafw00f wafw00f --version
 check retire retire --version

@@ -24,8 +24,8 @@ Material classes of change (not an exhaustive git path list):
   short list of options, and keeps no test with an OR condition, a comment or
   another value in place of the given one (containers/sqlmap/). Each changed
   sqlmap file says so.
-- Sandbox image: wapiti is not installed, and the build stops if it is. It submits
-  every form it finds.
+- Sandbox image: wapiti, gospider, arjun and naabu are not installed, and the build
+  stops if one is. wapiti submits every form it finds; the others have no limit here.
 - Injection, API and access-control skills and the system prompt: a write is tested
   only on a record the run created or its own accounts own, is undone afterwards, and
   never carries a condition or query operator that can match other rows.
