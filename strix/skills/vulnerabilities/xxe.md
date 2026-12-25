@@ -205,7 +205,7 @@ Targets: transform endpoints, reporting engines (XSLT/Jasper/FOP), xml-styleshee
 3. Probe XInclude/XSLT; they often remain enabled after entity resolution is disabled
 4. Aim SSRF at internal well-known ports (kubelet, Docker, Redis, metadata) before public hosts
 5. In uploads, repackage OOXML/SVG rather than standalone XML; many apps parse these implicitly
-6. Keep payloads minimal, without nested or recursive entities
+6. Keep payloads minimal, without nested or recursive entities. Show a missing limit on entity expansion from the parser's settings
 7. Test background processors separately; they often use different parser settings
 8. Validate parser options in code/config; do not rely on WAFs to block DOCTYPE
 9. Combine with path traversal and deserialization where XML touches downstream systems

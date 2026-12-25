@@ -31,7 +31,7 @@ Material classes of change (not an exhaustive git path list):
   never carries a condition or query operator that can match other rows.
 - Injection skills: a callback goes only to a receiver the signed rules name.
 - Skills: no payload or template meant to exhaust or stop a service, and the
-  examples of tools with a rate setting run at 5 requests a second.
+  examples of tools with a rate-limit option run at 5 requests a second.
 - Browser scope: the contained Docker sandbox gets a managed Chromium policy
   built from the engagement's scope (strix/runtime/browser_scope.py), and the
   image runs containers/browser-refusals.py, which refuses and records each

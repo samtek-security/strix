@@ -92,7 +92,7 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 ## Validation
 
 1. Demonstrate a property on `Object.prototype` (or relevant prototype) affecting behavior on unrelated objects
-2. Show security impact: auth bypass, XSS execution, or server-side command execution with minimal PoC
+2. Show security impact: auth bypass or XSS execution in the run's own browser page; for a server, the path from the polluted name to the gadget in the source
 3. Prove pollution persists across requests (server) or page lifetime (client) as applicable
 4. Document exact merge function and input path (parameter name, content-type)
 5. Confirm fix: null-prototype objects, `Object.create(null)`, or key blocklists on `__proto__`/`constructor`/`prototype`
@@ -121,7 +121,7 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 
 ## Pro Tips
 
-1. Always verify pollution with a unique canary key (`pollutionCanary_<random>`) before attempting RCE gadgets. Pollute no other name: it stays for every user until the process restarts
+1. On a server, send only a unique canary key (`pollutionCanary_<random>`), and only where the signed rules allow writes: a polluted name stays for every user until the process restarts. Show the gadget from the source and the package version. In the run's own browser page, other names are fine
 2. In white-box scans, grep for `merge`, `extend`, `defaultsDeep`, `assign` with user input
 3. Check both request parsing and response template config merges (second-order)
 4. Node gadget chains are version-specific — confirm package version before claiming RCE
@@ -129,10 +129,9 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 
 ## Tooling
 
-Detection is mostly about payload shapes (above) plus a couple of light helpers. The sandbox has `go` and `nuclei`; `ppfuzz` is a single static binary.
+Detection is mostly about payload shapes (above) plus a couple of light helpers. For the client side, open the URL shapes above in the browser, one page at a time.
 
-- **ppfuzz** (dwisiswant0) — fast client-side prototype-pollution fuzzer (Rust, single binary); good for spraying the URL/param shapes across many endpoints: `ppfuzz -l urls.txt`
-- **nuclei** (preinstalled) — has prototype-pollution templates for quick triage: `nuclei -u https://target -rl 5 -c 5 -bs 5 -etags dos,intrusive,brute-force -tags prototype-pollution`
+- **nuclei** (preinstalled) — has prototype-pollution templates for quick triage: `nuclei -u https://target -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -tags prototype-pollution`
 - **BlackFan `client-side-prototype-pollution`** — not a tool but the canonical **gadget reference**: maps polluted keys to concrete DOM-XSS sinks per library (jQuery, Popper, Wistia, etc.). Use it to turn a confirmed pollution into real impact.
 
 For server-side gadget hunting there is no reliable one-click tool — enumerate `node_modules` in white-box scope and match polluted keys to sinks (`ejs`/`pug` `outputFunctionName`, `child_process` `shell`/`NODE_OPTIONS`) as covered above.

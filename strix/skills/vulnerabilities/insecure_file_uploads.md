@@ -79,7 +79,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 
 - ImageMagick/GraphicsMagick legacy vectors (policy.xml may mitigate): crafted SVG/PS/EPS invoking external commands or reading files
 - Ghostscript in PDF/PS with file operators (%pipe%)
-- ExifTool metadata parsing bugs; overly large or crafted EXIF/IPTC/XMP fields
+- ExifTool metadata parsing bugs: crafted EXIF/IPTC/XMP fields of normal size
 
 ### Cloud Storage Vectors
 
@@ -107,7 +107,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 
 ### Metadata Abuse
 
-- Oversized EXIF/XMP/IPTC blocks to trigger parser flaws
+- EXIF/XMP/IPTC blocks: send none that are oversized. Name the parser, its version and the missing size limit from the source
 - Payloads in document properties of Office/PDF rendered by previewers
 
 ### Header Manipulation

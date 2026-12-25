@@ -45,7 +45,7 @@ Common patterns:
 
 Critical correctness rules:
 - A sandbox whose only way out is an HTTP proxy cannot scan ports. Report them as not scanned, never as closed.
-- Keep the rate at 5 a second.
+- Keep `-rate` at the signed rate, 5 unless the rules sign another.
 - Use `-scan-type connect`: the sandbox has no root and no raw sockets, so SYN mode always fails.
 - Always set `-timeout` explicitly; it is in milliseconds.
 - Set `-rate` explicitly to avoid unstable or noisy scans.

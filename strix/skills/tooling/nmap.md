@@ -23,7 +23,7 @@ High-signal flags:
 - `-p <ports>` explicit ports (`-p-` for all TCP ports)
 - `--top-ports <n>` quick common-port sweep
 - `--open` show only hosts with open ports
-- `--max-rate <n>` connections per second; always 5
+- `--max-rate <n>` connections per second: the signed rate, 5 unless the rules sign another. It does not slow `-sV` or scripts, so give those few ports
 - `--max-retries <n>` cap retransmissions
 - `--host-timeout <time>` give up on very slow hosts
 - `--script-timeout <time>` bound NSE script runtime
@@ -44,7 +44,7 @@ Common patterns:
 
 Critical correctness rules:
 - A sandbox whose only way out is an HTTP proxy cannot scan ports. Report them as not scanned, never as closed.
-- Keep the rate at 5 a second.
+- Keep `--max-rate` at the signed rate, 5 unless the rules sign another.
 - Always set target scope explicitly.
 - Prefer two-pass scanning: discovery pass, then enrichment pass.
 - Always set a timeout boundary with `--host-timeout`; add `--script-timeout` whenever NSE scripts are involved.
