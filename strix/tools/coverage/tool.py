@@ -2,7 +2,8 @@
 """Grey-box coverage evidence — per-role access-control probes.
 
 ``record_probe`` logs ONE authenticated per-role action outcome ({role, endpoint, check,
-outcome}). These aggregate into the per-role coverage table (endpoints tested, access-
+outcome, at}; ``at`` is this host's time, so the run can tell which of a role's sessions the
+probe follows). These aggregate into the per-role coverage table (endpoints tested, access-
 control / IDOR / tenant-isolation checks, denied-as-expected) that the CCIC/auditor package
 needs as proof of which roles were actually exercised. A live run that records these shows
 REAL coverage instead of the declared-only zeros. Mirrored to ``{state_dir}/role_probes.json``
@@ -15,6 +16,7 @@ import json
 import logging
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +120,7 @@ async def record_probe(
                 "endpoint": (endpoint or "").strip(),
                 "check": c,
                 "outcome": o,
+                "at": int(time.time()),
             }
         )
     _persist()
