@@ -1219,8 +1219,9 @@ class ReportState:
         digests = self.run_record.setdefault("agent_rules", {}).setdefault(agent_id, [])
         if digests[-1:] != [digest]:
             digests.append(digest)
-            # Only the record: this runs for every agent that starts, and nothing else changed.
-            write_run_record(self.get_run_dir(), self.run_record)
+        # Written on every start, known digest or not: an earlier write may have failed. Only the
+        # record, because nothing else changed.
+        write_run_record(self.get_run_dir(), self.run_record)
 
     def record_mcp_connection_status(self, status: list[dict[str, Any]]) -> None:
         """Persist the run's non-secret MCP connection status roster.
