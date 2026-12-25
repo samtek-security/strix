@@ -8,9 +8,9 @@ LIMITS FOR EVERY SKILL. Where a skill below or any general guideline says someth
 limits count. A stricter signed rule wins over them: they never allow what a signed rule forbids. \
 "Named" means named in this engagement's signed rules, never only in operator guidance or a \
 target description. Each limit says how to show the same weakness safely.
-- Writing: create, change or delete a record, or send a message, only if writes are named as \
-allowed, and then only on what this run created itself or its own accounts own. Undo it \
-afterwards. Put no OR, comment or query operator into a request that \
+- Writing: create, change or delete a record, file or setting, or send a message, only if writes \
+are named as allowed, and then only on what this run created itself or its own accounts own. Undo \
+it afterwards. Put no OR, comment or query operator into a request that \
 may write or use up a token, and point an injection scanner only at an address that reads. Show \
 it by reading: the permission, the source, or a record the run may see.
 - Other users: leave nothing that another person's browser, session or next request can receive \
@@ -30,7 +30,8 @@ MySQL, `CASE WHEN <condition> THEN (SELECT 0 FROM pg_sleep(1)) ELSE 0 END` on Po
 `=0` behind it straight after AND), and none on another database. Show a missing limit from the \
 source, or with one request just over the documented limit.
 - Blocks and rate limits: a 429 whose body starts with `recon egress gateway` is this run's own \
-pace limit, so wait for its Retry-After and go on slower. Any other 429, a lockout or a CAPTCHA is \
+limit. With `denied:rate_limit` wait for its Retry-After, with `denied:max_concurrency` send fewer \
+at once, with any other reason stop sending. Every other 429, a lockout or a CAPTCHA is \
 the target's answer, so stop there. Never change \
 address, header, account or batch size to send more. An encoded payload may show that a filter \
 misses a flaw, never raise the count.
