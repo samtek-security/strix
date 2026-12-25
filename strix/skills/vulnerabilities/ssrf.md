@@ -37,22 +37,23 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ### AWS
 
-- IMDSv1: `http://169.254.169.254/latest/meta-data/` → `/iam/security-credentials/{role}`, `/user-data`
-- IMDSv2: requires token via PUT `/latest/api/token` with header `X-aws-ec2-metadata-token-ttl-seconds`, then include `X-aws-ec2-metadata-token` on subsequent GETs
+- IMDSv1: `http://169.254.169.254/latest/meta-data/instance-id` proves the access. `/iam/security-credentials/` lists the role
+  name: stop there, since the address below it returns live keys
+- IMDSv2: requires a session token, which opens nothing else, via PUT `/latest/api/token` with header `X-aws-ec2-metadata-token-ttl-seconds`, then include `X-aws-ec2-metadata-token` on subsequent GETs
 - If sink cannot set headers or methods, seek intermediaries that can
-- ECS/EKS task credentials: `http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+- ECS tasks: `http://169.254.170.2/v2/metadata` names the task. Never ask the credentials address on the same host
 
 ### GCP
 
 - Endpoint: `http://metadata.google.internal/computeMetadata/v1/`
 - Required header: `Metadata-Flavor: Google`
-- Target: `/instance/service-accounts/default/token`
+- Target: `/instance/id`, then `/instance/service-accounts/default/email` for the account name. Never ask for its token
 
 ### Azure
 
 - Endpoint: `http://169.254.169.254/metadata/instance?api-version=2021-02-01`
 - Required header: `Metadata: true`
-- MSI OAuth: `/metadata/identity/oauth2/token`
+- A managed identity has its token address on the same host. Never ask it
 
 ### Kubernetes
 
@@ -80,7 +81,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 - Use to craft multi-line payloads that read, such as Redis `INFO` or FastCGI `FCGI_GET_VALUES`. Never send a command that writes
 
 **File and Wrappers**
-- `file:///etc/passwd`, `file:///proc/self/environ` when libraries allow file handlers
+- `file:///etc/passwd`, `file:///proc/version` when libraries allow file handlers
 - `jar:`, `netdoc:`, `smb://` and language-specific wrappers (`php://`, `expect://`) where enabled
 
 ### Address Variants

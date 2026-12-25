@@ -112,7 +112,7 @@ exist, so no code and no person reaches it.
 
 1. Set redirect_uri to `https://trusted.example/out?url=https://zq7.invalid/cb`
 2. The IdP sends the code to trusted.example, which redirects to `zq7.invalid`
-3. The `Location` header with the code is the proof. Do not exchange it
+3. The `Location` header with the code is the proof. Do not exchange it, and mask the code in the finding
 
 ### Phishing Flow
 

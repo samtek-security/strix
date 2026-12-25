@@ -120,9 +120,9 @@ aws iam simulate-principal-policy --policy-source-arn <arn> --action-names iam:C
 **IMDSv1 (no token required)**
 ```
 curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
-curl http://169.254.169.254/latest/meta-data/iam/security-credentials/<role-name>
-curl http://169.254.169.254/latest/user-data
+curl http://169.254.169.254/latest/meta-data/instance-id
 ```
+The first names the role. Stop there: the address below it returns live keys, and the user data often holds secrets.
 
 **IMDSv2 bypass contexts**
 - SSRF with header injection if server forwards `X-aws-ec2-metadata-token`

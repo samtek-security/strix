@@ -117,7 +117,7 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - Include a temporary file of the run's own upload before relocation, with at most 20 requests at once
 
 **Proc and Caches**
-- `/proc/self/environ` and framework-specific caches for readable secrets
+- `/proc/self/status` shows the read. The process environment and framework caches can hold secrets: name them, do not read them
 
 **Legacy Tricks**
 - Null-byte (`%00`) truncation in older stacks; path length truncation

@@ -104,7 +104,7 @@ From any code execution on a GCP VM, Cloud Run (if metadata accessible), or comp
 
 ```
 curl -H "Metadata-Flavor: Google" \
-  http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+  http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/scopes
 
 curl -H "Metadata-Flavor: Google" \
   http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email

