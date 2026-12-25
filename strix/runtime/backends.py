@@ -466,9 +466,25 @@ _BENCHMARK_TARGET_HOST = re.compile(
 )
 
 
+# A Docker network name, as the daemon accepts it.
+_NETWORK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
 def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
+    """The network this run's target is on, or "" when the spec names none. The host that made the
+    network gives its name in the spec; without one, it is the name every host used before."""
     with Path(spec_path).open(encoding="utf-8") as spec_file:
         spec = json.load(spec_file)
+    if "targets_network" in spec:
+        name = spec["targets_network"]
+        if (
+            not isinstance(name, str)
+            or not _NETWORK_NAME.fullmatch(name)
+            or not engagement_id
+            or spec.get("engagement_id") != engagement_id
+        ):
+            raise ValueError("invalid targets network or engagement identity")
+        return name
     target = spec.get("benchmark_target_host")
     if target is None:
         return ""

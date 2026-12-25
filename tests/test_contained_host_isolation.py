@@ -425,11 +425,44 @@ def test_any_other_benchmark_host_is_refused(tmp_path: Any, host: str) -> None:
         _network_for(tmp_path, host)
 
 
+def _network_from(tmp_path: Any, **spec: Any) -> str:
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(spec))
+    return backends._benchmark_targets_network(str(path), "e1")
+
+
+@pytest.mark.parametrize("extra", [{}, {"benchmark_target_host": "app.example.test"}])
+def test_the_host_names_the_targets_network(tmp_path: Any, extra: dict[str, Any]) -> None:
+    got = _network_from(tmp_path, engagement_id="e1", targets_network="app-0f1e2d3c", **extra)
+    assert got == "app-0f1e2d3c"
+
+
+@pytest.mark.parametrize("name", ["", None, 7, ["a"], "-app", "app net", "app\n", "a" * 129])
+def test_a_malformed_targets_network_is_refused(tmp_path: Any, name: Any) -> None:
+    with pytest.raises(ValueError, match="invalid targets network"):
+        _network_from(tmp_path, engagement_id="e1", targets_network=name)
+
+
+@pytest.mark.parametrize("identity", [{}, {"engagement_id": "e2"}])
+def test_a_targets_network_of_another_engagement_is_refused(
+    tmp_path: Any, identity: dict[str, str]
+) -> None:
+    with pytest.raises(ValueError, match="engagement identity"):
+        _network_from(tmp_path, targets_network="app-0f1e2d3c", **identity)
+
+
+@pytest.mark.parametrize(
+    ("name", "setting"),
+    [
+        ("recon-bench-8b5cc4df7eec7d32a7814eca4af047ae", {}),
+        ("app-0f1e2d3c", {"targets_network": "app-0f1e2d3c"}),
+    ],
+)
 def test_benchmark_network_is_joined_before_agent_creation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, name: str, setting: dict[str, str]
 ) -> None:
     targets = _targets()
-    targets.attrs["Name"] = "recon-bench-8b5cc4df7eec7d32a7814eca4af047ae"
+    targets.attrs["Name"] = name
     client = MagicMock()
     client.networks.get.return_value = targets
     targets.connect.side_effect = [None, RuntimeError("stop before agent")]
@@ -439,6 +472,7 @@ def test_benchmark_network_is_joined_before_agent_creation(
             "engagement_id": "e1",
             "benchmark_target_host": "xben-005-24-runid00001.xbow.test",
             "scope": {"allow_hosts": ["xben-005-24-runid00001.xbow.test"]},
+            **setting,
         }
     )
     internal = _network()
