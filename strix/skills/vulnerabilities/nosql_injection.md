@@ -41,13 +41,6 @@ MongoDB (primary), Redis, Elasticsearch, DynamoDB, Cassandra, CouchDB, Neo4j. Co
 - Identify endpoints accepting `application/x-www-form-urlencoded` — bracket notation `username[$ne]=x` maps to `{username: {$ne: 'x'}}` in many frameworks (Express `body-parser`, PHP)
 - Determine whether the backend uses Mongoose, native MongoDB driver, or a REST ODM wrapper
 
-### Error Fingerprinting
-
-- Send malformed JSON: `{"username": {"$gt": ""}}`
-- Send bracket notation in form data: `username[$gt]=`
-- Look for MongoDB error messages: `MongoError`, `CastError`, `ValidationError`
-- Stack traces revealing collection names, field names, driver version
-
 ### Operator Probe
 
 **Send an operator only on a request that reads.** In a filter that updates, deletes or uses up a token or code, `$ne`,
@@ -61,6 +54,13 @@ On a search or lookup, test whether operators pass through to the database:
 {"category": {"$eq": "zq7"}}
 ```
 If the first answers like the plain value `"books"` and the second finds nothing, the operator runs.
+
+### Error Fingerprinting
+
+- On a search or lookup, never at a sign-in: an operator with a wrong value, `{"category": {"$in": 1}}`, or in a form
+  `category[$in]=1`
+- Look for MongoDB error messages: `MongoError`, `CastError`, `ValidationError`
+- Stack traces revealing collection names, field names, driver version
 
 ## Key Vulnerabilities
 

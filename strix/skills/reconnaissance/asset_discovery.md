@@ -88,7 +88,7 @@ For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served ce
 
 - **Active SAN harvesting** across whole ranges with `httpx -tls-grab` (or `openssl s_client`) recovers internal hostnames never logged to public CT.
 - **Favicon and response hashing** (`httpx -favicon`, hash pivots in Shodan) clusters instances of the same app across unrelated hostnames.
-- **Vhost differentials**: probe a single IP with multiple `Host:` values to unmask co-located apps behind one address.
+- **Vhost differentials**: request each host name in scope by its own address and compare. Never send another `Host` to one address: Recon's gateway answers it with 403 `denied:sni_host_mismatch`, and the target never sees it.
 - **Historical CT/DNS diffing** highlights recently issued certs and newly appearing hosts — high-signal for fresh or misconfigured deployments.
 
 ## Consolidation & Probing

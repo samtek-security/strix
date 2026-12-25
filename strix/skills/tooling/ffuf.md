@@ -36,8 +36,8 @@ Agent-safe baseline for automation:
 Common patterns:
 - Basic path fuzzing:
   `ffuf -w /path/wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403 -ac -t 5 -rate 5 -noninteractive`
-- Vhost fuzzing:
-  `ffuf -w vhosts.txt -u https://target.tld -H 'Host: FUZZ.target.tld' -fs 0 -ac -t 5 -rate 5 -noninteractive`
+- Vhosts: do not fuzz `Host`. A value that differs from the address never reaches the target: Recon's gateway answers it
+  with 403 `denied:sni_host_mismatch`. Request each host name in scope by its own address.
 - Parameter value fuzzing:
   `ffuf -w values.txt -u 'https://target.tld/search?q=FUZZ' -mc all -fs 0 -ac -t 5 -rate 5 -noninteractive`
 - POST body fuzzing:

@@ -93,10 +93,14 @@ Use a name that can never exist, so that no link can leak a token, and ask for t
 The link in the response or in that account's mail is the proof:
 ```
 POST /password-reset HTTP/1.1
-Host: zq7.invalid
+Host: <the target's own name>
+X-Forwarded-Host: zq7.invalid
 ```
 
-Also test: precedence between `Host` and `X-Forwarded-Host`, IPv6 bracketing (`Host: [::1]:80`), trailing dot (`Host: example.com.`), and port confusion (`Host: example.com:@zq7.invalid`).
+A request whose `Host` differs from the address it goes to never reaches the target: Recon's gateway answers it with 403
+`denied:sni_host_mismatch`. That is not the target's answer. Test `X-Forwarded-Host`, `Forwarded: host=` and a trailing
+dot (`Host: example.com.`). If the source shows that the application trusts `Host` itself, file that as a lead that was
+not tested.
 
 ### Cookie / Set-Cookie Manipulation
 
@@ -176,7 +180,7 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 
 1. **Inventory varying headers** — enumerate every response header whose value moves with input
 2. **Probe CR/LF normalization** — inject `%0d%0a` (and the encoding variants) into each varying header source; observe whether the second line lands as a real header
-3. **Test Host / X-Forwarded-Host** — for the run's own account, start a password reset or another flow that sends a link, with `Host: zq7.invalid`; confirm the link in the response or in that account's mail
+3. **Test X-Forwarded-Host** — for the run's own account, start a password reset or another flow that sends a link, with `X-Forwarded-Host: zq7.invalid`; confirm the link in the response or in that account's mail
 4. **Probe forwarding headers** — spoof `X-Forwarded-For`, `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP` against IP-restricted endpoints (admin, rate-limited)
 5. **Test cache key / response content split** — find inputs that change the body but not the cache key; confirm, on the run's own cache key, a second request from its other session sees the poisoned response
 6. **Test method override** — `X-HTTP-Method-Override` paired with state-changing endpoints reachable via POST or GET
@@ -187,7 +191,7 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 ## Validation
 
 1. Show two of the run's own sessions receiving content keyed on attacker-supplied header — proves cache poisoning
-2. Capture a password-reset / OAuth link for the run's own account that points at `zq7.invalid` — proves Host injection
+2. Capture a password-reset / OAuth link for the run's own account that points at `zq7.invalid` — proves that the host of a link comes from the request
 3. Demonstrate the same endpoint returning different auth decisions with and without a forged forwarding header
 4. For response splitting: show a downstream cache or proxy serving the injected second response to another request of the run's own
 5. All findings should produce a durable artifact (cached response, sent email, log entry, session change) — transient anomalies are not validation
