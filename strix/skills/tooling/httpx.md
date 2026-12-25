@@ -40,21 +40,21 @@ High-signal flags:
 - `-o <file>` output file
 
 Agent-safe baseline for automation:
-`httpx -l hosts.txt -sc -title -server -td -fr -timeout 10 -retries 1 -rl 50 -t 25 -silent -j -o httpx.jsonl`
+`httpx -l hosts.txt -sc -title -server -td -fr -timeout 10 -retries 1 -rl 5 -t 5 -silent -j -o httpx.jsonl`
 
 Common patterns:
 - Quick live+fingerprint check:
-  `httpx -l hosts.txt -sc -title -server -td -silent -o httpx.txt`
+  `httpx -l hosts.txt -rl 5 -t 5 -sc -title -server -td -silent -o httpx.txt`
 - Probe known admin paths:
-  `httpx -l hosts.txt -path /,/login,/admin -sc -title -silent -j -o httpx_paths.jsonl`
+  `httpx -l hosts.txt -rl 5 -t 5 -path /,/login,/admin -sc -title -silent -j -o httpx_paths.jsonl`
 - Probe both schemes explicitly:
-  `httpx -l hosts.txt -nf -sc -title -silent`
+  `httpx -l hosts.txt -rl 5 -t 5 -nf -sc -title -silent`
 - Vhost detection pass:
-  `httpx -l hosts.txt -vhost -sc -title -silent -j -o httpx_vhost.jsonl`
+  `httpx -l hosts.txt -rl 5 -t 5 -vhost -sc -title -silent -j -o httpx_vhost.jsonl`
 - Proxy-instrumented probing:
-  `httpx -l hosts.txt -sc -title -proxy http://127.0.0.1:48080 -silent -j -o httpx_proxy.jsonl`
+  `httpx -l hosts.txt -rl 5 -t 5 -sc -title -proxy http://127.0.0.1:48080 -silent -j -o httpx_proxy.jsonl`
 - Response-storage pass for downstream content parsing:
-  `httpx -l hosts.txt -fr -sr -srd recon/httpx_store -sc -title -server -cl -ct -location -probe -silent`
+  `httpx -l hosts.txt -rl 5 -t 5 -fr -sr -srd recon/httpx_store -sc -title -server -cl -ct -location -probe -silent`
 
 Critical correctness rules:
 - For machine parsing, prefer `-j -o <file>`.

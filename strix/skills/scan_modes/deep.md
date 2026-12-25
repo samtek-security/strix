@@ -67,7 +67,6 @@ Test every input vector with every applicable technique.
 - Multiple injection types: SQL, NoSQL, LDAP, XPath, command, template
 - Encoding bypasses: double encoding, unicode, null bytes
 - Boundary conditions and type confusion
-- Large payloads and buffer-related issues
 
 **Authentication & Session**
 - Brute force protection, read from the policy, the settings and the response headers. `weak_password_detection`
@@ -77,7 +76,7 @@ Test every input vector with every applicable technique.
 - OAuth flow abuse scenarios
 - Password reset vulnerabilities: token leakage, reuse, timing
 - MFA bypass techniques
-- Account enumeration: at sign-in, sign-up and reset, compare one answer for the run's own account with one for a name that does not exist
+- Account enumeration: at sign-in, sign-up and reset, compare one answer for the run's own account with one for a name that does not exist. At sign-up use only a name check that creates no account
 
 **Access Control**
 - Test every endpoint for horizontal and vertical access control

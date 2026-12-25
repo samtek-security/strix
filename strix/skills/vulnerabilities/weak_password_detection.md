@@ -164,7 +164,7 @@ named service needs the signed allowance before even one try against it:
 ### ffuf (primary for web logins)
 
 - Under the signed allowance, one account and one of its 2 passwords in each run, at the signed rate:
-  `ffuf -w password.txt:PASS -u https://target.com/login -X POST -d "username=<account>&password=PASS" -fr "Invalid" -t 1 -rate <signed rate>`
+  `ffuf -w password.txt:PASS -u https://target.com/login -X POST -H "Content-Type: application/x-www-form-urlencoded" -d "username=<account>&password=PASS" -fr "Invalid" -t 1 -rate <signed rate>`
 - ffuf sends a request again by itself after a network error, and the first one may have arrived. So a
   run that reports an error, or no answer, has used both tries of the account: leave out the second
   password. That is why `password.txt` holds one password and not both
@@ -182,12 +182,15 @@ named service needs the signed allowance before even one try against it:
 - These keep to those limits: `ftp-brute`, `telnet-brute`, `mysql-brute`, `mongodb-brute`, `redis-brute`, `http-brute`
 - `ssh-brute` sends each password twice when the server offers both password and keyboard-interactive
   sign-in, as many do. Always run it with `brute.guesses=1`: that one password uses both tries
+- `mongodb-brute` knows only the sign-in method that MongoDB 4.0 dropped. Its failure on a newer
+  server shows nothing: report the account as not tested
 - `pgsql-brute` reads none of them and tries each password in `passdb` once, so the 2 lines there are its only limit
 - `redis-brute` guesses the one password of the whole server: that is one account
 - Never run `smb-brute`: it ignores these limits. It adds an empty password, the username and the
   username reversed, and always tries Administrator. Log in once for each password picked instead, with
   `curl -u '<account>:<password>' smb://<host>/<share>/` where `curl --version` lists smb. It speaks
-  SMB 1 only; if the server refuses that, report the account as a lead, not tested
+  SMB 1 with an old sign-in method that many servers refuse, and calls that a denied login too. So a
+  denied login does not show that the password is wrong: report the account as a lead, not tested
 - Never run `http-form-brute`: it sends a random try of its own first. Use `ffuf` as above
 - Any other `*-brute` script: only after its source shows that it uses nmap's `brute` library and sends
   each password once
