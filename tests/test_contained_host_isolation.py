@@ -431,24 +431,113 @@ def _network_from(tmp_path: Any, **spec: Any) -> str:
     return backends._benchmark_targets_network(str(path), "e1")
 
 
-@pytest.mark.parametrize("extra", [{}, {"benchmark_target_host": "app.example.test"}])
-def test_the_host_names_the_targets_network(tmp_path: Any, extra: dict[str, Any]) -> None:
-    got = _network_from(tmp_path, engagement_id="e1", targets_network="app-0f1e2d3c", **extra)
-    assert got == "app-0f1e2d3c"
+_NAMED = {
+    "engagement_id": "e1",
+    "targets_network": "app-0f1e2d3c",
+    "benchmark_target_host": "app.example.test",
+    "scope": {"allow_hosts": ["app.example.test"]},
+}
+
+
+def test_the_host_names_the_targets_network(tmp_path: Any) -> None:
+    assert _network_from(tmp_path, **_NAMED) == "app-0f1e2d3c"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"benchmark_target_host": None},
+        {"benchmark_target_host": 7},
+        {"benchmark_target_host": "other.example.test"},
+        {"scope": {"allow_hosts": []}},
+        {"scope": None},
+    ],
+)
+def test_a_named_targets_network_still_needs_its_target_in_scope(
+    tmp_path: Any, change: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError, match="invalid targets network, target"):
+        _network_from(tmp_path, **{**_NAMED, **change})
 
 
 @pytest.mark.parametrize("name", ["", None, 7, ["a"], "-app", "app net", "app\n", "a" * 129])
 def test_a_malformed_targets_network_is_refused(tmp_path: Any, name: Any) -> None:
     with pytest.raises(ValueError, match="invalid targets network"):
-        _network_from(tmp_path, engagement_id="e1", targets_network=name)
+        _network_from(tmp_path, **{**_NAMED, "targets_network": name})
 
 
-@pytest.mark.parametrize("identity", [{}, {"engagement_id": "e2"}])
-def test_a_targets_network_of_another_engagement_is_refused(
-    tmp_path: Any, identity: dict[str, str]
-) -> None:
+@pytest.mark.parametrize("engagement", [None, "e2"])
+def test_a_targets_network_of_another_engagement_is_refused(tmp_path: Any, engagement: Any) -> None:
     with pytest.raises(ValueError, match="engagement identity"):
-        _network_from(tmp_path, targets_network="app-0f1e2d3c", **identity)
+        _network_from(tmp_path, **{**_NAMED, "engagement_id": engagement})
+
+
+def _join_named(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    *,
+    engagement: str = "e1",
+    setting: str = "app-0f1e2d3c",
+    found: str = "app-0f1e2d3c",
+    labels: dict[str, str] | None = None,
+) -> tuple[MagicMock, MagicMock, str]:
+    """Start a run whose host named its targets network. Returns the network the daemon found, the
+    run's own network and the refusal."""
+    targets = _targets()
+    targets.attrs.update(Name=found, Labels=labels)
+    targets.connect.side_effect = [None, RuntimeError("stop before agent")]
+    client = MagicMock()
+    client.networks.get.return_value = targets
+    internal = _network()
+    internal.attrs["Labels"]["recon.engagement_id"] = engagement
+    with pytest.raises(RuntimeError) as refusal:
+        _run(
+            monkeypatch,
+            tmp_path,
+            net=internal,
+            probe=_probe({}),
+            client=client,
+            spec_json=json.dumps(
+                {**_NAMED, "engagement_id": engagement, "targets_network": setting}
+            ),
+            engagement_id=engagement,
+        )
+    return targets, internal, str(refusal.value)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"labels": {"recon.engagement_id": "e2"}},
+        {"labels": {"recon.engagement_id": ""}},
+        {"labels": {}},
+        {"labels": None},
+        # The daemon returned another network, here for the first characters of its id.
+        {"found": "app-9a8b7c6d", "labels": {"recon.engagement_id": "e1"}},
+        {"setting": "54f8", "labels": {"recon.engagement_id": "e1"}},
+        # Another scan's agent network under the same engagement.
+        {"labels": {"recon.engagement_id": "e1", "recon.scan_id": "scan-2"}},
+    ],
+)
+def test_a_network_that_is_not_this_engagements_is_never_joined(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, case: dict[str, Any]
+) -> None:
+    targets, internal, refusal = _join_named(monkeypatch, tmp_path, **case)
+    assert "not labelled as this engagement's" in refusal
+    targets.connect.assert_not_called()
+    internal.remove.assert_called_once()
+
+
+def test_two_runs_named_the_same_targets_network_and_only_its_own_joins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    joined = {}
+    for engagement in ("e1", "e2"):
+        targets, _internal, _refusal = _join_named(
+            monkeypatch, tmp_path, engagement=engagement, labels={"recon.engagement_id": "e1"}
+        )
+        joined[engagement] = targets.connect.called
+    assert joined == {"e1": True, "e2": False}
 
 
 @pytest.mark.parametrize(
@@ -463,6 +552,8 @@ def test_benchmark_network_is_joined_before_agent_creation(
 ) -> None:
     targets = _targets()
     targets.attrs["Name"] = name
+    if setting:
+        targets.attrs["Labels"] = {"recon.engagement_id": "e1"}
     client = MagicMock()
     client.networks.get.return_value = targets
     targets.connect.side_effect = [None, RuntimeError("stop before agent")]

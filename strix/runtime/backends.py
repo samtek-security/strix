@@ -475,20 +475,22 @@ def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
     network gives its name in the spec; without one, it is the name every host used before."""
     with Path(spec_path).open(encoding="utf-8") as spec_file:
         spec = json.load(spec_file)
+    target = spec.get("benchmark_target_host")
+    scope = spec.get("scope") or {}
     if "targets_network" in spec:
         name = spec["targets_network"]
         if (
             not isinstance(name, str)
             or not _NETWORK_NAME.fullmatch(name)
+            or not isinstance(target, str)
+            or target not in (scope.get("allow_hosts") or [])
             or not engagement_id
             or spec.get("engagement_id") != engagement_id
         ):
-            raise ValueError("invalid targets network or engagement identity")
+            raise ValueError("invalid targets network, target or engagement identity")
         return name
-    target = spec.get("benchmark_target_host")
     if target is None:
         return ""
-    scope = spec.get("scope") or {}
     if (
         not isinstance(target, str)
         or not engagement_id
@@ -498,6 +500,24 @@ def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
     ):
         raise ValueError("invalid benchmark target or engagement identity")
     return "recon-bench-" + hashlib.sha256(engagement_id.encode()).hexdigest()[:32]
+
+
+def _require_own_targets_network(attrs: dict[str, Any], name: str, engagement_id: str) -> None:
+    """Fail unless this is the network the host named, made for this engagement's targets.
+
+    The daemon also answers to the start of a network's id, and another run's networks are just as
+    isolated. The sandbox's own networks carry a scan id; a targets network does not.
+    """
+    labels = attrs.get("Labels") or {}
+    if (
+        attrs.get("Name") != name
+        or not engagement_id
+        or labels.get("recon.engagement_id") != engagement_id
+        or labels.get("recon.scan_id")
+    ):
+        raise RuntimeError(
+            f"targets network {name!r} is not labelled as this engagement's; refusing to join it"
+        )
 
 
 async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary checks precede allocation.
@@ -578,6 +598,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
 
     # Select before allocating resources so an invalid spec leaves nothing to reclaim.
     targets_net_name = _benchmark_targets_network(_gsp, engagement_id)
+    host_named_targets = bool(targets_net_name) and "targets_network" in json.loads(_spec_bytes)
     if not targets_net_name:
         targets_net_name = os.environ.get("RECON_TARGETS_NETWORK", "").strip()
 
@@ -866,6 +887,8 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             targets_net = dc.networks.get(targets_net_name)
             targets_net.reload()
             host_isolation.require_isolated_network(targets_net.attrs, targets_net_name)
+            if host_named_targets:
+                _require_own_targets_network(targets_net.attrs, targets_net_name, engagement_id)
             targets_net.connect(gw)
             targets_net.reload()
             host_isolation.check_host_unreachable(gw, targets_net.attrs)
