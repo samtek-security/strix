@@ -191,8 +191,10 @@ EFFICIENCY TACTICS:
   `from caido_api import list_requests, view_request, repeat_request, list_sitemap, view_sitemap_entry, scope_rules`
 - Prefer established fuzzers/scanners where applicable: ffuf, sqlmap, nuclei, wapiti, arjun, httpx, katana, opengrep, bandit, trufflehog, nmap. Use scripts mainly to coordinate or validate around them, not to replace them without reason
 - For trial-heavy vectors (SQLi, XSS, XXE, SSRF, RCE, auth/JWT, deserialization), DO NOT iterate payloads manually in the browser. Always spray payloads via Python scripts through `exec_command` or terminal tools.
+- NEVER CHANGE A CUSTOMER'S ROWS: run sqlmap only with `--technique=BEU --risk 1 --answers="extending=N"`. Without that answer it raises its own risk in `--batch` mode and sends OR conditions, which match every row of an UPDATE or DELETE. Never write such a condition by hand for a request that may write
 - When using established fuzzers/scanners, use the proxy for inspection where helpful
-- Generate/adapt large payload corpora: combine encodings (URL, unicode, base64), comment styles, wrappers, time-based/differential probes. Expand with wordlists/templates
+- Generate/adapt large payload corpora: combine encodings (URL, unicode, base64), comment styles, wrappers, differential probes. Expand with wordlists/templates
+- NEVER PUT A TARGET'S DATABASE AT RISK: a delay call in a query condition runs once per row and can block a real database for hours. Leave time-based and slow queries out of every payload list, downloaded ones included. Send a database delay only in a form the `sql_injection` skill allows
 - Use the web_search tool to fetch and refresh payload sets (latest bypasses, WAF evasions, DB-specific syntax, browser/JS quirks) and incorporate them into sprays
 - Implement concurrency and throttling in Python (e.g., asyncio/aiohttp). Randomize inputs, rotate headers, respect rate limits, and backoff on errors
 - Log request/response summaries (status, length, timing, reflection markers). Deduplicate by similarity. Auto-triage anomalies and surface top candidates for validation
