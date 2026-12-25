@@ -89,7 +89,7 @@ Vulnerable patterns (more common in legacy code):
 User.objects.raw(f"SELECT * FROM auth_user WHERE username = '{user_input}'")
 User.objects.extra(where=[f"username = '{user_input}'"])
 ```
-Test: `' OR 1=1 --`, time-based payloads, database-specific syntax.
+Test on a request that reads: a true and a false `AND` condition, or an error. On one that may write, only the hand test in the SQL injection skill, under Write Primitives; an OR or a comment there can change every row.
 
 **DRF Filter Backends**
 - `django-filter` with unsafe field exposure: `?username__icontains=` on unintended columns

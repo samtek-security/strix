@@ -140,13 +140,13 @@ If the `source` field is user-controlled, inject arbitrary Painless.
 
 ### DynamoDB FilterExpression Injection
 
-PartiQL injection allows expansion of intended queries:
+PartiQL injection allows expansion of intended queries. Use it only on a request that reads:
 ```sql
 -- Intended:
 SELECT * FROM Users WHERE username = 'input'
 
 -- Injected:
-SELECT * FROM Users WHERE username = 'x' OR '1'='1
+SELECT * FROM Users WHERE username = 'x' AND attribute_exists(email) AND 'a'='a'
 ```
 
 ### Cassandra CQL Injection
@@ -154,8 +154,8 @@ SELECT * FROM Users WHERE username = 'x' OR '1'='1
 CQL is SQL-shaped, so injection follows the SQL pattern when input is concatenated instead of bound via `session.prepare()`:
 
 ```
-username: ' OR '1'='1' ALLOW FILTERING --
-username: 'x' OR token(username) > token('a') ALLOW FILTERING --
+username: zq7'zq7      # on a request that reads: an error here ...
+username: zq7''zq7     # ... and none here is a lead
 ```
 
 No `SLEEP` or OOB primitive natively — detection is boolean/error-based only.

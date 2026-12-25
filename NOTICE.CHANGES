@@ -26,6 +26,8 @@ Material classes of change (not an exhaustive git path list):
   sqlmap file says so.
 - Sandbox image: wapiti is not installed, and the build stops if it is. It submits
   every form it finds.
+- Injection and API skills: a write is tested only on a record the run created
+  itself, and never with a condition that can match other rows.
 - Browser scope: the contained Docker sandbox gets a managed Chromium policy
   built from the engagement's scope (strix/runtime/browser_scope.py), and the
   image runs containers/browser-refusals.py, which refuses and records each
