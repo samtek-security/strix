@@ -672,6 +672,8 @@ class ProofBrowser:
     # False from the moment a replacement is asked for until the new container is up. An old one
     # that could not be removed stays known for teardown and is never rendered in again.
     ready: bool = False
+    # Whether container's refusal record is still only in there.
+    unread: bool = False
     # What replaced containers' refusal listeners had recorded, marked short when one was not ended
     # before that read: what it is refused afterwards is in no record.
     replaced_refusals: bytes = b""
@@ -898,7 +900,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
                 raise RuntimeError(  # noqa: TRY301  # The enclosing guard removes the container.
                     "the proof browser did not publish its readiness marker"
                 )
-            proof.ready = True
+            proof.ready = proof.unread = True
         except BaseException:
             with contextlib.suppress(Exception):
                 container.remove(force=True)
@@ -954,10 +956,11 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         proof = self.recon_proof
         if proof is None:
             raise RuntimeError("this session has no proof browser to replace")
-        was_ready, proof.ready = proof.ready, False
+        proof.ready = False
         old, earlier = proof.container, proof.replaced_refusals
         # Read once: a replacement asked for again after a failed one has this record already.
-        if was_ready:
+        if proof.unread:
+            proof.unread = False
             # A count taken meanwhile lacks this record, so the mark goes last.
             proof.replaced_refusals += b'{"incomplete": true}\n'
             try:
@@ -965,7 +968,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
                 record = await asyncio.wait_for(asyncio.to_thread(_refusal_record, old), timeout=5)
                 proof.replaced_refusals = (earlier if ended else proof.replaced_refusals) + record
             except asyncio.CancelledError:
-                proof.ready, proof.replaced_refusals = True, earlier  # its record is still there
+                proof.unread, proof.replaced_refusals = True, earlier
                 raise
             except Exception as exc:  # noqa: BLE001 - the old browser still has to go
                 logger.warning(
@@ -996,25 +999,27 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
         if not container_id:
             return b""
-        proof = self.recon_proof
+        proof, failed = self.recon_proof, None
         try:
             container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
             records = await asyncio.to_thread(_refusal_record, container)
         except Exception as exc:
-            if proof is None or not proof.replaced_refusals:
+            if proof is None:
                 raise
-            # A replaced browser's record is kept nowhere else, so it is not lost with this read.
+            # What the proof browsers recorded is not lost with this read.
             logger.warning("agent browser refusals not read: %s", type(exc).__name__)
-            records = b'{"pod_read_incomplete": true}\n'
+            records, failed = b'{"pod_read_incomplete": true}\n', exc
         if proof is None:
             return records
         records = proof.replaced_refusals + records
-        if proof.container is not None and proof.ready:
+        if proof.container is not None and proof.unread:
             try:
-                records += await asyncio.to_thread(_refusal_record, proof.container)
-            except Exception as exc:  # noqa: BLE001 - the agent's record is kept, and marked short
+                return records + await asyncio.to_thread(_refusal_record, proof.container)
+            except Exception as exc:  # noqa: BLE001 - what was read is kept, and marked short
                 logger.warning("proof browser refusals not read: %s", type(exc).__name__)
                 records += b'{"pod_read_incomplete": true}\n'
+        if failed is not None and not proof.replaced_refusals:
+            raise failed
         return records
 
     def gateway_capture_client(self) -> Any:

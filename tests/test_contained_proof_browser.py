@@ -427,10 +427,11 @@ def test_a_replaced_proof_browser_is_ended_and_gone_first_and_its_refusals_still
     )
 
 
-def test_a_replaced_browsers_refusals_survive_an_agent_read_that_fails(
+def test_the_proof_browsers_refusals_survive_an_agent_read_that_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    old, new = _Container("old", [], (0, (b'{"old": 1}\n', None))), _Container("new", [], (3, None))
+    old, new = _Container("old", [], (0, (b'{"old": 1}\n', None))), _Container("new", [], (1, None))
+    short = b'{"pod_read_incomplete": true}\n'
     client, _, session = _client(monkeypatch, old, new)
     client.start_proof_browser()
 
@@ -438,12 +439,13 @@ def test_a_replaced_browsers_refusals_survive_an_agent_read_that_fails(
         raise docker.errors.NotFound("gone")
 
     monkeypatch.setattr(client.docker_client.containers, "get", gone)
+    assert asyncio.run(client.browser_refusals(session)) == short + b'{"old": 1}\n'
+    asyncio.run(client.replace_proof_browser(session))
+    assert asyncio.run(client.browser_refusals(session)) == b'{"old": 1}\n' + short * 2
+    # Nothing at all could be read, which is not the same as no refusal.
+    client.recon_proof.replaced_refusals = b""
     with pytest.raises(docker.errors.NotFound):
         asyncio.run(client.browser_refusals(session))
-    asyncio.run(client.replace_proof_browser(session))
-    assert asyncio.run(client.browser_refusals(session)) == (
-        b'{"old": 1}\n{"pod_read_incomplete": true}\n'
-    )
 
 
 def test_a_replacement_cancelled_while_it_reads_loses_no_refusal(
@@ -476,6 +478,11 @@ def test_a_replacement_cancelled_while_it_reads_loses_no_refusal(
         patched.setattr(docker_client, "_refusal_record", stalled)
         asyncio.run(cancelled())
     assert events == ["start old", "end old"] and client.recon_proof.replaced_refusals == b""
+    # Its browser is gone already, so nothing renders in there; its record can still be read.
+    with pytest.raises(RuntimeError, match="no proof browser"):
+        asyncio.run(client.exec_proof_browser(session, "true", timeout=5))
+    assert b'{"old": 1}\n' in asyncio.run(client.browser_refusals(session))
+    events[2:] = []
     asyncio.run(client.replace_proof_browser(session))
     assert events[2:] == ["end old", "read old", "remove old", "start new"]
     assert client.recon_proof.replaced_refusals == b'{"old": 1}\n'
