@@ -615,3 +615,6 @@ async def test_a_refused_render_leaves_the_proof_prepared_and_says_why(queued: d
     assert out["success"] is False and "render_page_unseen" in out["error"]
     assert queued["browser_proof"]["outcome"] == "prepared"
     assert "q-0001" not in ex._in_flight
+    # Promoted without another try, the lead carries the refusal.
+    lead = await _promote(host, caido_request_id="gw-reflection-1")
+    assert lead["verdict"] == "lead" and "render_page_unseen" in lead["reason"]
