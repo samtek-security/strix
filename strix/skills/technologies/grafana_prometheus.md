@@ -57,10 +57,10 @@ Grafana 8.0.0-beta1 → 8.3.0. Directory traversal through the plugin static rou
 curl --path-as-is 'http://host:3000/public/plugins/mysql/../../../../../../../../etc/passwd'
 # other plugin ids that always exist: prometheus, graph, text, alertlist, table-old
 ```
-Prove the read with `conf/defaults.ini`, which every install ships. The files below hold live secrets: say what they
-would give, and do not read them.
+Prove the read with `conf/defaults.ini`, which every install ships (`/usr/share/grafana/conf/defaults.ini` in the Docker
+image). The files below hold live secrets: say what they would give, and do not read them.
 - `/etc/grafana/grafana.ini` → `secret_key`, admin password, SMTP/LDAP creds
-- `/var/lib/grafana/grafana.db` (SQLite) → `data_source.secure_json_data` (AES-encrypted with `secret_key` → decrypt to recover backend passwords/tokens), session tokens, API key hashes
+- `/var/lib/grafana/grafana.db` (SQLite) → `data_source.secure_json_data` (AES-encrypted with `secret_key`, so both files together give every backend password), session tokens, API key hashes
 - The process environment, cloud credential files (`~/.aws/credentials`, k8s SA token at `/var/run/secrets/kubernetes.io/serviceaccount/token`)
 
 ### CVE-2024-9264 — Grafana SQL Expressions RCE + LFI (DuckDB)
@@ -97,24 +97,24 @@ Grafana OSS ships a **no-op URL validator** and an **empty `data_source_proxy_wh
 ```
 # Step 1: only when the signed rules allow writes, create a data source of the run's own:
 POST /api/datasources  {"name":"<run id>-1","type":"prometheus","access":"proxy",
-                        "url":"http://169.254.169.254"}       # returns the new <id>
-# Step 2: relay through THAT data source's id (path appended to its base URL):
-GET /api/datasources/proxy/<id>/latest/meta-data/iam/security-credentials/   # AWS IMDSv1: names the role. Stop here: the next address returns live keys
-# GCP: base url http://metadata.google.internal + header Metadata-Flavor: Google
+                        "url":"http://169.254.169.254"}       # returns the new uid
+# Step 2: relay through THAT data source (path appended to its base URL). Old versions know only /proxy/<id>/ and /<id>:
+GET /api/datasources/proxy/uid/<uid>/latest/meta-data/iam/security-credentials/   # AWS IMDSv1: names the role. Stop here: the next address returns live keys
+# GCP: base url http://metadata.google.internal + header Metadata-Flavor: Google (may be refused: the proxy adds X-Forwarded-For)
 #      → /computeMetadata/v1/instance/service-accounts/default/email
 # Internal APIs, k8s API server, admin panels, other cloud services (one DS per host, each under a new name; if a create fails, never edit another)
-# Step 3: remove it
-DELETE /api/datasources/<id>
+# Step 3: remove every one this run created, also after a failed step. Name any that stays in the finding:
+DELETE /api/datasources/uid/<uid>
 ```
-Pivot: metadata creds → cloud account; internal API reads → data; network mapping → next target. Also test, only with one the run creates and removes, the **alerting contact-point/webhook** (attacker-controlled outbound URL) and plugin SSRFs (e.g. Infinity CVE-2025-8341) as independent vectors. The **Image Renderer** is an SSRF vector too, but not via an arbitrary-URL proxy: it renders Grafana dashboard/panel render routes (`/render/d-solo/...`), so the SSRF arises when a render request is coerced to fetch an internal URL (e.g. chained with CVE-2025-4123), not from a `?url=` parameter.
+Pivot: metadata → the role's name, not its credentials; internal API reads → data; network mapping → next target. Also test, only with one the run creates and removes, the **alerting contact-point/webhook** (attacker-controlled outbound URL) and plugin SSRFs (e.g. Infinity CVE-2025-8341) as independent vectors. The **Image Renderer** is an SSRF vector too, but not via an arbitrary-URL proxy: it renders Grafana dashboard/panel render routes (`/render/d-solo/...`), so the SSRF arises when a render request is coerced to fetch an internal URL (e.g. chained with CVE-2025-4123), not from a `?url=` parameter.
 
-### 2. Grafana admin → harvest every backend credential
+### 2. Grafana admin → reach into every backend
 Once authenticated (default creds, anon-admin, leaked token, or after CVE-2021-43798):
 ```
 GET /api/datasources          # host, port, db, user for 5–15 backends
 GET /api/admin/settings        # SMTP, LDAP bind, OAuth secrets, DB DSN (grafana.ini runtime)
 ```
-Grafana stores backend passwords/tokens encrypted (`secureJsonData`) — the API won't echo them, but you can (a) use the data source proxy to **query the backend directly through Grafana** (no plaintext needed), or (b) decrypt `grafana.db` `secure_json_data` with the leaked `secret_key` (from grafana.ini) offline. Each recovered credential (Postgres, MySQL, Elasticsearch, CloudWatch/Azure keys) is a fresh pivot into that system.
+Grafana stores backend passwords/tokens encrypted (`secureJsonData`) — the API won't echo them. Show the reach with one query that only reads, sent through the data source proxy. Whoever has `grafana.db` and the `secret_key` can decrypt them: state that, and decrypt nothing.
 
 ### 3. Prometheus config/targets → leaked scrape credentials + inventory
 ```
@@ -148,7 +148,7 @@ GET /api/v2/silences           # unauth in default deploys: answers without a si
 - Silences: whoever can create one can suppress the customer's security and ops alerts. Never create, change or expire one. An API that answers without a sign-in is the finding, and suppressed alerts are a lead that was not tested.
 
 ### 6. Logs/traces backends (Loki, Tempo, Jaeger) → secrets in transit
-Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequently contain **request bodies, headers, tokens, session cookies, SQL, and stack traces** captured from real traffic. Query them for `authorization`, `password`, `token`, `set-cookie`, PII. A single logged bearer token or session cookie is a direct account/service takeover.
+Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequently contain **request bodies, headers, tokens, session cookies, SQL, and stack traces** captured from real traffic. Show that they answer without a sign-in: a count of lines with the word `authorization`, never the lines. A logged bearer token or session cookie would allow a takeover: state it, use none.
 
 ## Testing Methodology
 
@@ -157,16 +157,16 @@ Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequ
 3. **Auth matrix** — unauth vs anon vs viewer vs default creds vs leaked token, per component.
 4. **Recon-pivot** — pull Prometheus config/targets + PromQL inventory; enumerate Grafana `/api/datasources`.
 5. **SSRF-pivot** — data source proxy / render / webhook → internal services + `169.254.169.254`.
-6. **Credential-pivot** — file read (43798) → `secret_key` → decrypt `grafana.db`; scrape/remote_write/receiver creds; then reuse against each backend.
-7. **Deepen** — RCE (9264 if `duckdb` present), cloud account via metadata, k8s SA token, DB access; demonstrate real impact.
+6. **Credential reach** — name which file or setting holds which backend's credential and what it would allow. Read, decrypt and use none.
+7. **Deepen** — RCE (9264 if `duckdb` present), the role's name via metadata, one query that reads through a backend; state the rest.
 
 ## Validation
 
-- SSRF: show the **full body** of an internal-only URL (metadata creds, internal API JSON) returned through Grafana — not just a timing/blind signal.
-- Credential theft: show the leaked secret AND prove reuse (authenticate to the backend / cloud), or clearly explain the reuse path.
-- File read (43798): return contents of `/etc/passwd` or `grafana.ini` with `--path-as-is`; note affected version.
+- SSRF: show the **full body** of an internal-only URL that holds no secret (an instance id, a version page) returned through Grafana — not just a timing/blind signal.
+- Exposed credential: show the role or account name and what it may do. Fetch no token.
+- File read (43798): return contents of `/etc/passwd` or `conf/defaults.ini` with `--path-as-is`; note affected version.
 - RCE (9264): confirm `duckdb` in PATH first; demonstrate command execution or file read; note version 11.x.
-- Recon: for Prometheus/Alertmanager exposure, pair the open endpoint with the concrete sensitive data recovered (leaked creds, internal inventory) so the finding shows impact, not just "it's reachable".
+- Recon: for Prometheus/Alertmanager exposure, pair the open endpoint with the concrete sensitive data it shows (the kind and place of a credential, internal inventory) so the finding shows impact, not just "it's reachable".
 
 ## False Positives / Down-rate
 
@@ -188,8 +188,8 @@ Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequ
 ## Pro Tips
 
 1. Always fingerprint the version first (`/api/health`, `/api/v1/status/buildinfo`) — it decides RCE vs read vs recon.
-2. The exposed dashboard is never the finding; the pivot is. Chain to metadata creds, backend creds, or RCE before reporting.
-3. Prometheus `<secret>` masking is incomplete — hunt usernames and **URL-embedded creds** in `/api/v1/status/config` and `remote_write`.
+2. The exposed dashboard is never the finding; the pivot is. Chain to a role name from metadata, a backend that answers, or one command that reads before reporting.
+3. Prometheus `<secret>` masking is incomplete — look for usernames and **URL-embedded creds** in `/api/v1/status/config` and `remote_write`.
 4. Grafana can query its own backends for you via the data source proxy — you don't need the plaintext password to exfil data.
 5. `*_build_info` and `kube_node_info` metrics hand you exact component versions — turn them straight into CVE targets.
 6. Pair with `ssrf`, `information_disclosure`, `kubernetes`, `aws`/`gcp`, and `authentication_jwt` skills; use `nuclei` templates (`grafana-*`, `prometheus-*`) for fast triage.

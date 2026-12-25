@@ -182,7 +182,7 @@ The first names the role. Stop there: the address below it returns live keys, an
 
 1. Demonstrate unauthorized read of S3 objects or snapshots with evidence (object keys, ETags); a write only of one new object of the run's own, then deleted
 2. Show IAM escalation from low-priv to higher-priv with the policy, the simulator's answer and the API calls it would take
-3. Prove metadata credential theft path (SSRF or IMDS) with redacted temporary credentials scope
+3. Prove metadata access (SSRF or IMDS) with the instance id and the role's name. Name what the role allows only where the run may read its policy. Fetch no credentials
 4. Document resource ARN, policy statement, and misconfiguration root cause
 5. Confirm fix would block the specific principal/action/resource combination
 

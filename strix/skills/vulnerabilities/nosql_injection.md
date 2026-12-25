@@ -264,7 +264,7 @@ Only on a request that reads, as above.
 4. **Attempt operator injection** — `$eq`, then `$ne`, `$gt`, `$regex`, on a search or lookup that only reads
 5. **Confirm boolean oracle** — response, status, redirect differs between true/false predicates
 6. **Show blind extraction** — a few characters by `$regex`, from a record this run created
-7. **Test `$where`** — if older MongoDB version detected, attempt JavaScript sleep-based timing
+7. **Test `$where`** — only on a request that reads, compare a true with a false condition
 8. **Probe aggregation endpoints** — inject operators into `filter`/`match`/`sort` fields
 9. **Test non-MongoDB stores** — Elasticsearch `query_string`, Redis command construction, DynamoDB PartiQL, CouchDB Mango selectors, Neo4j Cypher concatenation, Cassandra CQL
 10. **Test GraphQL resolvers** — submit operator objects via variables on an input type of a query, never of a mutation, that reaches a NoSQL filter; use `__schema` introspection to enumerate candidates

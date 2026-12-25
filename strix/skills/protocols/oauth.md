@@ -143,11 +143,11 @@ Authorization servers must support PKCE, public clients must use it, and confide
 
 ## Validation
 
-1. Demonstrate stolen authorization code or token via redirect manipulation or Referer leak
+1. Show the run's own authorization code or token leaving through redirect manipulation or a Referer, masked in the finding
 2. Show account takeover or access to the second account's resources with attacker's OAuth session
 3. Prove CSRF: the run's second account is the victim and ends up signed in to, or linked with, the first account's session. Say whether a consent screen was shown
 4. Document exact validation gap (redirect binding, PKCE, state, audience)
-5. Provide full authorize → callback → token request chain with before/after evidence
+5. Provide the authorize → callback chain with before/after evidence. Exchange a code only if it is the run's own, only at the target's own address, and never show the token that comes back
 
 ## False Positives
 

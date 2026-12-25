@@ -94,7 +94,7 @@ Only to a receiver the signed rules name. The fetch is the proof; read no file t
 
 ### Parameter Entities
 
-- Parameter entities in the DTD subset can define secondary entities that send a file's content out. Report that as the impact; send only a marker
+- Parameter entities in the DTD subset could send a file's content out. Report that as the impact; send only a marker
 - Works even when general entities are sanitized in the XML tree
 
 ### XInclude

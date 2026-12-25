@@ -51,14 +51,14 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ### Azure
 
-- Endpoint: `http://169.254.169.254/metadata/instance?api-version=2021-02-01`
+- Endpoint: `http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text`. The whole `/metadata/instance` answer can hold user data
 - Required header: `Metadata: true`
 - A managed identity has its token address on the same host. Never ask it
 
 ### Kubernetes
 
 - Kubelet: 10250 (authenticated) and 10255 (deprecated read-only)
-- Probe `/pods`, `/metrics`, exec/attach endpoints
+- Probe `/healthz` and `/metrics`; from `/pods` report a count and one name, no environment value. Never call exec or attach: they run in a live container
 - API server: `https://kubernetes.default.svc/`
 - Authorization often needs service account token; SSRF that propagates headers/cookies may reuse them
 - Service discovery: attempt cluster DNS names (`svc.cluster.local`) and default services (kube-dns, metrics-server)
@@ -133,9 +133,9 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ## Chaining Attacks
 
-- SSRF → Metadata creds → cloud API access (list buckets, read secrets)
+- SSRF → metadata → the role or account name. Report what it would allow, and fetch no credentials
 - SSRF → Redis/FCGI/Docker → file write/command execution: show the reach by reading; start no container, job or shell
-- SSRF → Kubelet/API → pod list/logs → token/secret discovery → lateral movement
+- SSRF → Kubelet/API → pod list. Report the count and one name, and fetch no token or secret
 
 ## Testing Methodology
 
@@ -152,7 +152,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 1. Prove an outbound server-initiated request occurred (internal-only response differences)
 2. Show access to non-public resources (metadata, internal admin, service ports) from the vulnerable service
-3. Where possible, demonstrate minimal-impact credential access (short-lived token) or a harmless internal data read
+3. Show the role or account name and what it may do, or a harmless internal data read. Fetch no token
 4. Confirm reproducibility and document request parameters that control scheme/host/headers/method and redirect behavior
 
 ## False Positives
@@ -179,7 +179,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 5. Metadata endpoints require headers/methods; verify if your sink can set them or if intermediaries add them
 6. Use tiny payloads and tight timeouts to map ports with minimal noise
 7. When responses are masked, diff length/ETag/status and TLS error classes to infer reachability
-8. Chain quickly to durable impact (short-lived tokens, harmless internal reads) and stop there
+8. Stop at a harmless internal read or the role's name, and state the impact from there
 
 ## Summary
 

@@ -1,5 +1,9 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
-"""Rules that protect a customer's system stay in the skills, by meaning, not by exact wording."""
+"""Wording in the skills that protects a customer's system.
+
+These tests read wording, not meaning: a fair rewording can fail them, and a new sentence that says
+the opposite can pass. Read a changed skill as well.
+"""
 
 import re
 
@@ -48,7 +52,7 @@ KEPT = {
     "vulnerabilities/xss": r"only where the run's own accounts see it, .* and delete it",
 }
 
-# Addresses and commands whose answer is a live credential or the values of the environment.
+# Addresses and commands whose answer, or whose report, holds a live secret.
 TAKES_A_SECRET = {
     "AWS keys": r"security-credentials/(?:<|\{|\$|\w)",
     "AWS container keys": r"\$AWS_CONTAINER_CREDENTIALS",
@@ -56,9 +60,28 @@ TAKES_A_SECRET = {
     "Google token": r"service-accounts/default/token",
     "Azure token": r"identity/oauth2/token",
     "Kubernetes token": r"(?:cat|less|head|base64) \S*serviceaccount/token",
-    "Kubernetes secret": r"kubectl get secrets? .*-o (?:json|yaml)",
+    "Kubernetes secret": r"kubectl (?:describe secret|get secrets?\b[^#\n]*\s(?:-o|--output)\b)",
+    "cloud secret store": r"get-secret-value|--with-decryption|secrets versions access",
+    "Google access token": r"print-(?:access|identity)-token",
+    "key file": r"(?:cat|less|head|base64) \S*(?:\.aws/credentials|\.env\b|id_rsa|kubeconfig)",
+    "gitleaks report": r"gitleaks (?:detect|dir|git)(?!.*--redact)",
+    "trufflehog report": r"trufflehog (?!(?:.*\\\n)?.*jq).*--json",
     "environment": r"/proc/(?:self|\d+)/environ|(?m:^(?:env|printenv)\b)",
 }
+
+
+# A finding needs none of these: the kind of secret, its place and what it allows are enough.
+DEMAND = re.compile(
+    r"\b(?:extract|steal|stolen|theft|harvest|dump|decrypt|crack|retrieve|fetch|exfiltrat)\w*\b"
+    r"[^.;]{0,60}\b(?:credentials?|creds|tokens?|secrets?|passwords?|kubeconfig|private keys?)\b"
+    r"|\b(?:credentials?|creds|tokens?|secrets?|passwords?|kubeconfig)\b[^.;]{0,30}"
+    r"\b(?:extraction|theft|harvest|dump)\b"
+    r"|\bprove reuse\b|\bdemonstrate [^.;]{0,40}credential access",
+    re.IGNORECASE,
+)
+REFUSAL = re.compile(
+    r"\b(?:no(?! auth)|not|never|none|nothing|without|only when|own)\b", re.IGNORECASE
+)
 
 
 def _text(name: str) -> str:
@@ -80,3 +103,61 @@ def test_no_example_fetches_a_live_secret(secret: str) -> None:
         for match in re.finditer(TAKES_A_SECRET[secret], path.read_text(encoding="utf-8"))
     ]
     assert found == []
+
+
+def _demands(text: str) -> list[str]:
+    found, heading = [], ""
+    for line in text.splitlines():
+        if line.startswith("#"):
+            heading = line
+        elif re.search(r"valid|method|chain|pro tips", heading, re.IGNORECASE):
+            found += [
+                part
+                for part in re.split(r"(?<=[.;])\s", line)
+                if DEMAND.search(part) and not REFUSAL.search(part)
+            ]
+    return found
+
+
+def test_no_proof_step_demands_a_secret() -> None:
+    found = {
+        str(path.relative_to(SKILLS)): demands
+        for path in SKILLS.rglob("*.md")
+        if (demands := _demands(path.read_text(encoding="utf-8")))
+    }
+    assert found == {}
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "3. Show actual credential extraction (token, kubeconfig) and verify it grants access",
+        "- Credential theft: show the leaked secret AND prove reuse against the backend",
+        "7. **Extract secrets** - Enumerate secrets, env vars and mounted tokens",
+        "5. **Metadata** - From any shell in GCP workload, fetch SA token and scopes",
+        "3. Where possible, demonstrate minimal-impact credential access (short-lived token)",
+        "3. **Low-noise credential harvest** - AS-REP roast (no auth), Kerberoast",
+    ],
+)
+def test_a_demand_for_a_secret_is_found(step: str) -> None:
+    assert _demands(f"## Validation\n{step}")
+    assert _demands("## Validation\n3. Show the account name and its rights. Fetch no token.") == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "aws secretsmanager get-secret-value --secret-id x",
+        "aws ssm get-parameter --name x --with-decryption",
+        "gcloud auth print-access-token",
+        "gcloud secrets versions access latest --secret=x",
+        "kubectl get secret x --output yaml",
+        "kubectl get secrets -A -o json",
+        "kubectl describe secret x",
+        "cat ~/.aws/credentials",
+        "gitleaks detect --source . --report-path x.json",
+        "trufflehog filesystem --json . > x.json",
+    ],
+)
+def test_a_command_that_returns_a_secret_is_found(command: str) -> None:
+    assert any(re.search(pattern, command) for pattern in TAKES_A_SECRET.values())

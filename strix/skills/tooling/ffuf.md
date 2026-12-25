@@ -69,6 +69,6 @@ If uncertain, query web_search with:
 
 Alternate tool for path/file enumeration: `dirsearch -u <url> -e php,html,js,json -t 5 --max-rate 5`
 ships with curated wordlists, sane defaults, and built-in recursion. Reach
-for ffuf when you need surgical fuzzing of any input position (header,
-body, vhost) or precise filter control; reach for dirsearch for a quick
+for ffuf when you need surgical fuzzing of any input position (path,
+header, body) or precise filter control; reach for dirsearch for a quick
 broad sweep with no setup.

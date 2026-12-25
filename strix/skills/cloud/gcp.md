@@ -157,14 +157,14 @@ curl -H "Metadata-Flavor: Google" \
 2. **Identify principal** — `gcloud auth list`, effective project IAM
 3. **Enumerate storage** — Public/listable buckets, sensitive object names
 4. **Escalation paths** — Map `actAs`, key creation, function deploy permissions
-5. **Metadata** — From any shell in GCP workload, fetch SA token and scopes
+5. **Metadata** — From any shell in GCP workload, read the service account's email and scopes; fetch no token
 6. **GKE layer** — Pivot from GCP IAM to cluster (combine with `kubernetes` skill)
 
 ## Validation
 
 1. Demonstrate unauthorized GCS object read/list with bucket URL and object key
 2. Show IAM escalation path with exact role/member binding and the access it would give
-3. Prove metadata token theft from compute context with redacted token scope
+3. Prove metadata access with the account's email and scopes, and name what its roles allow. Fetch no token
 4. Document project ID, resource name, and IAM binding root cause
 5. Confirm fix blocks the specific principal/permission/resource combination
 

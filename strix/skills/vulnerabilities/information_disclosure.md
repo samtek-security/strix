@@ -126,7 +126,7 @@ Do not assign Confidentiality Low merely because information helps reconnaissanc
 
 ### Credential Extraction
 - DVCS/config dumps exposing secrets (DB, SMTP, JWT, cloud)
-- Keys → cloud control plane access
+- Keys → cloud control plane access: name the file and the kind of key. Use it only as the limits above allow
 
 ### Version to CVE
 1. Derive precise component versions from headers/errors/bundles
@@ -135,7 +135,7 @@ Do not assign Confidentiality Low merely because information helps reconnaissanc
 
 ### Path Disclosure to LFI
 1. Paths from stack traces/templates reveal filesystem layout
-2. Use LFI/traversal to fetch config/keys
+2. Use LFI/traversal to read one harmless file from there; name the config and key files, and do not read them
 
 ### Schema to Auth Bypass
 1. Schema reveals hidden fields/endpoints
