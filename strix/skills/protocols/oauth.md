@@ -94,7 +94,7 @@ com.app://callback  (mobile custom scheme)
 **Public Client Abuse**
 - Token endpoint accepts requests without `client_secret` for confidential clients
 - `client_id` only authentication on token/introspection endpoints
-- Dynamic registration with attacker-controlled redirect URIs
+- Dynamic registration with attacker-controlled redirect URIs: only a client the run registers and deletes, where the signed rules allow writes; otherwise a lead
 
 **Secret Leakage**
 - Hardcoded secrets in mobile apps, SPAs, or public repos
