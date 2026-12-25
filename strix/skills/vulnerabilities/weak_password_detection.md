@@ -17,12 +17,14 @@ whole run, counted across every agent, tool and service that shares the account,
 signed Rules of Engagement name password guessing or default/weak credential testing. One agent does
 all the tries on an account. Before the first, look in `list_notes`; if no other agent has the
 account, claim it with `create_note`, then read `list_notes` again. The oldest claim (`created_at`)
-has the account, and every other agent leaves it alone. Without that signed allowance, do not guess
-at all: report the account as a lead, not tested, with the reason. Every technique below is bounded
-by this, whether or not a denial-of-service or lockout rule is also signed.
+has the account, and every other agent leaves it alone. The note names the account, by every
+identifier you know for it, and each try made. Without that signed allowance, do not guess at all:
+report the account as a lead, not tested, with the reason. Every technique below is bounded by this,
+whether or not a denial-of-service or lockout rule is also signed.
 
 A user-enumeration check is the one exception: one wrong password for a known account and one for a
-name that does not exist, to compare the two answers, and nothing more.
+name that does not exist, to compare the two answers, and nothing more. The one for the known account
+needs the same claim and counts as one of its 2 tries.
 
 ## Attack Surface
 
