@@ -569,7 +569,10 @@ def test_a_proof_browser_that_cannot_be_removed_is_never_joined_by_another(
     assert client.recon_proof.container is stuck
     with pytest.raises(RuntimeError, match="no proof browser"):
         asyncio.run(client.exec_proof_browser(session, "true", timeout=5))
-    # Asked again, it goes, and its record is not counted twice.
+    # Its record was read before the removal, so a count does not read it a second time.
+    counted = asyncio.run(client.browser_refusals(session))
+    assert counted == b'{"old": 1}\n{"now": "agent"}\n'
+    # Asked again, it goes, and its record is still counted once.
     monkeypatch.setattr(stuck, "remove", remove)
     asyncio.run(client.replace_proof_browser(session))
     assert len(asked) == 2
