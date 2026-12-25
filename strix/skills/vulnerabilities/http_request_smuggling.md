@@ -242,7 +242,7 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 
 ## Pro Tips
 
-1. Use Burp Suite's HTTP Request Smuggler extension as a rapid scanner, but always confirm manually — false positives are common
+1. Use no automatic smuggling scanner: it sends many probes on connections other users share
 2. TE obfuscation is the most reliable path; `Transfer-Encoding: xchunked` works on many Apache/IIS back-ends
 3. Keep smuggled prefixes short during detection; use the minimal body to confirm desync
 4. H2.CL is the most impactful modern variant — many CDNs translate HTTP/2 to HTTP/1.1 and derive `Content-Length` from the `content-length` regular header sent in the HTTP/2 request (not a pseudo-header — inject it as a normal header field)

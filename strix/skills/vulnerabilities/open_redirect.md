@@ -105,17 +105,20 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 
 ## Exploitation Scenarios
 
+Run both in the run's own browser with its own account, and use `zq7.invalid` as the foreign host: the name can never
+exist, so no code and no person reaches it.
+
 ### OAuth Code Interception
 
-1. Set redirect_uri to `https://trusted.example/out?url=https://zq7.example/cb`
-2. IdP sends code to trusted.example which redirects to zq7.example
-3. Exchange code for tokens; demonstrate account access
+1. Set redirect_uri to `https://trusted.example/out?url=https://zq7.invalid/cb`
+2. The IdP sends the code to trusted.example, which redirects to `zq7.invalid`
+3. The `Location` header with the code is the proof. Do not exchange it
 
 ### Phishing Flow
 
-1. Send link on trusted domain: `/login?next=https://zq7.example/fake`
-2. Victim authenticates; browser navigates to attacker page
-3. Capture credentials/tokens via cloned UI
+1. Open `/login?next=https://zq7.invalid/` and sign in with the run's own account
+2. The browser leaves for the foreign host right after the sign-in: that is the proof
+3. Send the link to nobody, and build no copy of a sign-in page
 
 ### Internal Evasion
 
@@ -128,14 +131,14 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 2. **Build test matrix** - Scheme × host × path variants and encoding/unicode forms
 3. **Compare behaviors** - Server-side validation vs browser navigation results
 4. **Multi-hop testing** - Trusted-domain → redirector → external
-5. **Prove impact** - Credential phishing, OAuth code interception, internal egress
+5. **Prove impact** - The redirect to a foreign host after the run's own sign-in, its own code in the `Location` header, or an internal page that reads
 
 ## Validation
 
 1. Produce a minimal URL that navigates to an external domain via the vulnerable surface; include the full address bar capture
 2. Show bypass of the stated validation (regex/allowlist) using canonicalization variants
 3. Test multi-hop: prove only first hop is validated and second hop escapes constraints
-4. For OAuth/SAML, demonstrate code/RelayState delivery to an attacker-controlled endpoint
+4. For OAuth/SAML, show the code/RelayState of the run's own account in the redirect to `zq7.invalid`
 
 ## False Positives
 

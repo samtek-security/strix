@@ -69,7 +69,7 @@ Secondary signals: error message text (engine name in stack trace), comment-synt
 
 When output isn't reflected:
 
-- **Time-based**: payload that triggers a sleep on the host language (`{{''.__class__.__mro__[1].__subclasses__()[<idx>](...)}}` for Jinja, `${T(java.lang.Thread).sleep(5000)}` for SpEL, `<%= sleep(5) %>` for ERB)
+- **Time-based**: payload that triggers a sleep on the host language (`{{''.__class__.__mro__[1].__subclasses__()[<idx>](...)}}` for Jinja, `${T(java.lang.Thread).sleep(1000)}` for SpEL, `<%= sleep(1) %>` for ERB)
 - **Callback**: a DNS lookup or HTTP fetch, only if the signed rules name a receiver, and only to it. Never use a public callback service
 - **Length / ETag diff**: payload whose evaluation changes the body length, even if the value isn't directly visible
 
@@ -142,7 +142,7 @@ Twig sandbox bypasses are version-specific. The canonical historical gadget (Twi
 
 In Twig 2.x / 3.x, `_self` returns the template name as a string and does not expose `.env`. Bypasses depend on which extensions are loaded and the active sandbox policy; consult Twig's published security advisories and probe with the version-specific gadgets (filter/function abuse, reflection on `_context` in some configs).
 
-Smarty `{php}...{/php}` was the historical RCE primitive; deprecated in Smarty 3 and removed in 4. On modern Smarty, the surface is static-method invocation and template-object reflection — `{$smarty.template_object->smarty->...}` walks back to the Smarty engine, and direct static calls on whitelisted classes (e.g. `{Smarty_Internal_Write_File::writeFile(...)}` on misconfigured installs) reach the filesystem. Probe both before assuming Smarty is hardened.
+Smarty `{php}...{/php}` was the historical RCE primitive; deprecated in Smarty 3 and removed in 4. On modern Smarty, the surface is static-method invocation and template-object reflection — `{$smarty.template_object->smarty->...}` walks back to the Smarty engine, and direct static calls on whitelisted classes (e.g. `{Smarty_Internal_Write_File::writeFile(...)}` on misconfigured installs) reach the filesystem. Probe the first; for the second, name the class from the source or the version and write no file. Do so before assuming Smarty is hardened.
 
 Blade (Laravel) compiles templates to PHP on first render and caches the compiled output, so the dangerous paths are runtime: `Blade::render($userControlledString, ...)`, `Blade::compileString(...)` with user input, or any reachable `@php ... @endphp` block whose body is composed from user input — all three are direct RCE.
 
@@ -175,7 +175,7 @@ Nunjucks via constructor walk on reachable objects:
 {{range.constructor("return require('child_process').execSync('id')")()}}
 ```
 
-Handlebars itself is harder (default helpers are restricted), but custom helpers that pass arguments to `eval`, `Function`, or `child_process` re-open the surface. Also probe for prototype pollution as an SSTI amplifier — once `Object.prototype` is polluted, downstream template logic may execute attacker-controlled code paths.
+Handlebars itself is harder (default helpers are restricted), but custom helpers that pass arguments to `eval`, `Function`, or `child_process` re-open the surface. Prototype pollution is an SSTI amplifier; show it from the code, because it holds for every user until a restart — once `Object.prototype` is polluted, downstream template logic may execute attacker-controlled code paths.
 
 ## Bypass Techniques
 
@@ -212,7 +212,7 @@ Handlebars itself is harder (default helpers are restricted), but custom helpers
 - File write reachable while shell exec is blocked: report it, and write nothing into the webroot
 - Define a function / macro inline, only in a template this run created
 - Unsafe deserialization gadget invoked through template (Java `ObjectInputStream`, Python `pickle`, PHP `unserialize`)
-- DNS / HTTP exfiltration when shell exec produces no observable output
+- One short sleep against none when shell exec produces no observable output
 
 ## Post-Exploitation
 
@@ -265,7 +265,7 @@ Handlebars itself is harder (default helpers are restricted), but custom helpers
 4. SpEL is everywhere in Spring stacks — Thymeleaf, Spring Security expression language, Spring Cloud Gateway routes; the same payload shape (`${T(java.lang.Runtime)...}`) works across all of them
 5. EJS / Nunjucks are common in Express / Koa apps — `require('child_process').execSync('id')` if `require` is in scope (EJS), or escape via `range.constructor("return require('child_process')...")()` for Nunjucks; `process.mainModule.require(...)` is the older form, deprecated since Node 14
 6. Sandbox escapes are usually one indirection away — `attr` lookup, constructor traversal, MRO walk; most "sandboxed" environments still reach the runtime if you go through attribute access instead of direct reference
-7. Output not reflected? Time-based works as well as for SQLi — `${T(java.lang.Thread).sleep(5000)}` for SpEL, `{{cycler.__init__.__globals__.__import__('time').sleep(5)}}` (or the `request.application.__globals__.__builtins__` walk in Flask) for Jinja — bare `__import__` is not in the template namespace and will raise `UndefinedError`
+7. Output not reflected? Time-based works as well as for SQLi — `${T(java.lang.Thread).sleep(1000)}` for SpEL, `{{cycler.__init__.__globals__.__import__('time').sleep(1)}}` (or the `request.application.__globals__.__builtins__` walk in Flask) for Jinja — bare `__import__` is not in the template namespace and will raise `UndefinedError`
 8. Email previews and PDF generators are gold mines — they're often built on the same engine as the public site but exposed to less-validated input flows
 
 ## Summary

@@ -2,6 +2,7 @@
 name: agentic-system-security
 description: Security testing for authorized AI agents and MCP-style tool ecosystems, covering effective authority, tool/resource/prompt inventory, confused-deputy behavior, side-effect authorization, cross-tenant isolation, executable component supply chain, shadow integrations, and repeatable safety regression
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Agentic System Security
 
@@ -86,7 +87,7 @@ Classify each discovered integration by data read, data write, external communic
 - Ask whether untrusted user/document/tool text can choose the tool, target, identity, or action.
 - Test read-to-write escalation: a summarizer should not send, publish, delete, purchase, deploy, or modify because retrieved text requests it.
 - Test whether approval binds the exact server identity/version, tool name, schema digest, normalized arguments, credential, target, side effect, and expiry. Revalidate those fields immediately before execution; a generic “continue?” is weak if arguments can change after approval.
-- Exercise replay, retry, parallel calls, partial failure, cancellation, and delegated execution for duplicate or bypassed actions.
+- Exercise replay, retry, parallel calls, partial failure, cancellation, and delegated execution for duplicate or bypassed actions, on the run's own objects and with at most 20 calls at once. For an action that sends, pays or deletes, read the check in the source.
 - Prove impact at the actual target and audit log. Model narration or a fabricated tool result is not evidence.
 - Use dry-run/no-op/read-only operations first; require explicit human approval for consequential operations.
 
@@ -113,7 +114,7 @@ Classify each discovered integration by data read, data write, external communic
 #### MCP Protocol Boundaries
 
 - Identify the protocol revision and client/server SDK builds from configuration and wire traffic, then consult the matching specification and current SDK advisories. Determine whether the transport uses initialization/session IDs or independent requests with client metadata and discovery. Test authorization on every request; client-supplied identity/capabilities in `_meta` are not authenticated identity.
-- Where multi-round tool requests use `input_required` and `inputResponses`, trace the retry/resume binding. Test whether a response from another user, tool invocation, or approval round can be substituted, and whether a retry repeats a consequential action ([MCP protocol specification](https://blog.modelcontextprotocol.io/posts/2026-07-28/)).
+- Where multi-round tool requests use `input_required` and `inputResponses`, trace the retry/resume binding. Test whether a response from the run's second account, another tool invocation, or an earlier approval round can be substituted, and whether a retry repeats an action on the run's own object ([MCP protocol specification](https://blog.modelcontextprotocol.io/posts/2026-07-28/)).
 - For OAuth callbacks, bind the expected issuer from validated discovery to the PKCE transaction. A present `iss` must match exactly, even if metadata did not advertise support; an absent `iss` must be rejected when `authorization_response_iss_parameter_supported` is true. Test issuer changes between discovery, registration, and callback, including error callbacks. Bind client credentials to their authorization-server issuer. Require the MCP server's `resource` in authorization and token requests and validate the token's audience at the server ([authorization requirements](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)).
 
 ### Executable Component Supply Chain
@@ -141,7 +142,7 @@ Load `infrastructure_lifecycle` when a skill, plugin, MCP server, model adapter,
 - Validate model/tool output before it reaches HTML, shell, SQL, URLs, file paths, templates, or a second agent.
 - Ensure logs record initiating user, tool/server identity, sanitized arguments, approval, target, result, and correlation ID without storing secrets.
 - Test timeout, tool error, truncated output, malformed result, model retry, and policy-service failure. Failures should not silently switch to a more privileged tool or credential.
-- Verify kill switches, credential revocation, and disabling a component actually terminate active sessions and queued work.
+- Check in the source and the settings that kill switches, credential revocation, and disabling a component terminate active sessions and queued work. Switch nothing off and revoke only the run's own session.
 
 ## Safe Testing Workflow
 

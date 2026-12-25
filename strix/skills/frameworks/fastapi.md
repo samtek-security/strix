@@ -63,7 +63,7 @@ For each route, identify:
 
 Resolve Starlette's version independently of FastAPI and identify the ASGI server/front proxy. Check current upstream advisories and any vendor backports for the installed build before treating a parser issue as applicable. Compare middleware authorization against the actual routed path: malformed Host values can alter reconstructed `request.url` without changing routing ([URL parsing advisory](https://github.com/Kludex/starlette/security/advisories/GHSA-86qp-5c8j-p5mr)).
 
-For `request.form()`, test URL-encoded and multipart limits separately; a limit enforced on one parser may not constrain the other. Check whether crossing an upload's memory-to-disk spool threshold blocks the event loop ([form limits](https://github.com/Kludex/starlette/security/advisories/GHSA-82w8-qh3p-5jfq), [file spooling](https://github.com/Kludex/starlette/security/advisories/GHSA-2c2j-9gv5-cj73)).
+For `request.form()`, check URL-encoded and multipart limits separately, from the settings or with one request just over the documented limit; a limit enforced on one parser may not constrain the other. Whether an upload over the memory-to-disk threshold blocks the event loop follows from the version; send no large upload to find out ([form limits](https://github.com/Kludex/starlette/security/advisories/GHSA-82w8-qh3p-5jfq), [file spooling](https://github.com/Kludex/starlette/security/advisories/GHSA-2c2j-9gv5-cj73)).
 
 ### Authentication & Authorization
 
@@ -153,9 +153,9 @@ Check autoescape settings and custom filters/globals.
 - Protocol smuggling: `file://`, `ftp://`, gopher-like shims if custom clients
 
 **File Upload**
-- Path traversal in `UploadFile.filename` with control characters
+- Path traversal in `UploadFile.filename` with control characters: only where the signed rules allow writes, one new file with a name of the run's own, removed afterwards
 - Missing storage root enforcement, symlink following
-- Vary filename encodings, dot segments, NUL-like bytes
+- Vary filename encodings, dot segments, NUL-like bytes, always with that same new name
 - Verify storage paths and served URLs
 
 ### WebSocket Security
@@ -179,7 +179,7 @@ Sub-apps at `/admin`, `/static`, `/metrics` may bypass global middlewares. Verif
 - Content-type switching to traverse alternate validators
 - Parameter duplication and case variants exploiting DI precedence
 - Method confusion via proxies (`X-HTTP-Method-Override`)
-- Race windows around dependency-validated state transitions (issue token then mutate with parallel requests)
+- Race windows around dependency-validated state transitions (issue token then mutate with at most 20 parallel requests, on the run's own object)
 
 ## Testing Methodology
 
@@ -194,5 +194,5 @@ Sub-apps at `/admin`, `/static`, `/metrics` may bypass global middlewares. Verif
 - Side-by-side requests showing unauthorized access (owner vs non-owner, cross-tenant)
 - Cross-channel proof (HTTP and WebSocket for same rule)
 - Header/proxy manipulation showing altered outcomes (Host/XFF/CORS)
-- Minimal payloads for template injection, SSRF, token misuse with safe/OAST oracles
+- Minimal payloads for template injection, SSRF, token misuse shown by the response, an error or a short delay
 - Document exact dependency paths (router-level, route-level) that missed enforcement

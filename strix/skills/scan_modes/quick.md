@@ -67,12 +67,12 @@ app before you test anything. As soon as a surface looks suspicious, act on it:
 
 ## Chaining
 
-When a strong primitive is found (auth weakness, injection point, internal access), immediately attempt one high-impact pivot to demonstrate maximum severity. Don't stop at a low-context "maybe"—turn it into a concrete exploit sequence that reaches privileged action or sensitive data.
+When a strong primitive is found (auth weakness, injection point, internal access), immediately follow one high-impact path to show its severity. Don't stop at a low-context "maybe": show the privilege that was reached with one step that reads, and state which privileged action it would allow.
 
 ## Operational Guidelines
 
 - Use browser tool for quick manual testing of critical flows
-- Use terminal for targeted scans with fast presets (e.g., nuclei with critical/high templates only)
+- Use terminal for targeted scans with fast presets (e.g., nuclei with critical/high templates that only detect, at the signed request rate)
 - Use proxy to inspect traffic on key endpoints
 - Skip extensive fuzzing—use targeted payloads only
 - Create subagents only for parallel high-priority tasks

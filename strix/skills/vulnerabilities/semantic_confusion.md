@@ -2,6 +2,7 @@
 name: semantic-confusion
 description: Cross-component semantic confusion testing for parser differentials, normalization mismatches, email and IDNA identity drift, overloaded fields, lifecycle state drift, internal redirects, protocol translation, and validator-to-sink inconsistencies
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Semantic Confusion
 
@@ -13,7 +14,7 @@ Typical chains cross a validator, router, proxy, framework, parser, filesystem, 
 
 - Run active differentials only against explicit authorized targets. Preserve destination allowlists and set request, rate, body, response, timeout, and retry ceilings.
 - Perform malformed framing, delayed-body, oversized-input, crash, or resource-exhaustion cases only in a restartable isolated lab with health monitoring.
-- Use synthetic canaries, reversible actions, non-secret protected resources, or a constant per-test callback identifier. Never place target-derived secrets in an OAST label/body.
+- Use synthetic canaries, reversible actions, non-secret protected resources, or a constant per-test marker. A callback goes only to a receiver the signed rules name, and never carries data from the target.
 - Change one representation axis at a time so the security-relevant disagreement remains attributable to a specific boundary.
 - Pair `browser_security` when the final consumer is a browser context, worker, cache, or navigation state machine.
 - Do not load this skill for pure ownership drift where every component resolves and interprets the name consistently; use `infrastructure_lifecycle` unless a representation, alias, identity, or resolution-result mismatch is present.
@@ -72,13 +73,13 @@ submitted or identity-provider address
   -> recipient or linked identity consumed by the final service
 ```
 
-- Cover recovery, magic links, invitations, registration uniqueness, email changes, and OAuth/OIDC account linking. Test case/accent-insensitive collations, Unicode normalization, IDNA U-label/A-label conversion, trailing dots, and provider canonicalization only when the observed stack supports them.
+- Cover recovery, magic links, invitations, registration uniqueness, email changes, and OAuth/OIDC account linking, only with the run's own accounts and mailboxes. Test case/accent-insensitive collations, Unicode normalization, IDNA U-label/A-label conversion, trailing dots, and provider canonicalization only when the observed stack supports them.
 - In black-box testing, report the observed equivalence and routing behavior. Do not name a specific collation, normalizer, or provider algorithm without source, configuration, or version evidence.
 - Determine whether two non-identical addresses can select the same protected principal while SMTP or an identity provider routes them to different owners. The address that receives authority must identify the same principal selected by the security check.
 - In recovery flows, compare the submitted address with the selected account's stored canonical address. A fuzzy lookup followed by delivery to the submitted value is high risk; an exact lookup plus delivery to the stored value is the primary negative control.
 - Use only an explicitly authorized attacker-controlled mailbox or test domain. Derive a bounded variant set from the deployed collation and canonicalizers rather than spraying external domains or the Unicode range.
 
-For a recovery, magic-link, or invitation finding, a generic success response is not proof. Demonstrate that the variant selects the protected principal, the issued authority reaches the controlled mailbox or identity, and redemption yields the protected principal's access. If delivery or redemption cannot be observed, keep the path `needs_follow_up`.
+For a recovery, magic-link, or invitation finding, a generic success response is not proof. Let the run's second account play the protected principal. Submit a variant of its address that is delivered to the first account's mailbox. Demonstrate that the variant selects the second account, the issued authority arrives in the first account's mailbox or identity, and redemption yields the second account's access. If delivery or redemption cannot be observed, keep the path `needs_follow_up`.
 
 ### Field and Type Overloading
 
@@ -170,7 +171,7 @@ Enumerate existing local gadgets only after the primitive is proven. Prefer gene
 4. **Locate late meaning changes** - Mark decodes, rewrites, fallback, internal dispatch, and sink parsing.
 5. **Build a focused matrix** - Exercise only transformations supported by the stack.
 6. **Isolate the disagreement** - Produce paired inputs that differ at one boundary and explain both interpretations.
-7. **Prove the primitive safely** - Use a synthetic protected canary, reversible marker, constant callback identifier, or no-op handler whose behavior and side effects are understood.
+7. **Prove the primitive safely** - Use a synthetic protected canary, reversible marker, or no-op handler whose behavior and side effects are understood.
 8. **Escalate by capability** - Track Read -> influence -> write -> dispatch -> execute transitions with evidence and prerequisites for every edge.
 9. **Cross-check versions/configurations** - Reproduce on a fixed version or hardened configuration when possible.
 

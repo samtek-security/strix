@@ -215,8 +215,8 @@ For each controller and method, identify:
 
 1. **Enumerate** — Fetch Swagger/OpenAPI, map all controllers, resolvers, and gateways
 2. **Guard audit** — Map decorator stack per method: which guards, pipes, interceptors are applied at each level
-3. **Matrix testing** — Test each endpoint across: unauth/user/admin × HTTP/WS/microservice
-4. **Validation probing** — Send extra fields, wrong types, nested objects, arrays to find pipe gaps
+3. **Matrix testing** — Test each endpoint across: unauth/user/admin × HTTP/WS/microservice; one that writes only on the run's own objects
+4. **Validation probing** — Send extra fields, wrong types, nested objects, arrays to find pipe gaps; to an endpoint that writes only for a record this run created
 5. **Transport parity** — Same operation via HTTP, WebSocket, and microservice transport
 6. **Module boundaries** — Check if providers from one module are accessible without proper imports
 7. **Serialization check** — Compare raw entity fields with API response fields

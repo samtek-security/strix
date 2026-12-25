@@ -114,7 +114,7 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
   payload in it stays there and runs for whoever includes it next
 
 **Upload Temp Names**
-- Include temporary upload files before relocation; race with scanners
+- Include a temporary file of the run's own upload before relocation, with at most 20 requests at once
 
 **Proc and Caches**
 - `/proc/self/environ` and framework-specific caches for readable secrets
@@ -150,7 +150,7 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - Verify symlink handling and path canonicalization prior to write
 - Impact to state, never to carry out: overwritten config/templates, webshells in served directories
 
-**Python extraction filters:** Determine the effective `filter` and `TarFile.extraction_filter` from the installed Python runtime, caller configuration, and matching documentation; verify patch/backport status against current advisories ([documentation](https://docs.python.org/3/library/tarfile.html#extraction-filters)). Filters do not eliminate link-handling bugs: test archive link ordering and post-extraction reads for outside-file disclosure or permission/timestamp changes, separately from content overwrite ([security advisory](https://mail.python.org/archives/list/security-announce@python.org/thread/EFJWGAZJA56AKSBR2WHMHQZO7RRLZPRH/)).
+**Python extraction filters:** Determine the effective `filter` and `TarFile.extraction_filter` from the installed Python runtime, caller configuration, and matching documentation; verify patch/backport status against current advisories ([documentation](https://docs.python.org/3/library/tarfile.html#extraction-filters)). Filters do not eliminate link-handling bugs: test archive link ordering and post-extraction reads for outside-file disclosure; a change of permissions or timestamps only on a file this run created, separately from content overwrite ([security advisory](https://mail.python.org/archives/list/security-announce@python.org/thread/EFJWGAZJA56AKSBR2WHMHQZO7RRLZPRH/)).
 
 ### File Write to Execution
 
