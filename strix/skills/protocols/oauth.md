@@ -145,7 +145,7 @@ Authorization servers must support PKCE, public clients must use it, and confide
 
 1. Demonstrate stolen authorization code or token via redirect manipulation or Referer leak
 2. Show account takeover or access to the second account's resources with attacker's OAuth session
-3. Prove CSRF: the run's second account completes login into the first account's linked session without consent UI bypass where applicable
+3. Prove CSRF: the run's second account is the victim and ends up signed in to, or linked with, the first account's session. Say whether a consent screen was shown
 4. Document exact validation gap (redirect binding, PKCE, state, audience)
 5. Provide full authorize → callback → token request chain with before/after evidence
 

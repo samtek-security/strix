@@ -25,7 +25,7 @@ auth requirement). This baseline is what every abuse case is compared against.
 tested. Undocumented-but-implied siblings are worth probing too (e.g. if
 `GET /users/{id}` exists, try `PUT`/`DELETE`/`PATCH` on the same path even when
 the spec omits them — specs routinely under-document write operations). Send a
-write only to a record this run created or one of its own signed accounts owns,
+write only to a record this run created or one of the run's own accounts owns,
 never to a foreign id found in a response. Without one, record the operation as
 not tested.
 
