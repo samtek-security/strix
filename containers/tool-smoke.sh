@@ -61,6 +61,27 @@ sqlmap -u "http://127.0.0.1:8099/?id=1" -p id --output-dir /tmp/page.out >/tmp/s
 kill "$page"
 if grep -q "GET /?id=1.*AND" /tmp/page.log && ! grep -q "Refused:" /tmp/sqlmap.log; then echo "ok    sqlmap sends a reading request"
 else echo "FAIL  sqlmap: $(tail -n1 /tmp/sqlmap.log)"; fail=1; fi
+# A redirect to an address that names an action is not followed.
+python3 /usr/local/lib/recon/sqlmap/smoke_pages.py >/tmp/pages.log 2>&1 & page=$!
+for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8098/ && break; sleep 0.5; done
+sqlmap -u "http://127.0.0.1:8098/old?id=1" -p id --output-dir /tmp/old.out >/tmp/sqlmap-old.log 2>&1
+sqlmap -u "http://127.0.0.1:8098/firewall?id=1" -p id --output-dir /tmp/firewall.out >/tmp/sqlmap-firewall.log 2>&1
+kill "$page"
+if grep -q "GET /old?id=1" /tmp/pages.log && grep -q "Refused:" /tmp/sqlmap-old.log && ! grep -q "GET /delete" /tmp/pages.log; then
+    echo "ok    sqlmap stops at a redirect to an action"
+else echo "FAIL  sqlmap: redirect, $(tail -n1 /tmp/sqlmap-old.log)"; fail=1; fi
+# Behind a firewall it goes on with its own tests: no probe, none rewritten, none with a comment.
+# The output still says that something blocked them.
+if grep -q "WAF/IPS identified" /tmp/sqlmap-firewall.log && grep -q "GET /firewall.*AND" /tmp/pages.log && \
+    grep -q "do not appear to be injectable" /tmp/sqlmap-firewall.log && grep -q "403 (Forbidden)" /tmp/sqlmap-firewall.log && ! grep -q "with tamper script" /tmp/sqlmap-firewall.log && \
+    ! grep -qi "xp_cmdshell\|GET /firewall.*\(%2F%2A\|/\*\|%23\|--\)" /tmp/pages.log; then
+    echo "ok    sqlmap does not rewrite its tests to pass a firewall"
+else echo "FAIL  sqlmap: firewall, $(tail -n1 /tmp/sqlmap-firewall.log)"; fail=1; fi
+for program in "-m extra.esperanto" extra/boundarycheck/boundarycheck.py thirdparty/identywaf/identYwaf.py; do
+    if (cd /usr/share/sqlmap && python3 $program http://127.0.0.1:9/ 2>&1) | grep -q "No module named\|No such file\|Refused:"; then
+        echo "ok    sqlmap: $program does not start"
+    else echo "FAIL  sqlmap: $program started"; fail=1; fi
+done
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
 check naabu naabu -version
