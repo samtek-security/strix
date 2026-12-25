@@ -84,7 +84,7 @@ check recon-browser recon-browser --version
 check trufflehog trufflehog --version
 check gitleaks gitleaks version
 check trivy trivy --version
-check wapiti wapiti --version
+if command -v wapiti >/dev/null 2>&1 || python3 -c "import wapitiCore" >/dev/null 2>&1; then echo "FAIL  wapiti: must not be installed, it submits every form (recon#5031)"; fail=1; else echo "ok    wapiti absent"; fi
 check opengrep opengrep --version
 check bandit bandit --version
 check jshint jshint --version
