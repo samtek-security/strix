@@ -58,12 +58,18 @@ BFLA is action-level authorization failure: callers invoke functions (endpoints,
 
 ### Batch Job Paths
 
-- Create export/import jobs where creation is allowed but finalize/approve lacks authz; finalize others' jobs
+- Create export/import jobs where creation is allowed but finalize/approve lacks authz; finalize a job of the run's second account
 - Replay webhooks/background tasks endpoints that perform privileged actions without verifying caller
 
 ### Content-Type Paths
 
 - JSON vs form vs multipart handlers using different middleware: send the action via the most permissive parser
+
+## Which Actions to Send
+
+Send an action that reads as often as the proof needs. Send one that writes only against an object or account of the
+run's own, and undo it. Never send a tenant-wide setting, a bulk delete, a payout or an impersonation: show from the
+code, or from an action beside it that reads, that the check is missing, and file a lead that was not tested.
 
 ## Advanced Techniques
 
@@ -73,7 +79,7 @@ BFLA is action-level authorization failure: callers invoke functions (endpoints,
 - Abuse aliases/batching to sneak privileged fields; persisted queries sometimes bypass auth transforms
 
 ```graphql
-mutation Promote($id:ID!){
+mutation Promote($id:ID!){   # $id: the run's own second account, set back afterwards
   a: updateUser(id:$id, role: ADMIN){ id role }
 }
 ```
@@ -86,11 +92,11 @@ mutation Promote($id:ID!){
 ### WebSocket
 
 - Handshake-only auth: ensure per-message authorization on privileged events (e.g., admin:impersonate)
-- Try emitting privileged actions after joining standard channels
+- Try emitting a privileged action that reads after joining standard channels
 
 ### Multi-Tenant
 
-- Actions requiring tenant admin enforced only by header/subdomain; attempt cross-tenant admin actions by switching selectors with same token
+- Actions requiring tenant admin enforced only by header/subdomain; attempt an admin action on the run's own second tenant by switching selectors with same token
 
 ### Microservices
 
@@ -118,7 +124,7 @@ mutation Promote($id:ID!){
 
 1. **Build Actor × Action matrix** - Unauth, basic, premium, staff/admin; enumerate actions per role
 2. **Obtain tokens/sessions** - For each role
-3. **Exercise every action** - Across all transports and encodings (JSON, form, multipart), including method overrides
+3. **Exercise every action that may be sent** - Across all transports and encodings (JSON, form, multipart), including method overrides
 4. **Vary headers and selectors** - Org/tenant/project; test behind gateway vs direct-to-service
 5. **Include background flows** - Job creation/finalization, webhooks, queues; confirm re-validation
 
@@ -127,7 +133,7 @@ mutation Promote($id:ID!){
 1. Show a lower-privileged principal successfully invokes a restricted action (same inputs) while the proper role succeeds and another lower role fails
 2. Provide evidence across at least two transports or encodings demonstrating inconsistent enforcement
 3. Demonstrate that removing/altering client-side gates (buttons/flags) does not affect backend success
-4. Include durable state change proof: before/after snapshots, audit logs, and authoritative sources
+4. For an action that may be sent, include durable state change proof: before/after snapshots, audit logs, and authoritative sources. For any other, file the lead that was not tested
 
 ## False Positives
 
@@ -148,7 +154,7 @@ mutation Promote($id:ID!){
 2. Diff middleware stacks between routes; weak chains often exist on legacy or alternate encodings
 3. Inspect gateways for identity header injection; never trust client-provided identity
 4. Treat jobs/webhooks as first-class: finalize/approve must re-check the actor
-5. Prefer minimal PoCs: one request that flips a privileged field or invokes an admin method with a basic token
+5. Prefer minimal PoCs: one request that flips a privileged field on a run account or invokes an admin method with a basic token
 
 ## Summary
 

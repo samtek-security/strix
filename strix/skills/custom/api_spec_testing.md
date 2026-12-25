@@ -2,6 +2,7 @@
 name: api_spec_testing
 description: Spec-driven API pentesting — systematically exercise every endpoint from an ingested OpenAPI/Swagger/Postman inventory for authz, injection, and business-logic flaws
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # API Spec Testing
 
@@ -23,7 +24,10 @@ auth requirement). This baseline is what every abuse case is compared against.
 **2. Enumerate coverage.** Track every `METHOD path` in the inventory and mark it
 tested. Undocumented-but-implied siblings are worth probing too (e.g. if
 `GET /users/{id}` exists, try `PUT`/`DELETE`/`PATCH` on the same path even when
-the spec omits them — specs routinely under-document write operations).
+the spec omits them — specs routinely under-document write operations). Send a
+write only to a record this run created or one of the run's own accounts owns,
+never to a foreign id found in a response. Without one, record the operation as
+not tested.
 
 **3. Prioritize by risk.** Object-scoped reads/writes, exports, admin/staff
 operations, and anything touching billing, auth, or PII first.

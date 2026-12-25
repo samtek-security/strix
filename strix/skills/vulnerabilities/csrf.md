@@ -59,6 +59,9 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 
 ## Key Vulnerabilities
 
+The victim is always the run's own second account, in the run's own browser. Never deliver a page to a real user, and
+undo each change.
+
 ### Navigation CSRF
 
 - Auto-submitting form to target origin; works when cookies are sent and no token/origin checks are enforced
@@ -87,7 +90,7 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 
 ### File and Action Endpoints
 
-- File upload/delete often lack token checks; forge multipart requests to modify storage
+- File upload/delete often lack token checks; forge a multipart request for a file the run uploaded
 - Admin actions exposed as simple POST links are frequently CSRFable
 
 ### GraphQL CSRF
@@ -150,7 +153,7 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 
 ## Chaining Attacks
 
-- CSRF + IDOR: force actions on other users' resources once references are known
+- CSRF + IDOR: force actions on the run's own resources once references are known
 - CSRF + Clickjacking: guide user interactions to bypass UI confirmations
 - CSRF + OAuth mix-up: bind victim sessions to unintended clients
 

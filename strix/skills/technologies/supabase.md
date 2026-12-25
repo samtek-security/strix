@@ -82,6 +82,10 @@ Security testing for Supabase applications. Focus on mis-scoped Row Level Securi
 
 ## Key Vulnerabilities
 
+**Every write below** goes only to a row of the run's own accounts. In a write, `<foreign_id>` is a row of the run's
+second account, never a customer's; put it back afterwards. Delete only a row the run created. Without two such accounts, record the write as not tested. This covers PATCH,
+DELETE, POST, mass assignment, RPC functions that write, and parallel writes.
+
 ### Row Level Security (RLS)
 
 Enable RLS on every non-public table; absence or "permit-all" policies → bulk exposure.
@@ -102,9 +106,10 @@ GET /rest/v1/<table>?org_id=eq.<other_org>
 GET /rest/v1/<table>?or=(org_id.eq.other,org_id.is.null)
 
 # Write-path
+# Always filter PATCH and DELETE by id: without a filter they change every row the policy lets through.
 PATCH /rest/v1/<table>?id=eq.<foreign_id>
-DELETE /rest/v1/<table>?id=eq.<foreign_id>
-POST /rest/v1/<table> with foreign owner_id
+DELETE /rest/v1/<table>?id=eq.<row the run created for its second account>
+POST /rest/v1/<table> with the second account's owner_id
 ```
 
 ### PostgREST & REST

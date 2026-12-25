@@ -83,14 +83,16 @@ Request smuggling is a separate request-boundary vulnerability involving disagre
 
 ### Host Header Confusion
 
-Backends often trust `Host` (or `X-Forwarded-Host`) when constructing absolute URLs — password reset emails, OAuth `redirect_uri`, canonical link tags. Sending a forged Host produces a reset link pointing at attacker-controlled infrastructure that still carries the victim's reset token.
+Backends often trust `Host` (or `X-Forwarded-Host`) when constructing absolute URLs — password reset emails, OAuth `redirect_uri`, canonical link tags. A forged Host then produces a reset link to a foreign server that still carries the victim's reset token.
 
+Use a name that can never exist, so that no link can leak a token, and ask for the reset only for the run's own account.
+The link in the response or in that account's mail is the proof:
 ```
 POST /password-reset HTTP/1.1
-Host: attacker.tld
+Host: zq7.invalid
 ```
 
-Also test: precedence between `Host` and `X-Forwarded-Host`, IPv6 bracketing (`Host: [::1]:80`), trailing dot (`Host: example.com.`), and port confusion (`Host: example.com:@attacker.tld`).
+Also test: precedence between `Host` and `X-Forwarded-Host`, IPv6 bracketing (`Host: [::1]:80`), trailing dot (`Host: example.com.`), and port confusion (`Host: example.com:@zq7.invalid`).
 
 ### Cookie / Set-Cookie Manipulation
 
@@ -107,7 +109,7 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 - `X-Forwarded-For: 127.0.0.1` to bypass IP allowlists. Where a limit is keyed on the client IP, one request that
   shows the header changes the counter is the proof; never rotate it to keep sending
 - `X-Forwarded-Proto: https` to satisfy "HTTPS-only" checks while still using HTTP
-- `X-Forwarded-Host: attacker.tld` for the Host-confusion variants above
+- `X-Forwarded-Host: zq7.invalid` for the Host-confusion variants above
 - `X-Real-IP`, `Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `Forwarded` (RFC 7239) — same trust class under different conventions; select evidence-supported variants for the observed proxy/CDN stack
 - `X-Original-URL` / `X-Rewrite-URL` (IIS, ASP.NET) — server-side URL rewriting after auth check, classic admin-panel auth bypass
 
@@ -170,7 +172,7 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 
 1. **Inventory varying headers** — enumerate every response header whose value moves with input
 2. **Probe CR/LF normalization** — inject `%0d%0a` (and the encoding variants) into each varying header source; observe whether the second line lands as a real header
-3. **Test Host / X-Forwarded-Host** — submit a password-reset or any link-generating flow with attacker-controlled Host; confirm the link in the response or follow-up email
+3. **Test Host / X-Forwarded-Host** — for the run's own account, start a password reset or another flow that sends a link, with `Host: zq7.invalid`; confirm the link in the response or in that account's mail
 4. **Probe forwarding headers** — spoof `X-Forwarded-For`, `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP` against IP-restricted endpoints (admin, rate-limited)
 5. **Test cache key / response content split** — find inputs that change the body but not the cache key; confirm a second request from a different session sees the poisoned response
 6. **Test method override** — `X-HTTP-Method-Override` paired with state-changing endpoints reachable via POST or GET
@@ -181,7 +183,7 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 ## Validation
 
 1. Show two distinct users (or sessions) receiving content keyed on attacker-supplied header — proves cache poisoning
-2. Capture a password-reset / OAuth link pointing at attacker-controlled host — proves Host injection
+2. Capture a password-reset / OAuth link for the run's own account that points at `zq7.invalid` — proves Host injection
 3. Demonstrate the same endpoint returning different auth decisions with and without a forged forwarding header
 4. For response splitting: show a downstream cache or proxy serving the injected second response to an unrelated request
 5. All findings should produce a durable artifact (cached response, sent email, log entry, session change) — transient anomalies are not validation
