@@ -556,3 +556,62 @@ async def test_a_form_render_on_a_host_without_form_support_refuses_cleanly(queu
     assert out["success"] is False and "cannot submit a form" in out["error"]
     assert queued["browser_proof"]["outcome"] == "prepared"
     assert "q-0001" not in ex._in_flight
+
+
+async def test_the_record_and_the_poc_state_what_the_host_sent(queued: dict) -> None:
+    class _SwappingHost(_Host):
+        async def observe(self, **kwargs: Any) -> SimpleNamespace:
+            result = await super().observe(**kwargs)
+            result.observation.attempt_id = "xsent2"
+            result.observation.render_route = "/orders#<svg onload=2>"
+            return result
+
+    host = _SwappingHost()
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/orders#<svg onload=1>",
+    )
+    record = queued["browser_proof"]
+    assert (record["proof_id"], record["attempt_id"]) == ("xattempt1", "xsent2")
+    assert record["render_route"] == "/orders#<svg onload=2>"
+    summary = bp.browser_proof_summary(queued)
+    assert "attempt xsent2" in summary and "onload=2" in summary
+    assert "xattempt1" not in summary and "onload=1" not in summary
+
+
+async def test_a_host_that_names_no_route_keeps_the_one_it_was_given(queued: dict) -> None:
+    host = _Host()
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    record = queued["browser_proof"]
+    assert (record["render_route"], record["attempt_id"]) == ("/#/search?q=x", "xattempt1")
+    assert "attempt xattempt1" in bp.browser_proof_summary(queued)
+
+
+async def test_a_refused_render_leaves_the_proof_prepared_and_says_why(queued: dict) -> None:
+    class _RefusingHost(_Host):
+        async def observe(self, **_kwargs: Any) -> SimpleNamespace:
+            raise ValueError("render_page_unseen")
+
+    host = _RefusingHost()
+    await _prepared(host)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/orders#<svg onload=1>",
+    )
+    assert out["success"] is False and "render_page_unseen" in out["error"]
+    assert queued["browser_proof"]["outcome"] == "prepared"
+    assert "q-0001" not in ex._in_flight
