@@ -4,7 +4,8 @@ streak cap allows; a non-refused turn resets that streak. A second, lifetime cou
 resets, so an alternating refuse/succeed pattern - which never strings several in a row -
 still stops for good once it crosses its own, larger cap. Either cap stops the agent the
 same way. A billed gateway refusal is never replayed and still parks a sub-agent for its
-parent. Any other model failure keeps its old path."""
+parent. An answer that a policy withheld is skipped like a refusal, within the same caps, and
+counted apart. Any other model failure keeps its old path."""
 
 from __future__ import annotations
 
@@ -687,14 +688,19 @@ async def test_refusal_counts_survive_a_snapshot_round_trip() -> None:
     coordinator = await _graph()
     await coordinator.record_provider_refusal("child")
     await coordinator.record_provider_refusal("child")
+    await coordinator.reset_provider_refusal_streak("child")
+    assert await coordinator.record_provider_refusal("child", withheld=True) == (1, 3)
+    assert await coordinator.record_provider_refusal("child", withheld=True) == (2, 4)
 
     snap = await coordinator.snapshot()
     restored = AgentCoordinator()
     await restored.restore(snap)
 
     assert snap["provider_refusals"] == {"child": 2}
+    assert snap["withheld_answers"] == {"child": 2}
     assert snap["provider_refusal_streak"] == {"child": 2}
     assert restored.provider_refusals == {"child": 2}
+    assert restored.withheld_answers == {"child": 2}
     assert restored.provider_refusal_streak == {"child": 2}
 
 
@@ -748,4 +754,68 @@ async def test_a_child_refused_by_a_gateway_parks_without_a_replay(
     await _resume(coordinator)
     assert await asyncio.wait_for(cycle, 5) is done
     assert len(sent) == 2
+    session.close()
+
+
+@pytest.mark.parametrize("agent_id", ["root", "child"])
+async def test_an_agent_skips_a_withheld_answer_and_carries_on(
+    agent_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = SQLiteSession(agent_id, tmp_path / "agents.db")
+    await session.add_items(_OPENING + _PROGRESS)
+    done = _Stream(None)
+    sent = _streams(monkeypatch, _Stream(execution.WithheldAnswerError("answer withheld")), done)
+
+    assert await _cycle(coordinator, agent_id, session) is done
+
+    assert len(sent) == 2
+    assert coordinator.withheld_answers == {agent_id: 1}
+    assert coordinator.provider_refusals == {}
+    assert agent_id not in coordinator.errors
+    note = (await session.get_items())[-1]
+    assert "withheld by policy" in note["content"]
+    assert "request" not in note["content"], "the note must not suggest another wording"
+    session.close()
+
+
+async def test_withheld_answers_in_a_row_stop_the_agent_with_their_own_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    child = await _child_session(tmp_path, coordinator)
+    root = SQLiteSession("root", tmp_path / "agents.db")
+    await root.add_items(_OPENING)
+    sent = _streams(monkeypatch, _Stream(execution.WithheldAnswerError("answer withheld")))
+
+    # Both end as they do on a refusal: no error leaves the loop, so the scan still reports.
+    assert await _cycle(coordinator, "child", child) is None
+    assert await _cycle(coordinator, "root", root) is None
+
+    cap = execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    assert len(sent) == 2 * cap
+    assert coordinator.statuses["root"] == "failed"
+    assert coordinator.statuses["child"] == "stopped"
+    for agent_id in ("root", "child"):
+        assert coordinator.errors[agent_id].startswith(execution.ANSWER_WITHHELD_ERROR_PREFIX)
+    assert await execution._refused_for_good(coordinator, "child")
+    assert f"({cap} withheld)" in _notices(coordinator)[0]["content"]
+    root.close()
+    child.close()
+
+
+async def test_refusals_and_withheld_answers_share_one_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    refused = _Stream(execution.ProviderRefusalError("refused"))
+    withheld = _Stream(execution.WithheldAnswerError("answer withheld"))
+    sent = _streams(monkeypatch, refused, withheld, refused, withheld, _Stream(None))
+
+    assert await _cycle(coordinator, "child", session) is None
+
+    assert len(sent) == execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    assert coordinator.provider_refusals == {"child": 2}
+    assert coordinator.withheld_answers == {"child": 2}
     session.close()

@@ -128,7 +128,10 @@ class AgentCoordinator:
         # included); never reset, so a report built from it matches what the model
         # gateway itself counted. recon_engine.activities reads this snapshot key.
         self.provider_refusals: dict[str, int] = {}
-        # The same turns, but only since this agent's last non-refused one; cleared by
+        # Answers a policy withheld, per agent, counted like the refusals above but apart
+        # from them: the provider did not refuse those turns.
+        self.withheld_answers: dict[str, int] = {}
+        # Both kinds together, but only since this agent's last non-refused turn; cleared by
         # reset_provider_refusal_streak. An agent refused on, say, every other turn
         # never strings several in a row, yet still bills a refused call every time,
         # which is what the lifetime count above is for.
@@ -815,8 +818,11 @@ class AgentCoordinator:
         await self._maybe_snapshot()
         return count
 
-    async def record_provider_refusal(self, agent_id: str) -> tuple[int, int]:
-        """Count a model turn the provider refused; return (streak, lifetime total).
+    async def record_provider_refusal(
+        self, agent_id: str, *, withheld: bool = False
+    ) -> tuple[int, int]:
+        """Count a model turn the provider refused, or whose answer was withheld; return
+        (streak, lifetime total) over both kinds.
 
         Both go up together; only the streak is ever cleared
         (``reset_provider_refusal_streak``), by a turn the provider did not refuse.
@@ -827,8 +833,9 @@ class AgentCoordinator:
         async with self._lock:
             streak = self.provider_refusal_streak.get(agent_id, 0) + 1
             self.provider_refusal_streak[agent_id] = streak
-            total = self.provider_refusals.get(agent_id, 0) + 1
-            self.provider_refusals[agent_id] = total
+            counts = self.withheld_answers if withheld else self.provider_refusals
+            counts[agent_id] = counts.get(agent_id, 0) + 1
+            total = self.provider_refusals.get(agent_id, 0) + self.withheld_answers.get(agent_id, 0)
         await self._maybe_snapshot()
         return streak, total
 
@@ -1632,6 +1639,7 @@ class AgentCoordinator:
             "turn_retries": self.turn_retries.counts(),
             "turn_stalls": dict(self.turn_retries.stalls),
             "provider_refusals": dict(self.provider_refusals),
+            "withheld_answers": dict(self.withheld_answers),
             "provider_refusal_streak": dict(self.provider_refusal_streak),
             "held_retries": cast(
                 "dict[str, Any]", redaction.redact_structure(dict(self.turn_retries.held))
@@ -1678,6 +1686,11 @@ class AgentCoordinator:
             self.provider_refusals = {
                 str(aid): n
                 for aid, n in snap.get("provider_refusals", {}).items()
+                if isinstance(n, int)
+            }
+            self.withheld_answers = {
+                str(aid): n
+                for aid, n in snap.get("withheld_answers", {}).items()
                 if isinstance(n, int)
             }
             self.provider_refusal_streak = {

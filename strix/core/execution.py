@@ -129,6 +129,12 @@ class GatewayRefusalError(ProviderRefusalError):
     refusal still applies."""
 
 
+class WithheldAnswerError(ProviderRefusalError):
+    """The model answered, and a policy in front of it withheld the answer. The agent skips the
+    step as it does a refused one, within the same limits. The message is stored as the agent's
+    error, which other agents can read, so it must not say what the policy objected to."""
+
+
 def _structured_provider_refusal(result: Any) -> str | None:
     for item in getattr(result, "new_items", ()) or ():
         raw_item = getattr(item, "raw_item", None)
@@ -147,6 +153,7 @@ def _structured_provider_refusal(result: Any) -> str | None:
 _USAGE_POLICY_MARKERS = ("invalid_prompt", "usage policy")
 # Errors tagged so the engine can count a refusal apart from other agent failures.
 PROVIDER_REFUSAL_ERROR_PREFIX = "provider_refusal: "
+ANSWER_WITHHELD_ERROR_PREFIX = "answer_withheld: "
 
 
 def _provider_refusal(exc: BaseException) -> str | None:
@@ -189,10 +196,15 @@ _REFUSAL_SKIP_NOTE = (
     "be sent again as it was. Move on to a different page or task; come back to this one "
     "only with a materially different request."
 )
+_WITHHELD_SKIP_NOTE = (
+    "[Step withheld] The answer to your last step was withheld by policy. That step is now "
+    "recorded as withheld ({count}/{cap} refused or withheld in a row) and will not be sent "
+    "again. Move on to a different page or task."
+)
 
 
 async def _refusal_skip_input(
-    *, session: Session | None, count: int, cap: int
+    *, session: Session | None, count: int, cap: int, note: str = _REFUSAL_SKIP_NOTE
 ) -> list[dict[str, str]] | None:
     """Input for the turn right after a refusal: the same session, a plain, fixed note in
     place of the dropped refusal, telling the agent the step is recorded and to move on.
@@ -208,7 +220,7 @@ async def _refusal_skip_input(
     """
     if session is None:
         return None
-    item = {"role": "user", "content": _REFUSAL_SKIP_NOTE.format(count=count, cap=cap)}
+    item = {"role": "user", "content": note.format(count=count, cap=cap)}
     await session.add_items([cast("TResponseInputItem", item)])
     return []
 
@@ -256,7 +268,9 @@ async def _refused_for_good(coordinator: AgentCoordinator, agent_id: str) -> boo
     async with coordinator._lock:
         error = coordinator.errors.get(agent_id) or ""
         status = coordinator.statuses.get(agent_id)
-    return status in TERMINAL_STATUSES and error.startswith(PROVIDER_REFUSAL_ERROR_PREFIX)
+    return status in TERMINAL_STATUSES and error.startswith(
+        (PROVIDER_REFUSAL_ERROR_PREFIX, ANSWER_WITHHELD_ERROR_PREFIX)
+    )
 
 
 async def _park_after_refusal(coordinator: AgentCoordinator, agent_id: str) -> bool:
@@ -1797,11 +1811,15 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     input_data = []
                     continue
             refusal = _provider_refusal(exc)
+            withheld = isinstance(exc, WithheldAnswerError)
             if refusal is not None:
-                streak, total = await coordinator.record_provider_refusal(agent_id)
+                streak, total = await coordinator.record_provider_refusal(
+                    agent_id, withheld=withheld
+                )
                 logger.warning(
-                    "agent %s refused by the model provider (%d in a row, %d this run): %s",
+                    "agent %s: turn %s (%d in a row, %d this run): %s",
                     agent_id,
+                    "withheld by policy" if withheld else "refused by the model provider",
                     streak,
                     total,
                     refusal,
@@ -1835,6 +1853,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             session=session,
                             count=streak,
                             cap=_MAX_CONSECUTIVE_PROVIDER_REFUSALS,
+                            note=_WITHHELD_SKIP_NOTE if withheld else _REFUSAL_SKIP_NOTE,
                         )
                     except Exception:
                         # Can't trust what the next turn would see without this -
@@ -1890,10 +1909,11 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 # work from the handoff. The root keeps its old failure: nothing above it
                 # can take the scan over.
                 is_child = context.get("parent_id") is not None
+                prefix = ANSWER_WITHHELD_ERROR_PREFIX if withheld else PROVIDER_REFUSAL_ERROR_PREFIX
                 await coordinator.set_status(
                     agent_id,
                     "stopped" if is_child else "failed",
-                    error=f"{PROVIDER_REFUSAL_ERROR_PREFIX}{request_log.failure_text(exc)}",
+                    error=f"{prefix}{request_log.failure_text(exc)}",
                 )
                 if is_child:
                     await _notify_parent_of_refusal(coordinator, agent_id, parked=False)
@@ -2064,16 +2084,16 @@ _TERMINAL_NOTICE = {
 
 
 _REFUSAL_PARKED_NOTICE = (
-    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) this "
-    "run (lifetime cap {cap}). It is parked with its conversation intact and will stop on "
+    "[Agent refused] {turns} this run (lifetime cap {cap}). "
+    "It is parked with its conversation intact and will stop on "
     "its own in {timeout} minutes. Resume it by messaging it with send_message_to_agent; "
     "it keeps its history, so it may be refused again. Or reassign the work: stop_agent "
     'it, then create_agent with continues_from="{agent_id}" to start a replacement from '
     "the handoff below."
 )
 _REFUSAL_STOPPED_NOTICE = (
-    "[Agent refused] The model provider refused {name} ({agent_id}) {count} time(s) this "
-    "run and it has stopped for good. It will not send a completion report. To continue "
+    "[Agent refused] {turns} this run "
+    "and it has stopped for good. It will not send a completion report. To continue "
     'its work, create_agent with continues_from="{agent_id}" to start a replacement '
     "from the handoff below."
 )
@@ -2086,16 +2106,23 @@ async def _notify_parent_of_refusal(
     async with coordinator._lock:
         parent = coordinator.parent_of.get(agent_id)
         name = coordinator.names.get(agent_id, agent_id)
-        count = coordinator.provider_refusals.get(agent_id, 0)
+        refused = coordinator.provider_refusals.get(agent_id, 0)
+        withheld = coordinator.withheld_answers.get(agent_id, 0)
     if parent is None:
         return
     if not parked and not await coordinator.claim_parent_notice(agent_id):
         return
+    if withheld:
+        turns = (
+            f"{refused + withheld} turn(s) of {name} ({agent_id}) were refused by the model "
+            f"provider or withheld by policy ({withheld} withheld)"
+        )
+    else:
+        turns = f"The model provider refused {name} ({agent_id}) {refused} time(s)"
     template = _REFUSAL_PARKED_NOTICE if parked else _REFUSAL_STOPPED_NOTICE
     text = template.format(
-        name=name,
+        turns=turns,
         agent_id=agent_id,
-        count=count,
         cap=_MAX_LIFETIME_PROVIDER_REFUSALS,
         timeout=int(_REFUSAL_PARK_TIMEOUT_S // 60),
     )
