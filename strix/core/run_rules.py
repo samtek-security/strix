@@ -42,6 +42,12 @@ def run_rules_from(scan_config: dict[str, Any]) -> str | None:
     return rules
 
 
+def refuse_dropped_rules(rules: str | None, run_record: dict[str, Any]) -> None:
+    """A run whose agents had signed rules may resume with newer ones, never without any."""
+    if rules is None and run_record.get("agent_rules"):
+        raise RunRulesError("This run had signed rules and now has none, so no agent was started.")
+
+
 def with_rules(instructions: str, rules: str | None) -> str:
     return instructions if rules is None else f"{instructions}\n\n{_block(rules)}"
 

@@ -73,7 +73,7 @@ from strix.core.interception import (
 )
 from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
-from strix.core.run_rules import RUN_RULES_KEY, run_rules_from
+from strix.core.run_rules import RUN_RULES_KEY, refuse_dropped_rules, run_rules_from
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
 from strix.core.tiers import (
@@ -86,6 +86,7 @@ from strix.core.tiers import (
 )
 from strix.llm import model_http, redaction
 from strix.report.state import get_global_report_state
+from strix.report.writer import read_run_record
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import set_scan_id, setup_scan_logging
@@ -638,6 +639,7 @@ async def _run_scan(
         scan_id = f"scan-{uuid.uuid4().hex[:8]}"
 
     run_dir = run_dir_for(scan_id)
+    refuse_dropped_rules(run_rules, read_run_record(run_dir))
     run_dir.mkdir(parents=True, exist_ok=True)
     state_dir = runtime_state_dir(run_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
