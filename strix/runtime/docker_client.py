@@ -665,7 +665,8 @@ class ProofBrowser:
     # False from the moment a replacement is asked for until the new container is up. An old one
     # that could not be removed stays known for teardown and is never rendered in again.
     ready: bool = False
-    # What replaced containers' refusal listeners had recorded; each record dies with its container.
+    # What replaced containers' refusal listeners had recorded, marked short: what one is refused
+    # after its last read is in no record.
     replaced_refusals: bytes = b""
 
 
@@ -935,21 +936,21 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         if proof is None:
             raise RuntimeError("this session has no proof browser to replace")
         was_ready, proof.ready = proof.ready, False
-        old = proof.container
+        old, earlier = proof.container, proof.replaced_refusals
         # Read once: a replacement asked for again after a failed one has this record already.
         if was_ready:
+            proof.replaced_refusals += b'{"incomplete": true}\n'
             try:
                 proof.replaced_refusals += await asyncio.wait_for(
                     asyncio.to_thread(_refusal_record, old), timeout=5
                 )
             except asyncio.CancelledError:
-                proof.ready = True  # its record is still there, and unread
+                proof.ready, proof.replaced_refusals = True, earlier  # its record is still there
                 raise
             except Exception as exc:  # noqa: BLE001 - the old browser still has to go
                 logger.warning(
                     "the replaced proof browser's refusals are lost: %s", type(exc).__name__
                 )
-                proof.replaced_refusals += b'{"incomplete": true}\n'
         if old is not None:
             with contextlib.suppress(docker_errors.NotFound):
                 await asyncio.to_thread(old.remove, force=True)
@@ -975,9 +976,16 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
         if not container_id:
             return b""
-        container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
-        records = await asyncio.to_thread(_refusal_record, container)
         proof = self.recon_proof
+        try:
+            container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
+            records = await asyncio.to_thread(_refusal_record, container)
+        except Exception as exc:
+            if proof is None or not proof.replaced_refusals:
+                raise
+            # A replaced browser's record is kept nowhere else, so it is not lost with this read.
+            logger.warning("agent browser refusals not read: %s", type(exc).__name__)
+            records = b'{"pod_read_incomplete": true}\n'
         if proof is None:
             return records
         records = proof.replaced_refusals + records
