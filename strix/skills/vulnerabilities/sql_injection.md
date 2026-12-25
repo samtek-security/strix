@@ -103,10 +103,16 @@ SQLi remains one of the most durable and impactful vulnerability classes. Modern
 
 ### Write Primitives
 
-- Auth bypass: inject OR-based tautologies or subselects into login checks
-- Privilege changes: update role/plan/feature flags when UPDATE is injectable
-- File write: `INTO OUTFILE`/`DUMPFILE`, `COPY TO`, `xp_cmdshell` redirection
-- Job/proc abuse: schedule tasks or create procedures/functions when permissions allow
+An injected `UPDATE` or `DELETE` can change every row of a table. Show the flaw without using it:
+
+- Auth bypass: an OR condition only at a sign-in address the signed rules name
+- Injectable write: on a record this run created itself, one text field that is stored, `zq7'zq7` against
+  `zq7''zq7`. Never the field that picks the record. No quote at the end of the value, no `AND`, `OR`, comment
+  or second statement. Not on SQL Server, Oracle or a database you do not know
+- One quote fails and two work: a lead. Both fail: not tested, not safe
+- Privileges and file access: read them (`current_user`, grants, `secure_file_priv`), never write a file, a
+  role, a job or a procedure. State what the privilege would allow
+- Without a record of the run's own, file a lead that was not tested, with the reason
 
 ### ORM and Query Builders
 
@@ -155,7 +161,7 @@ SQLi remains one of the most durable and impactful vulnerability classes. Modern
 
 1. Show a reliable oracle (error/boolean/time/OAST) and prove control by toggling predicates
 2. Extract verifiable metadata (version, current user, database name) using the established channel
-3. Retrieve or modify a non-trivial target (table rows, role flag) within legal scope
+3. Read a non-trivial target (a few table rows, a role flag) within the signed scope, and never modify one
 4. Provide reproducible requests that differ only in the injected fragment
 5. Where applicable, demonstrate defense-in-depth bypass (WAF on, still exploitable via variant)
 

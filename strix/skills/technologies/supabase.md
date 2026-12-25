@@ -102,6 +102,8 @@ GET /rest/v1/<table>?org_id=eq.<other_org>
 GET /rest/v1/<table>?or=(org_id.eq.other,org_id.is.null)
 
 # Write-path
+# <foreign_id> is a row of the run's own second account, never a customer's row.
+# Always filter by id: without a filter these change every row the policy lets through.
 PATCH /rest/v1/<table>?id=eq.<foreign_id>
 DELETE /rest/v1/<table>?id=eq.<foreign_id>
 POST /rest/v1/<table> with foreign owner_id
