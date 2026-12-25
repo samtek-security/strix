@@ -55,7 +55,12 @@ def _network(name: str, labels: dict[str, str], events: list[str]) -> MagicMock:
 
 
 def _start(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, *, capture: str = "1", switch: str = "1"
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    *,
+    capture: str = "1",
+    switch: str = "1",
+    listeners: tuple[int, bytes | None] = (0, b"10.1.0.2 10.2.0.2\n"),
 ) -> tuple[MagicMock, list[str], list[Any]]:
     """The backend up to the agent, on a fake daemon: the daemon, the events, the agent's client."""
     for name, body in (
@@ -94,7 +99,17 @@ def _start(
         remove=lambda **_k: None,
     )
     gateway = MagicMock()
-    gateway.exec_run.return_value = (0, b"CLOSED")
+    gateway.attrs = {
+        "NetworkSettings": {
+            "Networks": {
+                AGENT_NET: {"IPAddress": "10.1.0.2"},
+                PROOF_NET: {"IPAddress": "10.2.0.2"},
+            }
+        }
+    }
+    gateway.exec_run.side_effect = lambda command, **_k: (
+        listeners if command == ["cat", "/ca/recon-proof-listener"] else (0, b"CLOSED")
+    )
     gateway.start.side_effect = lambda: events.append("start gateway")
     gateway.remove.side_effect = lambda **_k: events.append("remove gateway")
     dc.containers.create.return_value = dc.containers.run.return_value = gateway
@@ -174,13 +189,37 @@ def test_the_gateway_is_on_both_private_networks_before_it_starts(
 def test_nothing_changes_until_it_is_switched_on_beside_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capture: str, switch: str
 ) -> None:
-    dc, _events, clients = _start(monkeypatch, tmp_path, capture=capture, switch=switch)
+    dc, _events, clients = _start(
+        monkeypatch, tmp_path, capture=capture, switch=switch, listeners=(1, None)
+    )
     with pytest.raises(_StopAtAgentError):
         _run(tmp_path)
     assert [c.args[0] for c in dc.networks.create.call_args_list] == [AGENT_NET]
     dc.containers.create.assert_not_called()
     assert "RECON_PROOF_LISTENER" not in dc.containers.run.call_args.kwargs["environment"]
     assert not hasattr(clients[0], "recon_proof")
+
+
+@pytest.mark.parametrize(
+    "listeners",
+    [
+        (1, None),  # an older image writes no report
+        (0, b""),
+        (0, None),
+        (0, b"10.2.0.2 10.1.0.2\n"),  # the agent reaches the proof listener
+        (0, b"10.1.0.2 10.1.0.2\n"),
+        (0, b"10.1.0.2\n"),
+        (0, b"10.1.0.3 10.2.0.2\n"),  # left by another gateway
+    ],
+)
+def test_no_agent_starts_unless_the_gateway_reports_the_proof_listener_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, listeners: tuple[int, bytes | None]
+) -> None:
+    _dc, events, clients = _start(monkeypatch, tmp_path, listeners=listeners)
+    with pytest.raises(RuntimeError, match="gateway image built from the same release"):
+        _run(tmp_path)
+    assert not clients
+    assert {"remove gateway", f"remove {AGENT_NET}", f"remove {PROOF_NET}"} <= set(events)
 
 
 def test_a_gateway_that_cannot_join_the_proof_network_never_starts(

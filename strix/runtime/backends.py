@@ -97,6 +97,7 @@ _GATEWAY_PROXY_PORT = 8888
 # capture_receipt.PROOF_PORT), and the gateway's name on the network it shares with that browser.
 _PROOF_PORT = 8911
 _PROOF_GATEWAY = "recon-proof-gateway"
+_PROOF_LISTENER_REPORT = "/ca/recon-proof-listener"
 
 
 def _spec_changed() -> NoReturn:
@@ -566,6 +567,22 @@ def _create_internal_network(
     return net
 
 
+def _require_proof_listener(gw: Any, internal_net: Any, proof_net: Any) -> None:
+    """Refuse a gateway that does not report its proof listener on the proof browser's network and
+    all others on the agent's. An older image may open that listener where the agent reaches it, or
+    the agent's proxy where only the proof browser does, and still turn ready."""
+    gw.reload()
+    joined = gw.attrs["NetworkSettings"]["Networks"]
+    expected = [joined[net.name]["IPAddress"] for net in (internal_net, proof_net)]
+    code, report = gw.exec_run(["cat", _PROOF_LISTENER_REPORT])
+    if code != 0 or (report or b"").decode("ascii", "replace").split() != expected:
+        raise RuntimeError(
+            "the egress gateway does not report that the proof browser's listener is apart from "
+            "the agent's; refusing to start either (fail-closed). RECON_PROOF_BROWSER=1 needs a "
+            "gateway image built from the same release: rebuild it (make gateway-image)"
+        )
+
+
 async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary checks precede allocation.
     *,
     image: str,
@@ -890,6 +907,13 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         raise RuntimeError(
             f"egress gateway {gw_name} not ready; refusing to start the agent (fail-closed)"
         )
+
+    if proof_net is not None:
+        try:
+            _require_proof_listener(gw, internal_net, proof_net)
+        except BaseException:
+            _cleanup_boundary(gw)
+            raise
 
     try:
         token_readable = _gateway_can_read_token(gw, token_mount)
