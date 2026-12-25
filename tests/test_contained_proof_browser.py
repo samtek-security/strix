@@ -12,6 +12,7 @@ import base64
 import json
 import sys
 import threading
+import time
 import types
 from types import SimpleNamespace
 from typing import Any
@@ -179,6 +180,7 @@ def test_the_gateway_is_on_both_private_networks_before_it_starts(
     [client] = clients
     assert client.recon_network == AGENT_NET
     assert client.recon_proof.network.name == PROOF_NET
+    assert client.recon_proof.image == "agent:1"
     upstream = "http://recon-proof-gateway:8911"
     assert client.recon_proof.environment == {"RECON_EGRESS_UPSTREAM": upstream}
     assert "PROXY recon-proof-gateway:8911" in _proxy_script(client.recon_proof.policy)
@@ -344,6 +346,36 @@ def test_a_cancelled_start_is_over_before_the_teardown_begins(
 
     asyncio.run(cancel_twice())
     assert events[-2:] == ["start proof browser", "teardown"]
+
+
+def test_a_cancelled_start_that_never_ends_does_not_hold_up_the_teardown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _dc, events, _clients = _start(monkeypatch, tmp_path)
+    monkeypatch.setattr(backends, "_CANCELLED_WAIT_S", 0.3)
+    starting, removed = threading.Event(), threading.Event()
+
+    def start() -> None:
+        starting.set()
+        removed.wait(10)  # as a command Docker accepted and never answered
+        events.append("start ended")
+        raise RuntimeError("its container is gone")
+
+    _with_agent(monkeypatch, events, start)
+
+    async def cancelled() -> None:
+        run = asyncio.create_task(_backend(tmp_path))
+        await asyncio.to_thread(starting.wait, 10)
+        began = time.monotonic()
+        while not run.done():  # each further cancel must not start the wait again
+            run.cancel()
+            await asyncio.wait({run}, timeout=0.1)
+            assert time.monotonic() - began < 5
+        assert run.cancelled()
+        assert events[-1] == "teardown"
+        removed.set()
+
+    asyncio.run(cancelled())
 
 
 def test_a_crashed_workers_proof_network_is_reaped_with_the_rest() -> None:
