@@ -89,7 +89,7 @@ run: each one takes room in a cache that others share. Never poison an address r
 
 Backends often trust `Host` (or `X-Forwarded-Host`) when constructing absolute URLs — password reset emails, OAuth `redirect_uri`, canonical link tags. A forged Host then produces a reset link to a foreign server that still carries the victim's reset token.
 
-Use a name that can never exist, so that no link can leak a token, and ask for the reset only for the run's own account.
+Use a name that can never exist, so that no link can leak a token. Ask for the reset once, and only for the run's own account: it sends mail and may use up an earlier link.
 The link in the response or in that account's mail is the proof:
 ```
 POST /password-reset HTTP/1.1
