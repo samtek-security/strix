@@ -60,9 +60,12 @@ class _Gateway:
 
     _is_gateway_capture = True
 
-    def __init__(self, *, verified: bool = True, fetchable: bool = True) -> None:
+    def __init__(
+        self, *, verified: bool = True, fetchable: bool = True, request: str = _CAPTURE_REQUEST
+    ) -> None:
         self.verified = verified
         self.fetchable = fetchable
+        self.request = request
 
     async def capture_exists(self, request_id: str) -> bool:
         return request_id == _ID
@@ -72,7 +75,7 @@ class _Gateway:
         if not self.fetchable:
             raise RuntimeError("capture unavailable")
         return SimpleNamespace(
-            request=SimpleNamespace(raw=_CAPTURE_REQUEST),
+            request=SimpleNamespace(raw=self.request),
             response=SimpleNamespace(raw="HTTP/1.1 200 OK\r\n\r\nusers"),
             integrity_sha256=_SHA,
             captured_at="2026-11-30T10:00:00Z",
@@ -405,6 +408,176 @@ async def test_the_host_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
     )
     assert claim["request_digests"]["capture_id"] == _ID
     assert threads and threads[0] != loop_thread
+
+
+_SENT = "GET /parts/list?bin=7%27+OR+1%3D1--&sort=name HTTP/1.1\r\nHost: depot.example\r\n\r\n"
+_QUERY = "bin=7%27+OR+1%3D1--&sort=name"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "method"),
+    [
+        ("/parts/list", "GET"),
+        ("/parts/list", "get"),
+        ("GET /parts/list", None),
+        ("GET /parts/list", "GET"),
+        ("https://depot.example/parts/list", "GET"),
+        ("https://Depot.example:443/parts/list", "GET"),
+        ("GET https://depot.example/parts/list", "GET"),
+    ],
+)
+async def test_a_query_the_agent_left_out_comes_from_the_cited_capture(
+    endpoint: str,
+    method: str | None,
+    host: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out, rs = await _promote(
+        _Gateway(request=_SENT), tmp_path, monkeypatch, endpoint=endpoint, method=method
+    )
+    assert out["verdict"] == "exploited", out
+    assert host == [f"{endpoint}?{_QUERY}"]
+    assert rs.vulnerability_reports[0]["endpoint"] == f"{endpoint}?{_QUERY}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "method"),
+    [
+        ("/parts/other", "GET"),
+        ("/parts/list/", "GET"),
+        ("/PARTS/list", "GET"),
+        ("https://depot.example/parts", "GET"),
+        ("https://other.example/parts/list", "GET"),
+        ("https://depot.example:8443/parts/list", "GET"),
+        ("/parts/list", "POST"),
+        ("POST /parts/list", "GET"),
+        ("/parts/list", None),
+        ("/parts/list?bin=8", "GET"),
+        ("/parts/list?", "GET"),
+        ("/parts/list#top", "GET"),
+        ("list the parts", "GET"),
+    ],
+)
+async def test_what_the_agent_stated_is_never_repaired(
+    endpoint: str,
+    method: str | None,
+    host: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, rs = await _promote(
+        _Gateway(request=_SENT), tmp_path, monkeypatch, endpoint=endpoint, method=method
+    )
+    assert host == [endpoint]
+    assert rs.vulnerability_reports[0]["endpoint"] == endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GET /parts/list HTTP/1.1",
+        "GET /parts/list?token=[REDACTED] HTTP/1.1",
+        "GET /parts/list?token=%5BREDACTED%5D HTTP/1.1",
+    ],
+)
+async def test_a_capture_with_no_query_or_a_masked_one_fills_nothing(
+    line: str, host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _promote(
+        _Gateway(request=line + "\r\n\r\n"),
+        tmp_path,
+        monkeypatch,
+        endpoint="/parts/list",
+        method="GET",
+    )
+    assert host == ["/parts/list"]
+
+
+@pytest.mark.asyncio
+async def test_a_capture_without_a_host_line_still_gives_its_query(
+    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HTTP/2 names the site elsewhere. A Host line inside the body is not the request's."""
+    sent = f"GET /parts/list?{_QUERY} HTTP/1.1\r\nAccept: */*\r\n\r\nHost: other.example"
+    await _promote(
+        _Gateway(request=sent),
+        tmp_path,
+        monkeypatch,
+        endpoint="https://depot.example/parts/list",
+        method="GET",
+    )
+    assert host == [f"https://depot.example/parts/list?{_QUERY}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "stated"),
+    [
+        ("https://depot.example", f"https://depot.example?{_QUERY}"),
+        ("https://depot.example/", f"https://depot.example/?{_QUERY}"),
+        ("https://depot.example?bin=8", "https://depot.example?bin=8"),
+        ("https://depot.example#top", "https://depot.example#top"),
+    ],
+)
+async def test_the_front_page_follows_the_same_rule(
+    endpoint: str,
+    stated: str,
+    host: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = f"GET /?{_QUERY} HTTP/1.1\r\nAccept: */*\r\n\r\n"
+    await _promote(_Gateway(request=sent), tmp_path, monkeypatch, endpoint=endpoint, method="GET")
+    assert host == [stated]
+
+
+@pytest.mark.asyncio
+async def test_a_filled_query_is_stated_raw_and_stored_redacted(
+    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the report's own redactor masks, it masks in storage only."""
+    sent = "GET /parts/list?note=hunter2 HTTP/1.1\r\n\r\n"
+    _, rs = await _promote(
+        _Gateway(request=sent), tmp_path, monkeypatch, endpoint="/parts/list", method="GET"
+    )
+    assert host == ["/parts/list?note=hunter2"]
+    assert rs.vulnerability_reports[0]["endpoint"] == "/parts/list?note=[REDACTED]"
+
+
+@pytest.mark.asyncio
+async def test_without_a_host_to_check_it_the_endpoint_stays_as_stated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ex, "_resolve_redact", lambda: _masking)
+    monkeypatch.setattr(ex, "_resolve_endpoint_stater", lambda: None)
+    out, rs = await _promote(
+        _Gateway(request=_SENT), tmp_path, monkeypatch, endpoint="/parts/list", method="GET"
+    )
+    assert out["verdict"] == "exploited", out
+    assert rs.vulnerability_reports[0]["endpoint"] == "/parts/list"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gateway", [{"verified": False}, {"fetchable": False}])
+async def test_an_unverified_capture_or_pasted_text_fills_nothing(
+    gateway: dict[str, bool], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: list[str]
+) -> None:
+    _, rs = await _promote(
+        _Gateway(request=_SENT, **gateway),
+        tmp_path,
+        monkeypatch,
+        endpoint="/parts/list",
+        method="GET",
+        request=_SENT,
+        response="200 OK",
+    )
+    report = rs.vulnerability_reports[0]
+    assert report["endpoint"] == "/parts/list" and report["proof_status"] == "lead"
+    assert host == []
 
 
 def _claimed_report(rs: ReportState) -> str:
