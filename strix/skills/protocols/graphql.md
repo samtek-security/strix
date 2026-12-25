@@ -165,12 +165,9 @@ May return gated data in incremental delivery. Confirm server supports increment
 
 ### Complexity Attacks
 
-**Fragment Bombs**
-```graphql
-fragment x on User { friends { ...x } }
-query { me { ...x } }
-```
-Test depth/complexity limits, query cost analyzers, timeouts.
+A recursive fragment, a deeply nested query or a large batch can each overload the server: send none. For a depth,
+batch or cost limit, send one query a few levels deeper than the application's own, or a batch of a few entries, and
+see whether it is refused. Or read the limit from the code or the settings.
 
 **Wide Selection Sets**
 

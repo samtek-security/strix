@@ -6,14 +6,13 @@ description: XXE testing for external entity injection, file disclosure, and SSR
 
 # XXE
 
-XML External Entity injection is a parser-level failure that enables local file reads, SSRF to internal control planes, denial-of-service via entity expansion, and in some stacks, code execution through XInclude/XSLT or language-specific wrappers. Treat every XML input as untrusted until the parser is proven hardened.
+XML External Entity injection is a parser-level failure that enables local file reads, SSRF to internal control planes, and in some stacks, code execution through XInclude/XSLT or language-specific wrappers. Treat every XML input as untrusted until the parser is proven hardened.
 
 ## Attack Surface
 
 **Capabilities**
 - File disclosure: read server files and configuration
 - SSRF: reach metadata services, internal admin panels, service ports
-- DoS: entity expansion (billion laughs), external resource amplification
 
 **Injection Surfaces**
 - REST/SOAP/SAML/XML-RPC, file uploads (SVG, Office)
@@ -197,7 +196,6 @@ Targets: transform endpoints, reporting engines (XSLT/Jasper/FOP), xml-styleshee
 
 - Disclosure of credentials/keys/configs, code, and environment secrets
 - Access to cloud metadata/token services and internal admin panels
-- Denial of service via entity expansion or slow external resources
 - Code execution via XSLT/expect:// in insecure stacks
 
 ## Pro Tips
@@ -207,7 +205,7 @@ Targets: transform endpoints, reporting engines (XSLT/Jasper/FOP), xml-styleshee
 3. Probe XInclude/XSLT; they often remain enabled after entity resolution is disabled
 4. Aim SSRF at internal well-known ports (kubelet, Docker, Redis, metadata) before public hosts
 5. In uploads, repackage OOXML/SVG rather than standalone XML; many apps parse these implicitly
-6. Keep payloads minimal; avoid noisy billion-laughs unless specifically testing DoS
+6. Keep payloads minimal, without nested or recursive entities. Show a missing limit on entity expansion from the parser's settings
 7. Test background processors separately; they often use different parser settings
 8. Validate parser options in code/config; do not rely on WAFs to block DOCTYPE
 9. Combine with path traversal and deserialization where XML touches downstream systems

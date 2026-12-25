@@ -34,21 +34,22 @@ High-signal flags:
 - `-o <file>` output file
 
 Agent-safe baseline for automation:
-`nuclei -l targets.txt -as -s critical,high -rl 50 -c 20 -bs 20 -timeout 10 -retries 1 -silent -j -o nuclei.jsonl`
+`nuclei -l targets.txt -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -as -s critical,high -timeout 10 -retries 1 -silent -j -o nuclei.jsonl`
 
 Common patterns:
 - Focused severity scan:
-  `nuclei -u https://target.tld -s critical,high -silent -o nuclei_high.txt`
+  `nuclei -u https://target.tld -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -s critical,high -silent -o nuclei_high.txt`
 - List-driven controlled scan:
-  `nuclei -l targets.txt -as -rl 50 -c 20 -bs 20 -timeout 10 -retries 1 -j -o nuclei.jsonl`
+  `nuclei -l targets.txt -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -as -timeout 10 -retries 1 -j -o nuclei.jsonl`
 - Tag-driven run:
-  `nuclei -l targets.txt -tags cve,misconfig -s critical,high,medium -silent`
+  `nuclei -l targets.txt -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -tags cve,misconfig -s critical,high,medium -silent`
 - Explicit templates:
-  `nuclei -l targets.txt -t http/cves/ -t dns/ -rl 30 -c 10 -bs 10 -j -o nuclei_templates.jsonl`
+  `nuclei -l targets.txt -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -t http/cves/ -t http/exposures/ -j -o nuclei_templates.jsonl`
 - Deterministic non-OAST run:
-  `nuclei -l targets.txt -as -s critical,high -ni -stats -rl 30 -c 10 -bs 10 -timeout 10 -retries 1 -j -o nuclei_no_oast.jsonl`
+  `nuclei -l targets.txt -rl 5 -c 5 -bs 5 -etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check -as -s critical,high -ni -stats -timeout 10 -retries 1 -j -o nuclei_no_oast.jsonl`
 
 Critical correctness rules:
+- Keep `-etags dos,intrusive,bruteforce,default-login,creds-stuffing,login-check`: those templates stop a service, change data or try passwords.
 - Provide a template selection method (`-as`, `-t`, or `-tags`); avoid unscoped broad runs.
 - Keep `-rl`, `-c`, and `-bs` explicit for predictable resource use.
 - Use `-ni` when outbound interactsh/OAST traffic is not expected or not allowed.

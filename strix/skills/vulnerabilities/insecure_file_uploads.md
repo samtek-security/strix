@@ -6,7 +6,7 @@ description: File upload security testing covering extension bypass, content-typ
 
 # Insecure File Uploads
 
-Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware distribution, storage takeover, and DoS. Modern stacks mix direct-to-cloud uploads, background processors, and CDNs—authorization and validation must hold across every step.
+Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware distribution, and storage takeover. Modern stacks mix direct-to-cloud uploads, background processors, and CDNs—authorization and validation must hold across every step.
 
 ## Attack Surface
 
@@ -74,13 +74,12 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 ### Archive Attacks
 
 - Zip Slip: entries with `../../` to escape extraction dir; symlink-in-zip pointing outside target; nested zips
-- Zip bomb: extreme compression ratios to exhaust resources in processors
 
 ### Toolchain Exploits
 
 - ImageMagick/GraphicsMagick legacy vectors (policy.xml may mitigate): crafted SVG/PS/EPS invoking external commands or reading files
 - Ghostscript in PDF/PS with file operators (%pipe%)
-- ExifTool metadata parsing bugs; overly large or crafted EXIF/IPTC/XMP fields
+- ExifTool metadata parsing bugs: crafted EXIF/IPTC/XMP fields of normal size
 
 ### Cloud Storage Vectors
 
@@ -108,7 +107,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 
 ### Metadata Abuse
 
-- Oversized EXIF/XMP/IPTC blocks to trigger parser flaws
+- EXIF/XMP/IPTC blocks: send none that are oversized. Name the parser, its version and the missing size limit from the source
 - Payloads in document properties of Office/PDF rendered by previewers
 
 ### Header Manipulation
@@ -174,7 +173,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 - Remote code execution on application stack or media toolchain host
 - Persistent cross-site scripting and session/token exfiltration via served uploads
 - Malware distribution via public storage/CDN; brand/reputation damage
-- Data loss or corruption via overwrite/zip slip; service degradation via zip bombs
+- Data loss or corruption via overwrite/zip slip
 
 ## Pro Tips
 
