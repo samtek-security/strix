@@ -150,7 +150,7 @@ mutation Promote($id:ID!){   # $id: the run's own second account, set back after
 
 ## Pro Tips
 
-1. Start from the role matrix; test every action with basic vs admin tokens across REST/GraphQL/gRPC
+1. Start from the role matrix; test every action that may be sent with basic vs admin tokens across REST/GraphQL/gRPC
 2. Diff middleware stacks between routes; weak chains often exist on legacy or alternate encodings
 3. Inspect gateways for identity header injection; never trust client-provided identity
 4. Treat jobs/webhooks as first-class: finalize/approve must re-check the actor

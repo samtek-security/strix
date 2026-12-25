@@ -61,7 +61,7 @@ afterwards. Without a test payment method, stop before the step that moves money
 
 ### Concurrency and Idempotency
 
-- Parallelize identical operations to bypass atomic checks (create, apply, redeem, transfer)
+- Parallelize identical operations to bypass atomic checks (create, apply, redeem, transfer): at most 20 at once, between the run's own accounts
 - Abuse idempotency: key scoped to path but not principal → reuse the second account's keys; or idempotency stored only in cache
 - Message reprocessing: queue workers re-run tasks on retry without idempotent guards; cause duplicate fulfillment/refund
 
@@ -117,20 +117,23 @@ On the run's own orders, paid with a test payment method:
 
 ## Special Contexts
 
+Only on orders, accounts and seats of the run's own, and up to the step before money, goods or a bill move. Go past that
+step only with a test payment method or test account. Otherwise show the missing check from the source or the quoted total.
+
 ### E-commerce
 
-- Stack incompatible discounts via parallel apply; remove qualifying item after discount applied; retain free shipping after cart changes
-- Modify shipping tier post-quote; abuse returns to keep product and refund
+- Stack incompatible discounts via at most 20 parallel requests; remove qualifying item after discount applied; retain free shipping after cart changes
+- Modify shipping tier post-quote; a refund that does not ask for the product back
 
 ### Banking/Fintech
 
-- Split transfers to bypass per-transaction threshold; schedule vs instant path inconsistencies
-- Exploit grace periods on holds/authorizations to withdraw again before settlement
+- Transfers split below the per-transaction threshold, between the run's own test accounts; schedule vs instant path inconsistencies
+- Grace periods on holds/authorizations that allow a second withdrawal before settlement: from the source, or with test money
 
 ### SaaS/B2B
 
-- Seat licensing: race seat assignment to exceed purchased seats; stale license checks in background tasks
-- Usage metering: report late or duplicate usage to avoid billing or to over-consume
+- Seat licensing: assign the run's own second account to one seat too many; stale license checks in background tasks
+- Usage metering: late or duplicate usage that is not counted, for the run's own tenant; send no false usage for another
 
 ## Chaining Attacks
 
@@ -169,7 +172,7 @@ On the run's own orders, paid with a test payment method:
 ## Pro Tips
 
 1. Start from invariants and ledgers, not UI—prove conservation of value breaks
-2. Test with time and concurrency; many bugs only appear under pressure
+2. Test with time and a few requests at once; many bugs need two at the same moment, not load
 3. Recompute totals server-side; never accept client math—flag when you observe otherwise
 4. Treat idempotency and retries as first-class: verify key scope and persistence
 5. Probe background workers and webhooks separately; they often skip auth and rule checks

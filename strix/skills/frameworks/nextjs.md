@@ -116,9 +116,9 @@ Middleware checks first value, handler uses last or array.
 
 ### Server Actions
 
-- Invoke actions outside UI flow with alternate content-types
+- Invoke actions outside UI flow with alternate content-types, on the run's own objects
 - Authorization assumed from client state rather than enforced server-side
-- IDOR via object references in action payloads
+- IDOR via object references in action payloads, with an object of the run's second account
 - Map action IDs from source maps to discover hidden actions
 
 ### RSC & Caching
@@ -180,7 +180,7 @@ Look for `_metadata`, `_internal`, `__typename` (GraphQL), nested sensitive obje
 
 **Custom Loaders**
 - Protocol smuggling via redirect chains
-- Cache poisoning via URL normalization differences affecting other users
+- Cache poisoning via URL normalization differences, only under a cache key nobody else asks for
 
 ### Runtime Divergence
 
@@ -210,7 +210,7 @@ Server vs client render differences can enable gadget-based XSS.
 ## Bypass Techniques
 
 - Content-type switching: `application/json` ↔ `multipart/form-data` ↔ `application/x-www-form-urlencoded`
-- Method override: `_method`, `X-HTTP-Method-Override`, GET on endpoints accepting writes
+- Method override: `_method`, `X-HTTP-Method-Override`, GET on endpoints accepting writes, for the run's own object
 - Case/param aliasing and query duplication affecting middleware vs handler parsing
 - Cache key confusion at CDN/proxy (lack of Vary on auth cookies/headers)
 
@@ -231,6 +231,6 @@ Server vs client render differences can enable gadget-based XSS.
 - Middleware bypass with explicit headers showing protected content access
 - Runtime parity checks (Edge vs Node inconsistent enforcement)
 - Discovered routes verified as deployed (200/403) not just build artifacts (404)
-- Leaked credentials tested with minimal read-only calls; filter placeholders
+- Leaked credentials for a system in scope tested with one read-only call; for a third party's service only reported; filter placeholders
 - `__NEXT_DATA__` exposure: verify cross-user (User A's props shouldn't contain User B's PII), confirm exposed fields not in DOM
 - Path normalization bypasses: show differential responses (403 vs 200), redirects don't count

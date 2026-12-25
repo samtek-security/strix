@@ -179,7 +179,7 @@ Storage rules use OR-across-matches semantics: a later permissive match can reop
 - Triggers (onCreate/onWrite) granting roles based on document content controlled by client
 
 **Tests**
-- Call both onCall and onRequest endpoints with varied tokens; expect identical decisions
+- Call both onCall and onRequest endpoints that read with varied tokens; expect identical decisions. One that writes, mails or grants only for the run's own account
 - Create crafted docs that can grant a privilege only to the run's own account; remove the grant and the docs
 - Attempt SSRF via Functions to project/metadata endpoints
 
@@ -222,7 +222,7 @@ Apps often implement multi-tenant data models (`orgs/<orgId>/...`). Bind tenant 
 ## Bypass Techniques
 
 - Content-type switching: JSON vs form vs multipart to hit alternate code paths in onRequest
-- Parameter/field pollution: duplicate JSON keys (last-one-wins in many parsers); sneak privilege fields
+- Parameter/field pollution: duplicate JSON keys (last-one-wins in many parsers); sneak privilege fields into a document of the run's own account, and set them back
 - Caching/CDN: Hosting rewrites keying responses without Authorization or tenant headers
 - Race windows: write then read before background enforcements complete
 
@@ -238,7 +238,7 @@ Apps often implement multi-tenant data models (`orgs/<orgId>/...`). Bind tenant 
 2. **Obtain principals** - Collect tokens for unauth, anonymous, user A/B, and admin where authorized
 3. **Build matrix** - Resource × Action × Principal across Firestore/Realtime/Storage/Functions
 4. **Exercise both Storage doors** - Test Firebase Storage rules endpoints separately from GCS IAM/ACL URLs
-5. **SDK vs REST** - Exercise every action via both to detect parity gaps
+5. **SDK vs REST** - Exercise each action via both to detect parity gaps, writes and deletes only on documents this run created
 6. **Seed IDs** - Start from list/query paths to gather document and object paths
 7. **Cross-principal** - Swap document paths, tenants, and user IDs across principals
 
@@ -252,7 +252,7 @@ Apps often implement multi-tenant data models (`orgs/<orgId>/...`). Bind tenant 
 
 - SDK + REST: httpie/curl + jq for REST; Firebase emulator and Rules Playground for rapid iteration
 - Rules analysis: script probes for common patterns (`auth != null`, missing field validation)
-- Functions: fuzz onRequest with varied content-types and missing/forged Authorization
+- Functions: try onRequest with a few content-types and missing/forged Authorization, only on functions that read
 - Storage: enumerate prefixes; test signed URL generation and reuse patterns
 
 ## Validation Requirements
