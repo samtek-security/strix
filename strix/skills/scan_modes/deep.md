@@ -36,8 +36,8 @@ Thorough understanding before exploitation. Test every parameter, every endpoint
 
 **Blackbox (no source)**
 - Exhaustive subdomain enumeration with multiple sources and tools
-- Full port scanning across all services
-- Complete content discovery with multiple wordlists
+- Port scans across all services, at the signed request rate
+- Content discovery with multiple wordlists, at the signed request rate
 - Technology fingerprinting on all assets
 - API discovery via docs, JavaScript analysis, fuzzing
 - Identify all parameters including hidden and rarely-used ones
@@ -71,16 +71,16 @@ Test every input vector with every applicable technique.
 **Authentication & Session**
 - Brute force protection, read from the policy, the settings and the response headers. `weak_password_detection`
   sets the limit on guessing; a missing limit is a lead, not a reason to send a burst
-- Session fixation, hijacking, prediction
+- Session fixation, hijacking and prediction, between the run's own two accounts
 - JWT/token manipulation
 - OAuth flow abuse scenarios
-- Password reset vulnerabilities: token leakage, reuse, timing
+- Password reset vulnerabilities: token leakage, reuse, timing, with tokens of the run's own account
 - MFA bypass techniques
 - Account enumeration: at sign-in, sign-up and reset, compare one answer for the run's own account with one for a name that does not exist. At sign-up use only a name check that creates no account
 
 **Access Control**
 - Test every endpoint for horizontal and vertical access control
-- Parameter tampering on all object references
+- Parameter tampering on all object references: read across the run's two accounts, write only to its own objects
 - Forced browsing to all discovered resources
 - HTTP method tampering (GET vs POST vs PUT vs DELETE), on the run's own objects
 - Access control after session state changes (logout, role change)
@@ -93,19 +93,19 @@ Test every input vector with every applicable technique.
 
 **Business Logic**
 - Race conditions on state-changing operations, on the run's own objects
-- Workflow bypass on every multi-step process
-- Price/quantity manipulation in transactions
-- Parallel execution attacks
+- Workflow bypass on every multi-step process, with an order or case the run created
+- Price/quantity manipulation up to the step before money moves, or with a test payment method
+- Parallel requests: at most 20 at once, on the run's own objects
 - TOCTOU (time-of-check to time-of-use) vulnerabilities
 
 **Advanced Techniques**
 - HTTP request smuggling (multiple proxies/servers): from versions and settings, unless the signed rules name the test
-- Cache poisoning and cache deception
-- Subdomain takeover
-- Prototype pollution (JavaScript applications)
+- Cache poisoning and cache deception, only under a cache key nobody else asks for
+- Subdomain takeover: the dangling record; claim a name only if the signed rules name it
+- Prototype pollution (JavaScript applications): on a server from the code, in the browser in the run's own page
 - CORS misconfiguration exploitation
 - WebSocket security testing
-- GraphQL-specific attacks (introspection, batching, nested queries)
+- GraphQL-specific attacks (introspection, a batch of a few entries, one query a few levels deeper than the application's own)
 - LLM/RAG/agent features: load `llm_applications` for OWASP 2026 LLM01-LLM10 coverage and `llm_prompt_injection` for deep injection testing
 
 ## Phase 4: Vulnerability Chaining
@@ -153,10 +153,10 @@ After reconnaissance, decompose the application hierarchically:
 2. **Feature level** - Login Form, Registration API, Password Reset
 3. **Vulnerability level** - SQLi Agent, XSS Agent, Auth Bypass Agent
 
-Spawn specialized agents at each level. Scale horizontally to maximum parallelization:
+Spawn specialized agents at each level. All of them together keep to the signed request rate:
 - Do NOT overload a single agent with multiple vulnerability types
 - Each agent focuses on one specific area or vulnerability type
-- Creates a massive parallel swarm covering every angle
+- Agents that read code can run in parallel freely; agents that send requests share one limit
 
 ## Mindset
 
