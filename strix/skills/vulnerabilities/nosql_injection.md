@@ -217,7 +217,8 @@ Fingerprint SSJS state before investing in `$where` / `$function` payloads:
 db.adminCommand({getParameter: 1, javascriptEnabled: 1})
 ```
 
-DoS surface (use only with explicit authorization scope):
+DoS surface. Send none of these: each can block the database for every user, and closing the connection does not stop
+it. Show that the operator is accepted with a value that costs nothing, and file the rest as a lead that was not tested:
 - **ReDoS**: `{"field": {"$regex": "^(a+)+$"}}` against long values triggers catastrophic backtracking
 - **Large `$in` arrays**: thousands of values force linear scans on unindexed fields
 - **Infinite `$where` loops**: `{"$where": "while(true){}"}` if SSJS is enabled without query timeouts
