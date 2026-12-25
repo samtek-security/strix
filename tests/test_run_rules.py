@@ -159,6 +159,14 @@ async def test_every_way_to_start_an_agent_gives_it_the_rules(scan: Any) -> None
     assert "Avoid the archive." not in json.dumps(scan.record)
 
 
+async def test_a_run_that_had_rules_does_not_resume_without_them(scan: Any) -> None:
+    await scan(_Script({}, {"Root Agent"}), run_rules=RULES)
+    again = _Script({}, {"Root Agent"})
+    with pytest.raises(RunRulesError, match="had signed rules and now has none"):
+        await scan(again)
+    assert again.seen == {}
+
+
 async def test_the_rules_survive_a_shortened_history(
     scan: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
