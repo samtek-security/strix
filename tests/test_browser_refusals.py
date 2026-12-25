@@ -833,3 +833,152 @@ async def test_a_failed_read_allowed_by_the_guard_still_clears_the_mark_and_take
     assert bundle["_browser_refusals_read"] is False
     assert len(calls) == 1
     session_manager._SESSION_CACHE.pop("scan-fail-2", None)
+
+
+@pytest.mark.asyncio
+async def test_a_guard_that_turns_during_the_live_read_is_asked_after_it_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The success path's single post-read check must see is_current's answer as of when the
+    live read actually returned, not a value cached from before awaiting reader(session) - a
+    confirmed supersede can land for the whole span of that await. A check moved before the await
+    would still see the stale True and go on to commit the dedup state and the take regardless."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-flip-ok": b'{"kept": 1}\n'})
+    current = {"v": True}
+
+    class _TurnsDuringTheRead(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            result = await super().browser_refusals(_session)
+            current["v"] = False  # the confirmed supersede lands while this read is in flight
+            return result
+
+    session_manager._SESSION_CACHE["scan-flip-ok"] = {
+        "client": _TurnsDuringTheRead(b'{"live": 1}\n'),
+        "session": object(),
+    }
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.collect_browser_refusals(
+            "scan-flip-ok", is_current=lambda: current["v"]
+        )
+    assert session_manager._BROWSER_REFUSALS["scan-flip-ok"] == b'{"kept": 1}\n'  # never popped
+    assert "_browser_refusals_seen" not in session_manager._SESSION_CACHE["scan-flip-ok"]
+    session_manager._SESSION_CACHE.pop("scan-flip-ok", None)
+
+
+@pytest.mark.asyncio
+async def test_a_guard_that_turns_during_a_read_that_raises_is_asked_after_it_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same timing requirement on the failure path's own single check: is_current must be asked
+    for its answer as of when the failed read actually raised, not a value cached from before
+    awaiting reader(session). A check moved before the await would still see the stale True and
+    go on to clear the read mark and take the kept records regardless."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-flip-fail": b'{"kept": 1}\n'})
+    current = {"v": True}
+
+    class _TurnsThenRaises(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            current["v"] = False  # the confirmed supersede lands while this read is in flight
+            return await super().browser_refusals(_session)
+
+    bundle = {
+        "client": _TurnsThenRaises(RuntimeError("daemon busy")),
+        "session": object(),
+        "_browser_refusals_read": True,
+    }
+    session_manager._SESSION_CACHE["scan-flip-fail"] = bundle
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.collect_browser_refusals(
+            "scan-flip-fail", is_current=lambda: current["v"]
+        )
+    assert bundle["_browser_refusals_read"] is True  # never cleared
+    assert session_manager._BROWSER_REFUSALS["scan-flip-fail"] == b'{"kept": 1}\n'  # never taken
+    session_manager._SESSION_CACHE.pop("scan-flip-fail", None)
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_refusals_with_no_cached_session_honors_a_refusing_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No bundle at all (never launched, or an earlier teardown already dropped it): the only
+    destructive step is the pop take_browser_refusals already guards on its own, and this path
+    must go through that guard too, not read as an unconditional clean take."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-none": b'{"kept": 1}\n'})
+    session_manager._SESSION_CACHE.pop("scan-none", None)
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.collect_browser_refusals("scan-none", is_current=_never_current)
+    assert session_manager._BROWSER_REFUSALS["scan-none"] == b'{"kept": 1}\n'  # never popped
+
+
+@pytest.mark.asyncio
+async def test_collect_browser_refusals_with_a_cached_bundle_but_no_live_session_honors_a_refusing_guard(  # noqa: E501
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bundle IS cached (so the no-bundle shortcut above does not apply), but it has no live
+    session to read (torn down, or still coming up): the take still runs inside
+    _read_browser_refusals' own locked section, under the SAME guard, not take_browser_refusals'
+    separate one. A refusal there must still withhold the kept records."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-nolive": b'{"kept": 1}\n'})
+    session_manager._SESSION_CACHE["scan-nolive"] = {
+        "client": _RecordingClient(b""),
+        "session": None,
+    }
+    with pytest.raises(session_manager.SessionNotCurrentError):
+        await session_manager.collect_browser_refusals("scan-nolive", is_current=_never_current)
+    assert session_manager._BROWSER_REFUSALS["scan-nolive"] == b'{"kept": 1}\n'  # never popped
+    session_manager._SESSION_CACHE.pop("scan-nolive", None)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_on_an_already_evicted_bundle_adds_an_incomplete_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary read failure normally just clears the read mark on its own bundle
+    (``bundle["_browser_refusals_read"] = False``), which a caller still holding that same dict
+    can see. If something else (a concurrent cleanup()) has already popped this scan_id's bundle
+    out of ``_SESSION_CACHE`` by the time the failure is handled, that mark lands on a dict
+    nobody will ever read again, and collect_browser_refusals must not then hand back the kept
+    records as a confirmed, clean set: the live read it was also supposed to add never came
+    back."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {"scan-evicted": b'{"kept": 1}\n'})
+    bundle = {
+        "client": _RecordingClient(RuntimeError("daemon busy")),
+        "session": object(),
+    }
+    session_manager._SESSION_CACHE["scan-evicted"] = bundle
+    # Simulate a concurrent cleanup() racing in and popping this exact bundle out from under
+    # the read before its own failure is handled.
+    session_manager._SESSION_CACHE.pop("scan-evicted", None)
+    collected = await session_manager._read_browser_refusals(
+        "scan-evicted", bundle, 5.0, also_take=True
+    )
+    lines = [json.loads(line) for line in collected.splitlines()]
+    assert {"kept": 1} in lines
+    assert {"incomplete": True} in lines
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_cleanup_still_marks_the_record_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cleanup() cancelled after it has already popped the bundle out of _SESSION_CACHE - while
+    closing the proxy, purging auth state, or reading the record itself - must not let the
+    record this bundle's teardown was supposed to keep go completely unmarked: nothing else will
+    ever read or keep it for this scan_id again."""
+    monkeypatch.setattr(session_manager, "_BROWSER_REFUSALS", {})
+
+    class _HangsForever(_RecordingClient):
+        async def browser_refusals(self, _session: object) -> bytes:
+            await asyncio.sleep(3600)
+            return b""
+
+    client = _HangsForever(b"")
+    session_manager._SESSION_CACHE["scan-cancel"] = {"client": client, "session": object()}
+    task = asyncio.ensure_future(session_manager.cleanup("scan-cancel"))
+    await asyncio.sleep(0)  # let cleanup() start and pop the bundle before cancelling it
+    assert "scan-cancel" not in session_manager._SESSION_CACHE
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    kept = session_manager.take_browser_refusals("scan-cancel").splitlines()
+    assert kept and all(json.loads(line) == {"incomplete": True} for line in kept)
