@@ -9,6 +9,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from strix.skills import get_available_skills, load_skills, skill_search_dirs
+from strix.skills.limits import SKILL_LIMITS
 from strix.utils.resource_paths import get_strix_resource_path
 
 
@@ -138,6 +139,7 @@ def render_system_prompt(
         rendered = env.get_template("system_prompt.jinja").render(
             shared_skill_names=[name for name in skill_content if name in shared],
             requested_skill_names=[name for name in skill_content if name not in shared],
+            skill_limits=SKILL_LIMITS,
             available_skills=get_available_skills(),
             interactive=interactive,
             parallel_tool_calls=parallel_tool_calls,

@@ -516,6 +516,7 @@ Directories:
 Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS, naabu -scan-type syn) are unavailable: use connect scans.
 </environment>
 
+{{ skill_limits }}
 {% if shared_skill_names %}
 <specialized_knowledge>
 {% for skill_name in shared_skill_names %}

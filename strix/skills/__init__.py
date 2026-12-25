@@ -9,6 +9,7 @@ from typing import TypeGuard
 import yaml
 from jinja2 import Environment, StrictUndefined
 
+from strix.skills.limits import LIMITS_APPLY
 from strix.utils.resource_paths import get_strix_resource_path
 
 
@@ -307,6 +308,8 @@ def load_skills(
 ) -> dict[str, str]:
     """Load skill markdown bodies (frontmatter stripped) by name.
 
+    Each starts with ``LIMITS_APPLY``, so the caller puts ``SKILL_LIMITS`` once above them all.
+
     Skill files live at ``strix/skills/<category>/<name>.md`` (or any
     directory added via :func:`register_skill_dir`, searched first).
     Names can be ``"name"`` (any category), ``"category/name"``, or a
@@ -341,7 +344,7 @@ def load_skills(
                 coverage_tools=coverage_tools,
                 root_finish_tool=root_finish_tool,
             )
-        skill_content[var_name] = skill_body
+        skill_content[var_name] = f"{LIMITS_APPLY}\n{skill_body}"
         logger.debug("Loaded skill: %s -> %s", skill_name, var_name)
         _track_skill_loaded(var_name, file_path)
 
