@@ -22,8 +22,8 @@ Strix has access to a persistent bash terminal running inside the Docker sandbox
 # Vulnerability scanning
 nuclei -u https://example.com
 
-# SQL injection testing
-sqlmap -u "https://example.com/page?id=1"
+# SQL injection testing, only on an address that reads
+sqlmap -u "https://example.com/page?id=1" -p id
 ```
 
 ### Code Analysis

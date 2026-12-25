@@ -20,8 +20,9 @@ Material classes of change (not an exhaustive git path list):
 - Sandbox image: Chromium background services are turned off through
   containers/chromium-background and containers/chromium-policy.json (a JSON
   file, so it carries no inline banner; this entry marks it).
-- Scanner limits: the image build deletes every sqlmap test above risk 1
-  (containers/limit-sqlmap.py), and sqlmap's payload files say so.
+- Scanner limits: sqlmap in the image only sends requests that read, takes a
+  short list of options, and keeps no test that can change other rows
+  (containers/sqlmap/). Each changed sqlmap file says so.
 - Browser scope: the contained Docker sandbox gets a managed Chromium policy
   built from the engagement's scope (strix/runtime/browser_scope.py), and the
   image runs containers/browser-refusals.py, which refuses and records each

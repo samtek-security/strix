@@ -44,6 +44,12 @@ notice uv uv --version
 check nmap nmap --version
 check ncat ncat --version
 check sqlmap sqlmap --version
+check sqlmap-limits python3 -I /usr/local/lib/recon/sqlmap/limit.py --check /usr/share/sqlmap
+for entry in sqlmap "python3 /usr/share/sqlmap/sqlmap.py"; do
+    if $entry -u http://127.0.0.1:9/ --data a=1 2>&1 | grep -q "unrecognized arguments: --data"; then
+        echo "ok    $entry refuses --data"
+    else echo "FAIL  $entry: took --data"; fail=1; fi
+done
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
 check naabu naabu -version

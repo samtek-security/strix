@@ -10,59 +10,52 @@ Official docs:
 - https://github.com/sqlmapproject/sqlmap/wiki/usage
 - https://sqlmap.org
 
+This image limits sqlmap to requests that read. One test on an address that writes can change or
+delete every row of a table, so it only sends GET and HEAD, without a body, and only runs the boolean
+and error techniques at risk 1. It has no test left with an OR condition, a comment, a delay or a
+union. Any option not listed here stops it before the first request.
+
 Canonical syntax:
-`sqlmap -u "<target_url_with_params>" [options]`
+`sqlmap -u "<target_url_with_params>" -p <param> [options]`
 
-High-signal flags:
-- `-u, --url <url>` target URL
-- `-r <request_file>` raw HTTP request input
-- `-p <param>` test specific parameter(s)
-- `--batch` non-interactive mode
-- `--level <1-5>` test depth
-- `--risk 1` always: 2 adds queries built to be slow, 3 adds OR conditions that can change every row of an UPDATE
-- `--technique=BEU` always: boolean, error and union. The default also sends stacked and time-based tests, which can delay once per row and block the database
-- `--answers="extending=N"` always: with `--batch`, sqlmap otherwise raises level and risk by itself once it recognises the database
-- `--forms` parse and test forms from target page
-- `--cookie <cookie>` and `--headers <headers>` authenticated context
-- `--timeout <seconds>` and `--retries <n>` transport stability
-- `--tamper <scripts>` WAF/input-filter evasion
-- `--random-agent` randomize user-agent
-- `--ignore-proxy` bypass configured proxy
-- `--dbs`, `-D <db> --tables`, `-D <db> -T <table> --columns`, `-D <db> -T <table> -C <cols> --dump`
-- `--flush-session` clear cached scan state
-
-Agent-safe baseline for automation:
-`sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --level 2 --risk 1 --answers="extending=N" --timeout 10 --retries 1 --random-agent`
+Options:
+- `-u, --url <url>` address, `-p <param>` parameter to test
+- `--level <1-5>` test depth, `--threads <1-5>`
+- `--cookie <cookie>`, `--headers <headers>`, `--user-agent <ua>`, `--referer <url>`, `--random-agent`
+- `--timeout <seconds>`, `--retries <n>`, `--delay <seconds>`
+- `--dbms <name>`, `--string <text>`, `--not-string <text>`, `--code <status>` to help it tell true from false
+- `--dbs`, `-D <db> --tables`, `-D <db> -T <table> --columns`, `-D <db> -T <table> -C <cols> --dump`, `--start`, `--stop`, `--count`
+- `--banner`, `--current-user`, `--current-db`, `--is-dba`
+- `--flush-session`, `--fresh-queries`, `--output-dir <dir>`, `-v <0-6>`
 
 Common patterns:
 - Baseline injection check:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --level 2 --risk 1 --answers="extending=N"`
-- POST parameter testing:
-  `sqlmap -u "https://target.tld/login" --data "user=admin&pass=test" -p pass --batch --technique=BEU --level 2 --risk 1 --answers="extending=N"`
-- Form-driven testing:
-  `sqlmap -u "https://target.tld/login" --forms --batch --technique=BEU --level 2 --risk 1 --answers="extending=N" --random-agent`
+  `sqlmap -u "https://target.tld/item?id=1" -p id --level 2 --timeout 10 --retries 1 --random-agent`
 - Enumerate DBs:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --risk 1 --answers="extending=N" --dbs`
+  `sqlmap -u "https://target.tld/item?id=1" -p id --dbs`
 - Enumerate tables in DB:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --risk 1 --answers="extending=N" -D appdb --tables`
-- Dump selected columns:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --risk 1 --answers="extending=N" -D appdb -T users -C id,email,role --dump`
+  `sqlmap -u "https://target.tld/item?id=1" -p id -D appdb --tables`
+- Dump selected columns, a few rows:
+  `sqlmap -u "https://target.tld/item?id=1" -p id -D appdb -T users -C id,role --start 1 --stop 3 --dump`
 
-Critical correctness rules:
-- Always include `--batch` in automation to avoid interactive prompts.
-- Keep target parameter explicit with `-p` when possible.
-- Use `--flush-session` when retesting after request/profile changes.
-- Every run carries `--technique=BEU --risk 1 --answers="extending=N"`. Start at `--level 1-2`; raise only the level.
+Use it only on an address that reads:
+- A GET can write too. Do not point it at an address that saves, deletes, sends, signs out or counts.
+- Never call the package from Python or change its files to get past the limits. Never move a value from
+  a form or a body into the address to have it scanned.
+
+An address that writes (POST, PUT, PATCH, DELETE, or a GET that saves):
+- Test it by hand with a few requests, on a record this run created or its own signed account owns.
+- Use a condition that can only narrow the rows (`AND`), or a value that causes an error. No `OR`, no
+  comment (`--`, `#`, `/*`), no delay. A comment cuts off the rest of the statement, its `WHERE` included.
+- Without such a record it stays a lead. Say that it was not tested, and why.
 
 Usage rules:
 - Keep authenticated context (`--cookie`/`--headers`) aligned with manual validation state.
 - Prefer narrow extraction (`-D/-T/-C`) over broad dump-first behavior.
-- Do not use `-h`/`--help` during normal execution unless absolutely necessary.
+- Use `--flush-session` when retesting after request/profile changes.
 
 Failure recovery:
 - If results conflict with manual testing, rerun with `--flush-session`.
-- If blocked by filtering/WAF, test targeted `--tamper` chains.
-- If initial detection misses likely injection, increment `--level` gradually. Never raise `--risk` or add the `S` or `T` techniques.
-
-If uncertain, query web_search with:
-`site:github.com/sqlmapproject/sqlmap/wiki/usage sqlmap <flag>`
+- If initial detection misses a likely injection, raise `--level`, or give it `--string` or `--code`.
+- An injection that only a union, a comment or a delay shows is not found here. Test it by hand on an
+  address that reads, or record it as not tested.
