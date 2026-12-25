@@ -100,19 +100,21 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
 @pytest.mark.parametrize(
     ("call", "why"),
     [
-        ("{}, (None, None), 'POST', None", "the method POST"),
-        ("{}, (None, None), 'GET', 'PUT'", "the method PUT"),
-        ("{}, (b'', None), 'GET', None", "a request with a body"),
-        ("{}, (None, 'a=1'), 'GET', None", "a request with a body"),
+        ("URL, {}, (None, None), 'POST', None", "the method POST"),
+        ("URL, {}, (None, None), 'GET', 'PUT'", "the method PUT"),
+        ("URL, {}, (b'', None), 'GET', None", "a request with a body"),
+        ("URL, {}, (None, 'a=1'), 'GET', None", "a request with a body"),
         (
-            "{b'X-HTTP-Method-Override': b'DELETE'}, (None, None), 'GET', None",
+            "URL, {b'X-HTTP-Method-Override': b'DELETE'}, (None, None), 'GET', None",
             "the header X-HTTP-Method-Override",
         ),
-        ("(), (), 'WebSocket'", "the method WebSocket"),
+        ("URL, (), (), 'WebSocket'", "the method WebSocket"),
+        ("URL + '&_method=DELETE', {}, (None, None), 'GET', None", "the parameter _method=DELETE"),
+        ("URL + '&%5Fmethod[]=put', {}, (None, None), 'GET', None", "the parameter _method=put"),
     ],
 )
 def test_a_request_that_may_write_ends_the_scan(call, why):
-    code = f"import read_only; read_only.require_read({call})"
+    code = f"import read_only; URL = 'http://a.test/?id=1'; read_only.require_read({call})"
     done = subprocess.run(  # noqa: S603
         [sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd=SQLMAP
     )
@@ -122,8 +124,10 @@ def test_a_request_that_may_write_ends_the_scan(call, why):
 
 def test_a_reading_request_passes():
     read_only = _load("read_only")
-    read_only.require_read({b"Cookie": b"a=1"}, (None, None), "GET", None)
-    read_only.require_read({}, (None, None), "HEAD", "HEAD")
+    read_only.require_read(
+        "http://a.test/?_method=get", {b"Cookie": b"a=1"}, (None, None), "GET", None
+    )
+    read_only.require_read("http://a.test/?method=DELETE", {}, (None, None), "HEAD", "HEAD")
 
 
 def test_the_safe_values_are_always_set(monkeypatch):

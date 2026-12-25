@@ -38,7 +38,7 @@ PATCHES = {
             + " " * 16
             + IMPORT
             + " " * 16
-            + "require_read(headers, (req.data, post), req.get_method(), method)\n",
+            + "require_read(url, headers, (req.data, post), req.get_method(), method)\n",
         ),
         (
             SOCKET,
@@ -47,7 +47,7 @@ PATCHES = {
             + " " * 16
             + IMPORT
             + " " * 16
-            + 'require_read((), (), "WebSocket")\n'
+            + 'require_read(url, (), (), "WebSocket")\n'
             + SOCKET.split("\n")[1]
             + "\n",
         ),
