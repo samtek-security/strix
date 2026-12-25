@@ -145,7 +145,8 @@ pop graphic-context
 ### SSRF to RCE
 
 **FastCGI**
-- `gopher://` to php-fpm (build FPM records to invoke system/exec)
+- `gopher://` to php-fpm: a reply to `FCGI_GET_VALUES` proves the reach. Never send a record that runs a script: the PHP
+  settings it needs can stay in the worker and reach other sites
 
 **Redis**
 - `gopher://`: a reply to `PING` or `INFO` proves the reach. Never write a key, cron, authorized_keys or the webroot,
