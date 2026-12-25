@@ -761,8 +761,15 @@ def test_a_failed_mktemp_stops_the_script_before_it_does_anything(tmp_path, mode
         assert not bundle.exists() and not list(tmp_path.glob(".trufflehog-stage.*"))
 
 
-def test_rebuild_never_writes_into_a_directory_that_appears_at_the_output_path(tmp_path):
+@pytest.mark.parametrize("skipping_fails", [False, True])
+def test_rebuild_never_writes_into_a_directory_that_appears_at_the_output_path(
+    tmp_path, skipping_fails
+):
     root, env = _layout(tmp_path)
+    if skipping_fails:  # as mv of coreutils 9.4: exit 1 when -n keeps what is there
+        fake = tmp_path / "bin/mv"
+        fake.write_text(f'#!/bin/sh\n{shutil.which("mv")} "$@" && [ ! -e "$2" ]\n')
+        fake.chmod(0o755)
     bundle, binary = tmp_path / "bundle", tmp_path / "trufflehog"
     assert _run(_bash(), root / SCRIPT.name, "build", str(bundle), env=env).returncode == 0
     racing = {**env, "FAKE_MKDIR_AT": str(binary)}
