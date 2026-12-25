@@ -135,17 +135,19 @@ def _proxy_script(policy: str) -> str:
     return base64.b64decode(url.partition(";base64,")[2]).decode()
 
 
-def _run(tmp_path: Any) -> None:
-    asyncio.run(
-        backends._contained_docker_backend(
-            image="agent:1",
-            manifest=SimpleNamespace(),
-            exposed_ports=(),
-            scan_id=SCAN,
-            engagement_id=ENG,
-            gateway_spec_path=str(tmp_path / "gateway.json"),
-        )
+async def _backend(tmp_path: Any) -> None:
+    await backends._contained_docker_backend(
+        image="agent:1",
+        manifest=SimpleNamespace(),
+        exposed_ports=(),
+        scan_id=SCAN,
+        engagement_id=ENG,
+        gateway_spec_path=str(tmp_path / "gateway.json"),
     )
+
+
+def _run(tmp_path: Any) -> None:
+    asyncio.run(_backend(tmp_path))
 
 
 def test_the_gateway_is_on_both_private_networks_before_it_starts(
@@ -249,6 +251,99 @@ def test_a_gateway_that_cannot_join_the_proof_network_never_starts(
         _run(tmp_path)
     assert sorted(events) == ["remove gateway", f"remove {AGENT_NET}", f"remove {PROOF_NET}"]
     assert clients == []
+
+
+def test_an_agent_network_is_not_left_behind_when_the_proof_network_cannot_be_made(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    dc, events, clients = _start(monkeypatch, tmp_path)
+    create = dc.networks.create.side_effect
+
+    def refuse(name: str, **kw: Any) -> Any:
+        if name == PROOF_NET:
+            raise docker.errors.APIError("no more subnets")
+        return create(name, **kw)
+
+    dc.networks.create.side_effect = refuse
+    with pytest.raises(RuntimeError, match="no more subnets"):
+        _run(tmp_path)
+    assert events == [f"remove {AGENT_NET}"]
+    assert clients == []
+
+
+def _with_agent(monkeypatch: pytest.MonkeyPatch, events: list[str], start: Any) -> None:
+    """A client whose agent comes up, and whose proof browser is started by ``start``."""
+
+    class Client:
+        def __init__(self, _dc: Any) -> None: ...
+
+        async def create(self, **_k: Any) -> Any:
+            async def started() -> None:
+                events.append("start agent")
+
+            return SimpleNamespace(start=started)
+
+        def start_proof_browser(self) -> None:
+            start()
+
+        async def delete(self, _session: Any) -> None:
+            events.append("teardown")
+
+    monkeypatch.setattr(docker_client, "ReconDockerSandboxClient", Client)
+    monkeypatch.setattr(backends, "_wait_agent_ready", lambda *_a: True)
+
+
+@pytest.mark.parametrize("switch", ["1", ""])
+def test_the_proof_browser_is_up_before_the_run_begins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, switch: str
+) -> None:
+    _dc, events, _clients = _start(monkeypatch, tmp_path, switch=switch)
+    _with_agent(monkeypatch, events, lambda: events.append("start proof browser"))
+    _run(tmp_path)
+    proof = ["start proof browser"] if switch else []
+    assert events[events.index("start agent") :] == ["start agent", *proof]
+
+
+def test_no_run_begins_without_its_proof_browser(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _dc, events, _clients = _start(monkeypatch, tmp_path)
+
+    def start() -> None:
+        raise RuntimeError("not ready")
+
+    _with_agent(monkeypatch, events, start)
+    with pytest.raises(RuntimeError, match="not ready"):
+        _run(tmp_path)
+    assert events[-1] == "teardown"
+
+
+def test_a_cancelled_start_is_over_before_the_teardown_begins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _dc, events, _clients = _start(monkeypatch, tmp_path)
+    starting, go_on = threading.Event(), threading.Event()
+
+    def start() -> None:
+        starting.set()
+        go_on.wait(10)
+        events.append("start proof browser")
+
+    _with_agent(monkeypatch, events, start)
+
+    async def cancel_twice() -> None:
+        run = asyncio.create_task(_backend(tmp_path))
+        await asyncio.to_thread(starting.wait, 10)
+        for _ in range(2):
+            run.cancel()
+            await asyncio.sleep(0.05)
+        assert "teardown" not in events
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    asyncio.run(cancel_twice())
+    assert events[-2:] == ["start proof browser", "teardown"]
 
 
 def test_a_crashed_workers_proof_network_is_reaped_with_the_rest() -> None:
@@ -381,6 +476,49 @@ def test_the_proof_browser_is_alone_with_the_gateway_and_holds_nothing_of_the_ru
     assert int(kwargs["labels"]["recon.ttl_deadline"]) > 0
 
 
+def test_the_proof_browser_is_checked_and_given_its_own_policy_before_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    one = _Container("one", events)
+    client, _, _ = _client(monkeypatch, one)
+    client.recon_gateway_container = "gateway"
+    client.recon_browser_policy = "the agent's"
+    client.recon_proof.policy = "its own"
+    for name in ("_require_browser_wrapper", "_install_gateway_trust", "_install_browser_policy"):
+
+        def note(container: Any, *given: str, name: str = name) -> None:
+            assert container is one
+            events.append(" ".join([name, *given]))
+
+        monkeypatch.setattr(docker_client, name, note)
+    client.start_proof_browser()
+    assert events == [
+        "_require_browser_wrapper",
+        "_install_gateway_trust gateway",
+        "_install_browser_policy its own",
+        "start one",
+    ]
+
+
+def test_a_proof_browser_that_failed_and_cannot_be_removed_stays_known_to_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stuck = _Container("stuck", [])
+    stuck.status = "exited"
+    client, _, session = _client(monkeypatch, stuck)
+
+    def refuse(**_k: Any) -> None:
+        raise docker.errors.APIError("busy")
+
+    monkeypatch.setattr(stuck, "remove", refuse)
+    with pytest.raises(RuntimeError, match="readiness marker"):
+        client.start_proof_browser()
+    assert client.recon_proof.container is stuck
+    with pytest.raises(RuntimeError, match="no proof browser"):
+        asyncio.run(client.exec_proof_browser(session, "true", timeout=5))
+
+
 def test_a_proof_browser_that_never_becomes_ready_is_removed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -487,6 +625,27 @@ def test_a_replaced_proof_browser_is_ended_and_gone_first_and_its_refusals_still
     assert asyncio.run(client.browser_refusals(session)) == kept + (
         b'{"now": "agent"}\n{"pod_read_incomplete": true}\n'
     )
+
+
+@pytest.mark.parametrize("written", [b"x", b"x\n", b"x\n\n"])
+def test_a_record_without_a_last_newline_hides_nothing_after_it(
+    monkeypatch: pytest.MonkeyPatch, written: bytes
+) -> None:
+    short, one = b'{"pod_read_incomplete": true}\n', b'{"host": "a"}\n'
+    old, new = _Container("old", [], (0, (written, None))), _Container("new", [], (0, (one, None)))
+    client, _, session = _client(monkeypatch, old, new)
+    agent = client.docker_client.containers.get("agent")
+    agent.record = (0, (written, None))
+    client.start_proof_browser()
+    asyncio.run(client.replace_proof_browser(session))
+    assert asyncio.run(client.browser_refusals(session)) == b"x\nx\n" + one
+    new.record = (1, None)
+    assert asyncio.run(client.browser_refusals(session)) == b"x\nx\n" + short
+    # A replacement whose own read fails puts its mark after what was kept before.
+    new.ended = (137, b"")
+    monkeypatch.setattr(client, "start_proof_browser", lambda: None)
+    asyncio.run(client.replace_proof_browser(session))
+    assert client.recon_proof.replaced_refusals == b"x\n" + LOST
 
 
 def test_the_proof_browsers_refusals_survive_an_agent_read_that_fails(

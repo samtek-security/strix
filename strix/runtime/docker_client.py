@@ -380,12 +380,16 @@ def _end_all(container: Any) -> bool:
 
 
 def _refusal_record(container: Any) -> bytes:
-    """What the browser's refusal listener in this container recorded, b"" for none."""
+    """What the browser's refusal listener in this container recorded, b"" for none.
+
+    It ends in one newline, so that a record cut short, or one the agent wrote, cannot run into the
+    record or the "incomplete" mark that follows it.
+    """
     command = browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS)
     code, output = container.exec_run(command, demux=True, stdin=False)
     out = output[0] if isinstance(output, tuple) else output
     if code == 0:
-        return bytes(out or b"")
+        return bytes(out).rstrip(b"\n") + b"\n" if out else b""
     if code == browser_scope.RECORD_ABSENT:
         return b""
     raise RuntimeError(f"browser refusal record not read (exit {code})")

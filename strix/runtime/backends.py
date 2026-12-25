@@ -1040,7 +1040,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
                 f"contained agent for {scan_id!r} did not publish its readiness marker"
             )
         if proof_net is not None:
-            await asyncio.to_thread(client.start_proof_browser)
+            await _thread_to_its_end(client.start_proof_browser)
     except BaseException:
         if session is not None:
             try:
@@ -1051,6 +1051,21 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             _cleanup_boundary(gw)
         raise
     return client, session
+
+
+async def _thread_to_its_end(work: Callable[[], None]) -> None:
+    """Run ``work`` in a thread and, when cancelled, still wait for it: a teardown that began while
+    it ran would miss the container it was about to create."""
+    task = asyncio.ensure_future(asyncio.to_thread(work))
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({task})
+        task.exception()  # the cancel is what the caller hears of
+        raise
+    task.result()
 
 
 def _gateway_can_read_token(gateway: Any, token_mount: str = _REPORTER_TOKEN_MOUNT) -> bool:
