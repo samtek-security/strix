@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 from types import SimpleNamespace
@@ -201,6 +202,26 @@ async def test_a_refused_run_can_start_again_in_the_same_folder(
         broken.setattr(runner, "build_strix_agent", lambda **kw: build(**{**kw, "run_rules": None}))
         with pytest.raises(RunRulesError, match="lacks the run's signed rules"):
             await scan(script, run_rules=RULES)
+    assert script.seen == {}
+    await scan(script, run_rules=RULES)
+    assert script.seen.keys() == {"Root Agent"}
+
+
+@pytest.mark.parametrize("end", [asyncio.CancelledError, OSError])
+async def test_a_run_ended_before_its_first_agent_can_start_again(
+    scan: Any, monkeypatch: pytest.MonkeyPatch, end: type[BaseException]
+) -> None:
+    ended = []
+
+    def _ends(_config: Any) -> str:
+        ended.append(end)
+        raise end
+
+    script = _Script({}, {"Root Agent"})
+    with monkeypatch.context() as broken, contextlib.suppress(OSError):
+        broken.setattr(runner, "build_root_task", _ends)
+        await scan(script, run_rules=RULES)
+    assert ended == [end]
     assert script.seen == {}
     await scan(script, run_rules=RULES)
     assert script.seen.keys() == {"Root Agent"}
