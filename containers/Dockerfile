@@ -12,7 +12,6 @@ ENV GOBIN=/out/bin
 RUN mkdir -p /out/bin && \
     go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/httpx/cmd/httpx@v1.11.0 && \
     go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/katana/cmd/katana@v1.7.0 && \
-    go install -v -trimpath -ldflags="-s -w" github.com/jaeles-project/gospider@v1.1.6 && \
     go install -v -trimpath -ldflags="-s -w" github.com/projectdiscovery/interactsh/cmd/interactsh-client@v1.3.1
 
 FROM kalilinux/kali-rolling:latest@sha256:c6d78f57ebfdd9fec428a8b04f74876e66fddd08dfd328c076224a552e7332a3
@@ -58,7 +57,7 @@ RUN apt-get update && \
     less procps htop \
     iproute2 iputils-ping netcat-traditional \
     nmap ncat ndiff \
-    sqlmap nuclei naabu ffuf \
+    sqlmap nuclei ffuf \
     nodejs npm pipx \
     libcap2-bin \
     gdb \
@@ -170,8 +169,7 @@ RUN --mount=type=bind,source=containers/wordlists.sha256,target=/mnt/wordlists.s
     sha256sum -c --quiet /mnt/wordlists.sha256; \
     test "$(find . -type f | wc -l)" -eq "$(wc -l < /mnt/wordlists.sha256)"
 
-RUN pipx install arjun && \
-    pipx install dirsearch && \
+RUN pipx install dirsearch && \
     pipx inject dirsearch 'setuptools<81' && \
     pipx install wafw00f && \
     rm -rf /home/pentester/.cache/pip /home/pentester/.cache/uv
@@ -475,6 +473,11 @@ LABEL recon.sandbox.unprivileged="1"
 # A later package could pull it back in, so the build stops if it is here.
 RUN if command -v wapiti || dpkg-query -W wapiti 2>/dev/null || python3 -c "import wapitiCore" 2>/dev/null; then \
         echo "wapiti must not be in this image" >&2; exit 1; fi
+
+# gospider requests a link in the same step as it finds it, a delete link too. arjun guesses names such
+# as disable=security. naabu cannot use a proxy, so in a contained run it finds nothing (recon#5174).
+RUN for tool in naabu arjun gospider; do \
+        if command -v "$tool"; then echo "$tool must not be in this image" >&2; exit 1; fi; done
 
 # The contained image fails its build if anything of Caido is left in it: a file or directory with its
 # name, a Python or Debian package, or a notice. Runs last, over the finished filesystem.
