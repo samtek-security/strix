@@ -3,6 +3,7 @@ from os import PathLike
 from typing import Any
 
 class GatewayCaptureClient:
+    proof_browser: Any
     def __init__(
         self,
         exec_fn: Callable[..., Awaitable[Any]],
