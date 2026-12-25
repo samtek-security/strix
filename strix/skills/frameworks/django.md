@@ -2,6 +2,7 @@
 name: django
 description: Security testing playbook for Django applications covering ORM injection, middleware gaps, auth/session flaws, and template issues
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Django
 
