@@ -233,7 +233,7 @@ def _do_search(query: str) -> dict[str, Any]:
     if isinstance(resolved, dict):
         return resolved
     provider, api_key = resolved
-    logger.info("web_search provider=%s query (len=%d): %s", provider, len(query), query[:120])
+    logger.info("web_search provider=%s query (len=%d)", provider, len(query))
 
     def fetch() -> str:
         if provider == "exa":

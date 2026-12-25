@@ -1027,9 +1027,8 @@ def build_strix_agent(
     ]
 
     logger.info(
-        "Built %s agent '%s' (skills=%d, tools=%d, scan_mode=%s, whitebox=%s)",
+        "Built %s agent (skills=%d, tools=%d, scan_mode=%s, whitebox=%s)",
         "root" if is_root else "child",
-        name,
         len(skills or []),
         len(tools),
         scan_mode,

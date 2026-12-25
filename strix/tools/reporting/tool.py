@@ -1152,10 +1152,10 @@ def _do_delete(
         }
 
     logger.info(
-        "Vulnerability report %s deleted by %s: %s",
+        "Vulnerability report %s deleted by %s (reason_len=%d)",
         report_id,
-        agent_name or agent_id or "an agent",
-        delete_reason[:200],
+        agent_id or "an agent",
+        len(delete_reason),
     )
     return {
         "success": True,
@@ -1554,11 +1554,11 @@ async def _do_create(  # noqa: PLR0911, PLR0915
         }
     else:
         logger.info(
-            "Vulnerability report created: id=%s severity=%s cvss=%.1f title=%s",
+            "Vulnerability report created: id=%s severity=%s cvss=%.1f title_len=%d",
             report_id,
             severity,
             cvss_score,
-            title,
+            len(title),
         )
         return {
             "success": True,
@@ -2914,10 +2914,9 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
         }
     else:
         logger.info(
-            "Dependency report created: id=%s cve=%s package=%s severity=%s",
+            "Dependency report created: id=%s package_len=%d severity=%s",
             report_id,
-            parsed_cve,
-            package_name,
+            len(package_name),
             severity,
         )
         return {

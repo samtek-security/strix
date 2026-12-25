@@ -1067,9 +1067,8 @@ def _tiered_child(
         return factory(name=name, skills=skills), run_config
     if run_config_for is None:
         logger.warning(
-            "agent %s was granted tier %s, but this runner has no tier configs; "
+            "a child agent was granted tier %s, but this runner has no tier configs; "
             "running it on the run-wide model",
-            name,
             tier,
         )
         return factory(name=name, skills=skills), run_config
@@ -1213,9 +1212,8 @@ async def respawn_subagents(
 
             if start_parked:
                 logger.warning(
-                    "respawn %s (%s): starting parked from status=%s",
+                    "respawn %s: starting parked from status=%s",
                     child_id,
-                    name,
                     restored_status,
                 )
 
@@ -1260,9 +1258,8 @@ async def respawn_subagents(
                 hooks=hooks,
             )
             logger.info(
-                "respawned %s (%s) parent=%s task_len=%d",
+                "respawned %s parent=%s task_len=%d",
                 child_id,
-                name,
                 parent_id or "-",
                 len(md.get("task", "")),
             )
@@ -1988,12 +1985,12 @@ def _log_recovery(
         return
     logger.warning(
         "agent %s ended a turn without a lifecycle tool call (interactive=%s); "
-        "forcing tool continuation (%d/%d): %s",
+        "forcing tool continuation (%d/%d, output_len=%d)",
         agent_id,
         interactive,
         attempt,
         limit,
-        _final_output_preview(result),
+        len(str(getattr(result, "final_output", None) or "")),
     )
 
 
@@ -2003,16 +2000,6 @@ def _said_to_user(result: RunResultBase | None) -> bool:
         if isinstance(item, MessageOutputItem) and ItemHelpers.text_message_output(item).strip():
             return True
     return False
-
-
-def _final_output_preview(result: RunResultBase | None) -> str:
-    final_output = getattr(result, "final_output", None)
-    if final_output is None:
-        return "<none>"
-    text = str(final_output).replace("\n", " ").strip()
-    if not text:
-        return "<empty>"
-    return text[:300]
 
 
 async def _append_tool_required_message(
