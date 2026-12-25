@@ -104,7 +104,8 @@ Also test: precedence between `Host` and `X-Forwarded-Host`, IPv6 bracketing (`H
 
 The `X-Forwarded-*` family is informational — there is no protocol guarantee about who set them. Any application that trusts them past the boundary it controls is exploitable.
 
-- `X-Forwarded-For: 127.0.0.1` to bypass IP allowlists or rate limits keyed on client IP
+- `X-Forwarded-For: 127.0.0.1` to bypass IP allowlists. Where a limit is keyed on the client IP, one request that
+  shows the header changes the counter is the proof; never rotate it to keep sending
 - `X-Forwarded-Proto: https` to satisfy "HTTPS-only" checks while still using HTTP
 - `X-Forwarded-Host: attacker.tld` for the Host-confusion variants above
 - `X-Real-IP`, `Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `Forwarded` (RFC 7239) — same trust class under different conventions; select evidence-supported variants for the observed proxy/CDN stack

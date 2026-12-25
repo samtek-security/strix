@@ -110,11 +110,12 @@ query {
   u3:user(id:"3"){email}
 }
 ```
-Bypasses per-request rate limits; exposes per-field vs per-request auth inconsistencies.
+Shows whether limits and authorization apply per field or only per request. Three aliases are enough to
+tell. Never use aliases or batches to get past a rate limit, or to send several passwords or codes in one request.
 
 **Array Batching**
 
-If supported (non-standard), submit multiple operations to achieve partial failures and bypass limits.
+If supported (non-standard), submit two or three read operations and compare how each is authorized and counted.
 
 ### Input Manipulation
 
@@ -249,7 +250,7 @@ GET with query params
 
 **Timing & Rate Limits**
 - HTTP/2 multiplexing and connection reuse to widen timing windows
-- Batching to bypass rate limits
+- Whether a batch counts as one request, read from the limit headers of one small batch of reads
 
 **Naming Tricks**
 - Case/underscore variations

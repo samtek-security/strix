@@ -15,11 +15,11 @@ account. Never add delay, rotate through a proxy, split a guess across requests,
 adapt to get past a rate limit, a CAPTCHA or a lockout. Try at most 2 passwords per account in the
 whole run, counted across every agent, tool and service that shares the account, and only where the
 signed Rules of Engagement name password guessing or default/weak credential testing. One agent does
-all the tries on an account: before the first, look in `list_notes`, and if no other agent has the
-account, claim it with `create_note`. If another agent has it, leave it alone. Without that signed
-allowance, do not guess at all: report the account as a lead, not tested, with the reason. Every
-technique below is bounded by this, whether or not a denial-of-service or lockout rule is also
-signed.
+all the tries on an account. Before the first, look in `list_notes`; if no other agent has the
+account, claim it with `create_note`, then read `list_notes` again. The oldest claim (`created_at`)
+has the account, and every other agent leaves it alone. Without that signed allowance, do not guess
+at all: report the account as a lead, not tested, with the reason. Every technique below is bounded
+by this, whether or not a denial-of-service or lockout rule is also signed.
 
 ## Attack Surface
 

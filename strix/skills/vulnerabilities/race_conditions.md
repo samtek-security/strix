@@ -97,10 +97,10 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 
 ## Bypass Techniques
 
-- Distribute across IPs, sessions, and user accounts to evade per-entity throttles
+- Two of your own sessions or test accounts, where a lock is held per session or per user; never to get past a throttle
 - Switch methods/content-types/endpoints that trigger the same state change via different code paths
 - Intentionally trigger timeouts to provoke retries that cause duplicate side effects
-- Degrade the target (large payloads, slow endpoints) to widen race windows
+- Aim at a step that is slow by itself; never slow the target down to widen the window
 
 ## Special Contexts
 
