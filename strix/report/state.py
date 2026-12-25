@@ -1219,8 +1219,7 @@ class ReportState:
         digests = self.run_record.setdefault("agent_rules", {}).setdefault(agent_id, [])
         if digests[-1:] != [digest]:
             digests.append(digest)
-        # Written on every start, known digest or not: an earlier write may have failed. Only the
-        # record, because nothing else changed.
+        # Written on every start, known digest or not: an earlier write may have failed.
         write_run_record(self.get_run_dir(), self.run_record)
 
     def record_mcp_connection_status(self, status: list[dict[str, Any]]) -> None:

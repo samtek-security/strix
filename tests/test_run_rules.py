@@ -22,7 +22,7 @@ from strix.config import loader
 from strix.config.models import StrixProvider, _NonStreamingModel
 from strix.core import agents, execution, runner
 from strix.core.agents import AgentCoordinator
-from strix.core.run_rules import RunRulesError, received_digest, with_rules
+from strix.core.run_rules import MAX_BYTES, RunRulesError, received_digest, with_rules
 from strix.llm import compaction, request_log
 from strix.report import state as report_module
 from strix.runtime import session_manager
@@ -159,46 +159,51 @@ async def test_every_way_to_start_an_agent_gives_it_the_rules(scan: Any) -> None
     assert "Avoid the archive." not in json.dumps(scan.record)
 
 
-async def test_a_run_that_had_rules_does_not_resume_without_them(scan: Any) -> None:
-    await scan(_Script({}, {"Root Agent"}), run_rules=RULES)
-    again = _Script({}, {"Root Agent"})
-    with pytest.raises(RunRulesError, match="had signed rules and now has none"):
-        await scan(again)
-    assert again.seen == {}
-
-
-def _disk_full(*_args: Any) -> None:
-    raise OSError("disk full")
-
-
-@pytest.mark.parametrize(
-    ("name", "broken", "reason"),
-    [
-        ("_global_report_state", None, "keeps no record"),
-        ("write_run_record", _disk_full, "could not be recorded"),
-    ],
-)
-async def test_a_run_that_cannot_record_its_rules_does_not_start(
-    scan: Any, monkeypatch: pytest.MonkeyPatch, name: str, broken: Any, reason: str
+@pytest.mark.parametrize("config", [{}, {"run_rules": ""}])
+async def test_recon_starts_no_run_without_rules(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]
 ) -> None:
-    monkeypatch.setattr(report_module, name, broken)
-    script = _Script({}, {"Root Agent"})
-    with pytest.raises(RunRulesError, match=reason):
+    started: list[Any] = []
+
+    async def _started(**kwargs: Any) -> None:
+        started.append(kwargs)
+
+    monkeypatch.setattr(runner, "_run_scan", _started)
+    with pytest.raises(RunRulesError, match="no agent was started"):
+        await runner.run_recon_scan(scan_config=config, image="unused")
+    assert started == []
+    await runner.run_recon_scan(scan_config={"run_rules": RULES}, image="unused")
+    assert len(started) == 1
+
+
+async def test_agents_start_and_resume_when_the_digest_cannot_be_written(
+    scan: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _disk_full(*_args: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(report_module.ReportState, "record_agent_rules", _disk_full)
+    names = {"Root Agent", "first"}
+    for turns in ({"Root Agent": [_child("first")]}, {}):
+        script = _Script(turns, names)
+        caplog.clear()
         await scan(script, run_rules=RULES)
-    assert script.seen == {}
+        assert script.seen.keys() == names
+        assert caplog.text.count("signed rules was not recorded") == len(names)
 
 
-def test_a_digest_that_could_not_be_written_is_written_on_the_next_start(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+async def test_a_refused_run_can_start_again_in_the_same_folder(
+    scan: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state = report_module.ReportState("rules")
-    state._run_dir = tmp_path
-    with monkeypatch.context() as full:
-        full.setattr(report_module, "write_run_record", _disk_full)
-        with pytest.raises(OSError, match="disk full"):
-            state.record_agent_rules("root", "d1")
-    state.record_agent_rules("root", "d1")
-    assert json.loads((tmp_path / "run.json").read_text())["agent_rules"] == {"root": ["d1"]}
+    build = runner.build_strix_agent
+    script = _Script({}, {"Root Agent"})
+    with monkeypatch.context() as broken:
+        broken.setattr(runner, "build_strix_agent", lambda **kw: build(**{**kw, "run_rules": None}))
+        with pytest.raises(RunRulesError, match="lacks the run's signed rules"):
+            await scan(script, run_rules=RULES)
+    assert script.seen == {}
+    await scan(script, run_rules=RULES)
+    assert script.seen.keys() == {"Root Agent"}
 
 
 async def test_the_rules_survive_a_shortened_history(
@@ -237,11 +242,22 @@ async def test_a_root_with_a_prompt_of_its_own_gets_the_rules(scan: Any, replace
 
 
 @pytest.mark.parametrize(
-    "rules", ["", " \n", None, ["a"], "a</signed_rules>b", "a<signed_rules>b", "a<cache_point>b"]
+    ("rules", "reason"),
+    [
+        ("", "are empty"),
+        (" \n", "are empty"),
+        (None, "are empty"),
+        (["a"], "are empty"),
+        ("a</signed_rules>b", "reserved text"),
+        ("a<signed_rules>b", "reserved text"),
+        ("a<cache_point>b", "reserved text"),
+        ("a\ud800b", "a broken character"),
+        ("é" * (MAX_BYTES // 2) + "a", f"take {MAX_BYTES + 1} bytes and may take {MAX_BYTES}"),
+    ],
 )
-async def test_no_run_starts_without_usable_rules(scan: Any, rules: Any) -> None:
+async def test_no_run_starts_without_usable_rules(scan: Any, rules: Any, reason: str) -> None:
     script = _Script({}, {"Root Agent"})
-    with pytest.raises(RunRulesError, match="no agent was started"):
+    with pytest.raises(RunRulesError, match=f"{reason}, so no agent was started"):
         await scan(script, run_rules=rules)
     assert script.seen == {}
 
