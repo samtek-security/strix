@@ -50,6 +50,9 @@ for entry in sqlmap "python3 /usr/share/sqlmap/sqlmap.py"; do
         echo "ok    $entry refuses --data"
     else echo "FAIL  $entry: took --data"; fail=1; fi
 done
+if python3 /usr/local/lib/recon/sqlmap/smoke_body.py 2>&1 | grep -q "Refused: a request with a body"; then
+    echo "ok    sqlmap stops a request with a body where it is sent"
+else echo "FAIL  sqlmap: a request with a body went out"; fail=1; fi
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
 check naabu naabu -version

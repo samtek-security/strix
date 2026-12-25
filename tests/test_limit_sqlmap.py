@@ -8,11 +8,15 @@ import pytest
 
 SQLMAP = Path(__file__).resolve().parents[1] / "containers/sqlmap"
 TEST = (
-    "<test><title>{0}</title><risk>{1}</risk>"
+    "<test><title>{0}</title><risk>{1}</risk><where>1</where>"
     "<request><payload>{2}</payload><comment>{3}</comment></request></test>"
 )
 SAFE = TEST.format("and", 1, "AND 1=1 &lt;", "")
+TARGET = ["-u", "http://a.test/?id=1"]
 BOUNDARY = "<boundary><prefix>{0}</prefix><suffix>{1}</suffix></boundary>"
+
+
+sys.path.insert(0, str(SQLMAP))  # read_only imports allowed_options, as it does inside sqlmap
 
 
 def _load(name):
@@ -29,6 +33,7 @@ options = _load("allowed_options")
 @pytest.fixture
 def sqlmap(tmp_path):
     (tmp_path / "lib/request").mkdir(parents=True)
+    (tmp_path / "lib/controller").mkdir()
     for name, patches in limit.PATCHES.items():
         (tmp_path / name).write_text("".join(before for before, _ in patches))
     folder = tmp_path / "data/xml/payloads"
@@ -39,9 +44,10 @@ def sqlmap(tmp_path):
         TEST.format("low risk or", 1, "OR 1=(SELECT SLEEP(5))", ""),
         TEST.format("comment", 1, "AND 1=1", "--"),
         TEST.format("rlike", 1, "RLIKE 0", ""),
+        TEST.format("another value", 1, "(SELECT 1234)", "").replace(">1</where", ">3</where"),
     ]
     for name in (*limit.KEPT, *limit.EMPTIED):
-        (folder / name).write_text(f"<root>{SAFE}{''.join(unsafe)}</root>")
+        (folder / name).write_text(f"<root>{SAFE * 30}{''.join(unsafe)}</root>")
     around = [
         ("'", " AND 'a'='a"),
         ("'", " OR 'a'='b"),
@@ -50,7 +56,7 @@ def sqlmap(tmp_path):
         ("'+(", ")+'"),
     ]
     (tmp_path / "data/xml/boundaries.xml").write_text(
-        f"<root>{''.join(BOUNDARY.format(*pair) for pair in around)}</root>"
+        f"<root>{''.join(BOUNDARY.format(*pair) for pair in around) * 15}</root>"
     )
     return tmp_path
 
@@ -72,10 +78,10 @@ def test_only_tests_that_narrow_the_rows_stay(sqlmap):
     assert done.returncode == 0, done.stderr
     assert _run("--check", sqlmap).returncode == 0
     for name in limit.KEPT:
-        assert (sqlmap / "data/xml/payloads" / name).read_text().count("<test>") == 1
+        assert (sqlmap / "data/xml/payloads" / name).read_text().count("<test>") == 30
     for name in limit.EMPTIED:
         assert "<test>" not in (sqlmap / "data/xml/payloads" / name).read_text()
-    assert (sqlmap / "data/xml/boundaries.xml").read_text().count("<boundary>") == 1
+    assert (sqlmap / "data/xml/boundaries.xml").read_text().count("<boundary>") == 15
 
 
 @pytest.mark.parametrize(
@@ -83,13 +89,16 @@ def test_only_tests_that_narrow_the_rows_stay(sqlmap):
     [
         ("lib/request/connect.py", "changed"),
         ("sqlmap.py", "changed"),
+        ("lib/controller/checks.py", "changed"),
         ("data/xml/payloads/error_based.xml", "<root></root>"),
+        ("data/xml/payloads/error_based.xml", f"<root>{SAFE * 5}</root>"),
         (
             "data/xml/payloads/error_based.xml",
-            f"<root><group>{SAFE}{TEST.format('or', 3, 'x', '')}</group></root>",
+            f"<root><group>{SAFE * 30}{TEST.format('or', 3, 'x', '')}</group></root>",
         ),
-        ("data/xml/payloads/new.xml", f"<root>{SAFE}</root>"),
+        ("data/xml/payloads/new.xml", f"<root>{SAFE * 30}</root>"),
         ("data/xml/boundaries.xml", "<root></root>"),
+        ("data/xml/boundaries.xml", f"<root>{BOUNDARY.format('', '')}</root>"),
     ],
 )
 def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
@@ -111,6 +120,20 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
         ("URL, (), (), 'WebSocket'", "the method WebSocket"),
         ("URL + '&_method=DELETE', {}, (None, None), 'GET', None", "the parameter _method=DELETE"),
         ("URL + '&%5Fmethod[]=put', {}, (None, None), 'GET', None", "the parameter _method=put"),
+        *(
+            (
+                f"'http://a.test{address}', {{}}, (None, None), 'GET', None",
+                f"names an action, {why}",
+            )
+            for address, why in (
+                ("/items/delete?id=5", "delete"),
+                ("/deleteItem.php?id=5", "delete"),
+                ("/items/%64elete/5?id=5", "delete"),
+                ("/index.php?action=remove&id=5", "remove"),
+                ("/index.php?id=5&do=Update", "Update"),
+                ("/index.php?logout=1&id=5", "logout"),
+            )
+        ),
     ],
 )
 def test_a_request_that_may_write_ends_the_scan(call, why):
@@ -119,33 +142,55 @@ def test_a_request_that_may_write_ends_the_scan(call, why):
         [sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd=SQLMAP
     )
     assert done.returncode == 2
-    assert f"Refused: {why}" in done.stderr
+    assert why in done.stderr.splitlines()[-1]
 
 
 def test_a_reading_request_passes():
     read_only = _load("read_only")
     read_only.require_read(
-        "http://a.test/?_method=get", {b"Cookie": b"a=1"}, (None, None), "GET", None
+        "http://a.test/updated-items?q=how to delete&_method=get",
+        {b"Cookie": b"a=1"},
+        (None, None),
+        "GET",
+        None,
     )
-    read_only.require_read("http://a.test/?method=DELETE", {}, (None, None), "HEAD", "HEAD")
+    read_only.require_read("http://a.test/?method=get", {}, (None, None), "HEAD", "HEAD")
 
 
-def test_the_safe_values_are_always_set(monkeypatch):
+def test_sqlmap_gets_fields_and_the_safe_values_are_always_set(monkeypatch):
     monkeypatch.setenv("SQLMAP_RISK", "3")
     given = options.checked(
-        ["-u", "http://a.test/?id=1", "-p", "id", "--level", "5", "--batch", "--dump"]
+        ["-u", "http://a.test/?id=1", "-p", "id", "--level", "5", "--batch", "--dump", "-v", "0"]
     )
-    assert given == [
-        "--url=http://a.test/?id=1",
-        "--level=5",
-        "--threads=1",
-        "--dump",
-        "-p",
-        "id",
-        *options.FIXED,
-    ]
+    assert given == {
+        "url": "http://a.test/?id=1",
+        "testParameter": "id",
+        "level": 5,
+        "threads": 1,
+        "verbose": 0,
+        "dumpTable": True,
+        **options.FIXED,
+    }
     assert "SQLMAP_RISK" not in options.os.environ
-    assert options.checked(["--version"]) == ["--version"]
+
+
+@pytest.mark.parametrize("option", [*options.VALUES, *options.FLAGS, "-u", "-v", "--level"])
+@pytest.mark.parametrize(
+    "smuggled", ["--suffix= OR 1=1", "--data=a=1", "-r/tmp/x", "\u4e00\u4e00risk=3"]
+)
+@pytest.mark.parametrize("joined", ["{0}{1}", "{0}={1}", "{0} {1}"])
+def test_no_value_becomes_another_option(option, smuggled, joined):
+    given = joined.format(option, smuggled)
+    arguments = [option, smuggled] if joined == "{0} {1}" else [given]
+    before = options.checked(TARGET)
+    try:
+        fields = options.checked([*TARGET, *arguments])
+    except SystemExit as stopped:
+        assert stopped.code == 2
+        return
+    changed = {name: value for name, value in fields.items() if before.get(name) != value}
+    assert list(changed) == [options.VALUES[option][0]]
+    assert smuggled in changed[options.VALUES[option][0]]
 
 
 @pytest.mark.parametrize(
@@ -179,24 +224,32 @@ def test_the_safe_values_are_always_set(monkeypatch):
         "--second-url=x",
         "--safe-post=x",
         "--csrf-url=x",
+        "-v--suffix= OR 1=1",
+        "-v--data=a=1",
+        "-v",
+        "-v7",
+        "-D=",
+        "-p=",
+        "--string=",
+        "--timeout=x",
+        "--start=1;2",
+        "--dump=x",
+        "--tab",
+        "\u2014data=a=1",
     ],
 )
 def test_any_other_option_stops_with_one_line(extra, capsys):
     with pytest.raises(SystemExit) as stopped:
-        options.checked(["-u", "http://a.test/?id=1", extra])
+        options.checked([*TARGET, extra])
     assert stopped.value.code == 2
     assert "sqlmap: error: " in capsys.readouterr().err
 
 
-def test_a_second_answer_does_not_replace_the_fixed_one():
-    given = options.checked(
-        ["-u", "http://a.test/?id=1", "--answers=extending=N", "--answers=extending=N"]
-    )
-    assert [value for value in given if value.startswith("--answers")] == ["--answers=extending=N"]
+def test_a_fixed_value_can_only_be_repeated():
+    given = options.checked([*TARGET, "--answers=extending=N", "--risk=1", "--technique=BE"])
+    assert given.items() >= options.FIXED.items()
     with pytest.raises(SystemExit):
-        options.checked(
-            ["-u", "http://a.test/?id=1", "--answers=extending=N", "--answers=extending=Y"]
-        )
+        options.checked([*TARGET, "--answers=extending=N", "--answers=extending=Y"])
 
 
 def test_the_image_limits_the_installed_scanner():

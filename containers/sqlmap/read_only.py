@@ -2,18 +2,42 @@
 # ruff: noqa: INP001  (copied into the installed sqlmap, not a package module)
 
 import os
+import re
 import sys
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+from allowed_options import HAND_TEST
 
 
-REFUSED = """
-[!] sqlmap in this image only sends GET and HEAD, without a body: its tests can change or delete
-every row of a table. Test an address that writes by hand: one field, on a record this run created,
-one quote inside a word (zq7'zq7) against two (zq7''zq7). No quote at the end, no AND, no OR, no
-comment, no delay. A difference is a lead, not a proof. For anything else file a lead that was not
-tested, with the reason.
-Refused: {why}
-"""
+REFUSED = (
+    """
+[!] sqlmap in this image only sends GET and HEAD, without a body, to an address that reads: its
+tests can change or delete rows. """
+    + HAND_TEST
+    + "\nRefused: {why}\n"
+)
+# The words that keep Recon's own injection step off a GET (_DESTRUCTIVE_VERBS in injection.py).
+# A test in Recon compares the two.
+WRITE_WORDS = frozenset(
+    """
+    accept ack acknowledge activate add adjust allocate apply approve archive assign attach
+    authorize ban block book bookmark cancel capture change charge chargeback checkout claim
+    clear clone close comment commit complete confirm connect create credit deactivate debit
+    decline decrement delete deliver demote deny deposit deprovision destroy detach disable
+    disburse discard disconnect dismiss dispatch downgrade downvote drop duplicate edit email
+    enable enqueue enroll escalate evict exec execute expire export extend finalize flag flush
+    follow fulfill generate grant hide impersonate import increment insert invite issue join
+    kill leave like link load lock logout mark merge migrate modify mute new notify pay perform
+    persist pin post process promote provision prune publish purchase purge put rate react
+    reboot rebuild reconcile redeem refresh refund register reject remind remit remove renew
+    reopen report resend reserve reset resolve restart restore resume retry reverse revoke
+    rollback rotate run save schedule seed send set settle share ship signout signup sms snooze
+    soft star store submit subscribe suspend sync tag terminate toggle touch transfer trigger
+    truncate unassign unblock unenroll unfollow unhide unlike unlink unlock unmute unpin
+    unpublish unstar unsubscribe untag update upgrade upload upsert upvote verify void vote wipe
+    wire withdraw write
+    """.split()  # noqa: SIM905  (191 words read better than 191 strings)
+)
 
 
 def require_read(url, headers, bodies, *methods):
@@ -32,6 +56,18 @@ def require_read(url, headers, bodies, *methods):
         stop("a request with a body")
     if writing or override:
         stop("the method " + writing[0] if writing else override[0])
+    if word := write_word(str(url)):
+        stop(f"the address names an action, {word}")
+
+
+def write_word(url):
+    """The action an address names: a word of its path, or a whole parameter name or value."""
+    address = urlsplit(url)
+    path = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", unquote(address.path))
+    named = re.split(r"[/_\-.:;\s]+", path)
+    for pair in parse_qsl(address.query, keep_blank_values=True):
+        named += [part.strip() for part in pair]
+    return next((word for word in named if word.lower() in WRITE_WORDS), None)
 
 
 def stop(why):

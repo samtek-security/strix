@@ -1,9 +1,11 @@
 """Limit the installed sqlmap to requests and tests that cannot change a customer's rows.
 
 - lib/request/connect.py: the one function that sends a request refuses all but GET and HEAD
+- lib/controller/checks.py: no random number in place of the value, it can be somebody else's record
 - sqlmap.py: only the options in allowed_options.py
 - the tests: boolean and error only, at risk 1, none with OR or a comment. A comment cuts off what
   follows in the statement, the WHERE included. The same for the text around a test, boundaries.xml.
+  None that replaces the value: what it puts there can be somebody else's record.
 
 Usage: limit.py SQLMAP_DIR, or limit.py --check SQLMAP_DIR to verify an image
 """
@@ -16,7 +18,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-KEPT = ("boolean_blind.xml", "error_based.xml")
+# How many tests each file keeps at least. Far fewer means sqlmap has changed its format.
+KEPT = {"boolean_blind.xml": 15, "error_based.xml": 30}
+BOUNDARIES = 15
 EMPTIED = ("inline_query.xml", "stacked_queries.xml", "time_blind.xml", "union_query.xml")
 # RLIKE compares the whole condition with the value: with 0 it matches every other row.
 WIDE = re.compile(r"\bOR\b|--|#|/\*|SQL_COMMENT|%00|;|RLIKE", re.IGNORECASE)
@@ -29,6 +33,8 @@ SEND = (
 )
 SOCKET = "            if webSocket:\n                ws = websocket.WebSocket()\n"
 START = "    sys.dont_write_bytecode = True\n"
+PARSED = "        args = cmdLineParser()\n"
+GUESS = "    kb.matchRatio = None\n    dynResult = None\n    randInt = randomInt()\n"
 IMPORT = "from lib.request.read_only import require_read  # Added by Samtek\n"
 PATCHES = {
     "lib/request/connect.py": (
@@ -56,9 +62,15 @@ PATCHES = {
         (
             START,
             START
-            + "    from allowed_options import checked  # Added by Samtek\n"
-            + "    sys.argv[1:] = checked(sys.argv[1:])\n",
+            + "    from allowed_options import ARGUMENTS, checked  # Added by Samtek\n"
+            + '    if sys.argv[1:] != ["--version"]:\n'
+            + "        checked_fields = checked(sys.argv[1:])\n"
+            + "        sys.argv[1:] = ARGUMENTS\n",
         ),
+        (PARSED, PARSED + "        vars(args).update(checked_fields)  # Added by Samtek\n"),
+    ),
+    "lib/controller/checks.py": (
+        (GUESS, "    return None  # Added by Samtek: the check sends a random number\n" + GUESS),
     ),
 }
 
@@ -98,12 +110,12 @@ def problems(root: Path) -> list[str]:
         found.append("the payload files have changed")
     for name in (*KEPT, *EMPTIED):
         tests = list(ET.parse(folder / name).getroot().iter("test"))  # noqa: S314
-        if bool(tests) != (name in KEPT):
+        if len(tests) < KEPT.get(name, 0) or (tests and name in EMPTIED):
             found.append(f"{name} has {len(tests)} tests")
         found += [f"{name}: {test.findtext('title')}" for test in tests if _wide_test(test)]
     entries = list(ET.parse(root / "data/xml/boundaries.xml").getroot().iter("boundary"))  # noqa: S314
-    if not entries:
-        found.append("boundaries.xml is empty")
+    if len(entries) < BOUNDARIES:
+        found.append(f"boundaries.xml has {len(entries)} entries")
     found += [f"boundary: {_sent(entry)}" for entry in entries if WIDE_AROUND.search(_sent(entry))]
     return found
 
@@ -111,7 +123,8 @@ def problems(root: Path) -> list[str]:
 def _wide_test(test: ET.Element) -> bool:
     risks = [(risk.text or "").strip() for risk in test.iter("risk")]
     comments = any((comment.text or "").strip() for comment in test.iter("comment"))
-    return risks != ["1"] or comments or bool(WIDE.search(_sent(test)))
+    replaces = (test.findtext("where") or "").strip() != "1"
+    return risks != ["1"] or comments or replaces or bool(WIDE.search(_sent(test)))
 
 
 def _sent(entry: ET.Element) -> str:

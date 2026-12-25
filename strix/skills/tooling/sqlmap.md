@@ -13,7 +13,8 @@ Official docs:
 This image limits sqlmap to requests that read. One test on an address that writes can change or
 delete every row of a table, so it only sends GET and HEAD, without a body, and only runs the boolean
 and error techniques at risk 1. It has no test left with an OR condition, a comment, a delay or a
-union. Any option not listed here stops it before the first request.
+union, and none that puts another value in place of yours. Any option not listed here stops it before
+the first request. So does an address that names an action (`/items/delete`, `?action=save`).
 
 Canonical syntax:
 `sqlmap -u "<target_url_with_params>" -p <param> [options]`
@@ -40,19 +41,25 @@ Common patterns:
 
 Use it only on an address that reads:
 - A GET can write too. Do not point it at an address that saves, deletes, sends, signs out or counts.
+  sqlmap cannot tell when the address does not say so. On such an address its plain `AND` can hit a whole
+  group: `folder IN (5 AND 1=1)` is folder 1.
 - Never call the package from Python or change its files to get past the limits. Never move a value from
   a form or a body into the address to have it scanned.
 
 An address that writes (POST, PUT, PATCH, DELETE, or a GET that saves):
 - Test it by hand, one field at a time, and only on a record this run created itself.
+- Take a text field that is stored. Never the field that picks the record: with two quotes it names
+  another one, and in a `NOT IN` or `<>` it hits all the others.
 - Send one quote inside a word, then two: `zq7'zq7` and `zq7''zq7`. The single quote breaks the statement,
   so nothing is written. Keep the digit before each quote.
 - Never put the quote at the end of the value: it can swallow the text up to the next field, and if that
   field starts a comment, the `WHERE` is gone.
 - No `AND` either: `IN (5 AND 1=1)` becomes `IN (1)` and hits another row. No `OR`, comment or delay.
-- An error for one quote and none for two is a lead, not a proof. Put the old value back or delete the record.
+- One quote fails and two work: a lead, not a proof. Both fail: not tested, which is not the same as
+  safe. A number without quotes around it always gives that. Put the old value back or delete the record.
 - For anything else, and without such a record, file a lead that was not tested, and say why.
-- Measured on SQLite, MySQL, MariaDB and PostgreSQL. Not on SQL Server or Oracle: do not test those this way.
+- Measured on SQLite, MySQL, MariaDB and PostgreSQL. Do not test SQL Server, Oracle or a database you do
+  not know this way: file the lead as not tested.
 
 Usage rules:
 - Keep authenticated context (`--cookie`/`--headers`) aligned with manual validation state.
