@@ -402,6 +402,57 @@ async def test_denied_decision_resumes_with_reject() -> None:
     assert "ask-1" in (message or "")
 
 
+class _HintingGateway(_ScriptedGateway):
+    """A channel that knows why nobody could approve a request."""
+
+    def refusal_hint(self, key: str) -> str:
+        known = [*(request["dedup_key"] for request in self.requests), "call-1"]
+        return "Ask again with a shorter one." if key in known else ""
+
+
+@pytest.mark.asyncio
+async def test_the_agent_reads_why_a_denied_call_could_not_be_approved() -> None:
+    for statuses, count in ((["denied"], 1), (["approved"], 0)):
+        gateway = _HintingGateway(statuses)
+        context = {INTERCEPTION_RULES_KEY: [_ask_rule()], APPROVAL_GATEWAY_KEY: gateway}
+        state = await _resolve_interruptions(
+            _FakeInterruptedStream([_item()]), context=context, report=None
+        )
+        messages = [message or "" for _, message in state.rejected]
+        assert len(messages) == count
+        assert all("ask-1" in m and m.endswith(" Ask again with a shorter one.") for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_the_agent_reads_why_a_deferred_replay_could_not_be_approved() -> None:
+    class Client:
+        _is_gateway_capture = True
+
+        async def replay_deferred(self, **_kwargs: Any) -> None:
+            raise ValueError("gateway replay refused")
+
+    client, arguments = Client(), {"request_id": "cap-1"}
+    for gateway, end in (
+        (_HintingGateway([]), " Ask again with a shorter one."),
+        (None, "refused"),
+    ):
+        context = {"agent_id": "agent-a", "caido_client": client, APPROVAL_GATEWAY_KEY: gateway}
+        assert interception.remember_deferred_replay(
+            context, "agent-a", "call-1", arguments, client, "ticket", time.monotonic() + 30
+        )
+        ctx = ToolContext(
+            context=context,
+            tool_name="repeat_request",
+            tool_call_id="call-1",
+            tool_arguments="{}",
+        )
+        result = json.loads(
+            await proxy_tools.repeat_request.on_invoke_tool(ctx, json.dumps(arguments))
+        )
+        assert result["success"] is False
+        assert "gateway replay refused" in result["error"] and result["error"].endswith(end)
+
+
 @pytest.mark.asyncio
 async def test_unexplained_pause_defaults_to_deny() -> None:
     """No rule matches and/or no gateway configured: reject, never guess allow."""

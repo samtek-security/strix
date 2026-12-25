@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
 
-from strix.core.interception import consume_deferred_replay
+from strix.core.interception import consume_deferred_replay, refusal_hint
 from strix.runtime.caido_handle import CaidoBootstrapHandle
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy import caido_api
@@ -184,14 +184,14 @@ def _gateway_only(name: str) -> str:
     )
 
 
-def _err(name: str, exc: Exception) -> str:
+def _err(name: str, exc: Exception, hint: str = "") -> str:
     # Caido-side failures (timeouts, bad filters, ...) are returned to the model, not our bugs.
     if isinstance(exc, BaseError):
         logger.warning("%s failed", name, exc_info=True)
     else:
         logger.exception("%s failed", name)
     return json.dumps(
-        {"success": False, "error": f"{name} failed: {exc}"},
+        {"success": False, "error": f"{name} failed: {exc}" + (f" {hint}" if hint else "")},
         ensure_ascii=False,
         default=str,
     )
@@ -517,7 +517,7 @@ async def repeat_request(
             )
             return _format_replay_tool_result(result)
         except Exception as exc:  # noqa: BLE001
-            return _err("repeat_request", exc)
+            return _err("repeat_request", exc, refusal_hint(context, call_id))
     mods = modifications or {}
 
     async def _do(client: Client) -> dict[str, Any] | None:

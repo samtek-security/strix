@@ -49,6 +49,7 @@ from strix.core.interception import (
     evaluate,
     evaluated_for,
     gateway_from_context,
+    refusal_hint,
     remember_deferred_replay,
     replay_arguments,
     rules_from_context,
@@ -502,9 +503,11 @@ def _unexplained_pause_rejection_message(tool_name: str) -> str:
     )
 
 
-def _decision_rejection_message(decision: InterceptionDecision, outcome: str) -> str:
+def _decision_rejection_message(
+    decision: InterceptionDecision, outcome: str, hint: str = ""
+) -> str:
     base = f"Denied by interception rule {decision.rule.id!r} ({outcome})."
-    return f"{base} {decision.rule.description}".strip() if decision.rule.description else base
+    return " ".join(part for part in (base, decision.rule.description, hint) if part).strip()
 
 
 class _AskDeadlineError(Exception):
@@ -831,7 +834,12 @@ async def _resolve_interruptions(  # noqa: PLR0912
         if outcome == "approved":
             state.approve(item)
         else:
-            state.reject(item, rejection_message=_decision_rejection_message(decision, outcome))
+            state.reject(
+                item,
+                rejection_message=_decision_rejection_message(
+                    decision, outcome, refusal_hint(context, dedup)
+                ),
+            )
     return state
 
 
