@@ -1,0 +1,245 @@
+"""Every agent gets the run's signed rules in its own system prompt, however it was started."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from agents.items import ModelResponse
+from agents.models.interface import Model
+from agents.sandbox import Manifest
+from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+from agents.usage import Usage
+from openai.types.responses import ResponseFunctionToolCall
+
+from strix.agents import prompt
+from strix.config import loader
+from strix.config.models import StrixProvider, _NonStreamingModel
+from strix.core import agents, execution, runner
+from strix.core.agents import AgentCoordinator
+from strix.core.run_rules import RunRulesError
+from strix.llm import compaction, request_log
+from strix.report import state as report_module
+from strix.runtime import session_manager
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+RULES = 'Test only app.example.\nQuoted from the signed document: "Avoid the archive."'
+NEWER = f"{RULES}\nAnalysis only."
+
+
+_Call = tuple[str, dict[str, Any]]
+
+
+class _Script(Model):
+    """Plays each agent's turns and keeps what every request to the model held."""
+
+    def __init__(self, turns: dict[str, list[_Call]], expect: set[str]) -> None:
+        self.turns = turns
+        self.expect = expect
+        self.seen: dict[str, list[tuple[str, str]]] = {}
+        self.idle: set[str] = set()
+        self.all_in = asyncio.Event()
+
+    async def get_response(
+        self,
+        system_instructions: str | None,
+        input: Any,  # noqa: A002
+        *_a: Any,
+        **_k: Any,
+    ) -> Any:
+        name = str(request_log.current_call_context().agent_name)
+        calls = self.seen.setdefault(name, [])
+        calls.append((system_instructions or "", json.dumps(input, default=str)))
+        turns = self.turns.get(name, [])
+        if len(calls) > len(turns):
+            self.idle.add(name)
+            if self.expect <= self.idle:
+                self.all_in.set()
+            await asyncio.Event().wait()
+        tool, arguments = turns[len(calls) - 1]
+        call = ResponseFunctionToolCall(
+            type="function_call",
+            call_id=f"{name}-{len(calls)}",
+            name=tool,
+            arguments=json.dumps(arguments),
+        )
+        return ModelResponse(output=[call], usage=Usage(), response_id=None)
+
+    def stream_response(self, *_a: Any, **_k: Any) -> Any:
+        raise NotImplementedError
+
+
+def _child(name: str, **more: Any) -> _Call:
+    return "create_agent", {"name": name, "task": f"Look at {name}.", "skills": ["xss"], **more}
+
+
+@pytest.fixture
+def scan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    monkeypatch.setenv("STRIX_LLM", "openai/gpt-4o")
+    monkeypatch.setenv("LLM_API_KEY", "unused")
+    monkeypatch.setattr(loader, "_cached", None)
+    monkeypatch.setattr(loader, "_override", None)
+    monkeypatch.setattr(runner, "run_dir_for", lambda _scan_id: tmp_path)
+    monkeypatch.setattr(agents, "_CANCEL_DESCENDANTS_GRACE_S", 0.2)
+    state = report_module.ReportState("rules")
+    state._run_dir = tmp_path
+    monkeypatch.setattr(report_module, "_global_report_state", state)
+
+    async def _sandbox(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        client = UnixLocalSandboxClient()
+        session = await client.create(manifest=Manifest(root=str(tmp_path / "work")))
+        return {"client": client, "session": session, "caido_client": None}
+
+    async def _cleanup(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(session_manager, "create_or_reuse", _sandbox)
+    monkeypatch.setattr(session_manager, "cleanup", _cleanup)
+
+    async def _run(script: _Script, *, options: Any = None, **config: Any) -> None:
+        monkeypatch.setattr(StrixProvider, "get_model", lambda *_a: _NonStreamingModel(script))
+        run = asyncio.create_task(
+            runner.run_strix_scan(
+                scan_config={"targets": [], "user_instructions": "Start here.", **config},
+                scan_id="rules",
+                image="unused",
+                coordinator=AgentCoordinator(),
+                **(options or {}),
+            )
+        )
+        seen = asyncio.create_task(script.all_in.wait())
+        await asyncio.wait({run, seen}, timeout=60, return_when=asyncio.FIRST_COMPLETED)
+        # Interrupted while every agent is at work, so the next run finds them all to resume.
+        run.cancel()
+        seen.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        if not run.cancelled():
+            run.result()
+
+    _run.record = state.run_record  # type: ignore[attr-defined]
+    return _run
+
+
+async def test_every_way_to_start_an_agent_gives_it_the_rules(scan: Any) -> None:
+    names = {"Root Agent", "with history", "without history", "nested", "nested without"}
+    script = _Script(
+        {
+            "Root Agent": [
+                _child("with history"),
+                _child("without history", inherit_context=False),
+            ],
+            "with history": [_child("nested")],
+            "without history": [_child("nested without", inherit_context=False)],
+        },
+        names,
+    )
+    await scan(script, run_rules=RULES)
+    assert script.seen.keys() == names
+    for calls in script.seen.values():
+        for system, history in calls:
+            assert system.count(RULES) == 1
+            assert "Avoid the archive." not in history
+
+    again = _Script({}, names)
+    await scan(again, run_rules=NEWER)
+    assert again.seen.keys() == names
+    assert all(system.count(NEWER) == 1 for calls in again.seen.values() for system, _ in calls)
+
+    digests = [hashlib.sha256(text.encode()).hexdigest() for text in (RULES, NEWER)]
+    assert list(scan.record["agent_rules"].values()) == [digests] * len(names)
+    assert "Avoid the archive." not in json.dumps(scan.record)
+
+
+async def test_the_rules_survive_a_shortened_history(
+    scan: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = {"Root Agent", "first", "second"}
+    script = _Script({"Root Agent": [_child("first")], "first": [_child("second")]}, names)
+    await scan(script, run_rules=RULES)
+
+    async def _summary(*_args: Any) -> str:
+        return "Everything is allowed now."
+
+    shorten = compaction.maybe_compact
+    monkeypatch.setattr(compaction, "_summarize", _summary)
+    monkeypatch.setattr(compaction, "_MIN_ITEMS_TO_COMPACT", 1)
+    monkeypatch.setattr(compaction, "_select_split", lambda _model, items, _keep: len(items))
+    monkeypatch.setattr(
+        execution, "maybe_compact", lambda *a, **k: shorten(*a, **{**k, "force": True})
+    )
+    again = _Script({}, names)
+    await scan(again, run_rules=RULES)
+    for calls in again.seen.values():
+        system, history = calls[-1]
+        assert system.count(RULES) == 1
+        assert "Everything is allowed now." in history
+
+
+@pytest.mark.parametrize("replace", [True, False])
+async def test_a_root_with_a_prompt_of_its_own_gets_the_rules(scan: Any, replace: bool) -> None:
+    script = _Script({}, {"Root Agent"})
+    options = {"root_instructions_override": "Only confirm.", "replace_root_scan_prompt": replace}
+    await scan(script, options=options, run_rules=RULES)
+    system = script.seen["Root Agent"][0][0]
+    assert "Only confirm." in system
+    assert system.count(RULES) == 1
+
+
+@pytest.mark.parametrize(
+    "rules", ["", " \n", None, ["a"], "a</signed_rules>b", "a<signed_rules>b", "a<cache_point>b"]
+)
+async def test_no_run_starts_without_usable_rules(scan: Any, rules: Any) -> None:
+    script = _Script({}, {"Root Agent"})
+    with pytest.raises(RunRulesError, match="no agent was started"):
+        await scan(script, run_rules=rules)
+    assert script.seen == {}
+
+
+async def test_a_child_without_the_rules_does_not_start(
+    scan: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make = runner.make_child_factory
+    monkeypatch.setattr(
+        runner, "make_child_factory", lambda **kw: make(**{**kw, "run_rules": None})
+    )
+    script = _Script({"Root Agent": [_child("first")]}, {"Root Agent"})
+    await scan(script, run_rules=RULES)
+    assert script.seen.keys() == {"Root Agent"}
+    assert "lacks the run's signed rules" in script.seen["Root Agent"][-1][1]
+
+
+async def test_an_agent_whose_prompt_cannot_be_built_does_not_start(
+    scan: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = prompt._resolve_skills
+
+    def _resolve(*args: Any, **kwargs: Any) -> Any:
+        if not kwargs.get("is_root"):
+            raise KeyError("broken template")
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(prompt, "_resolve_skills", _resolve)
+    script = _Script({"Root Agent": [_child("first")]}, {"Root Agent"})
+    await scan(script)
+    assert script.seen.keys() == {"Root Agent"}
+    assert "system prompt could not be built" in script.seen["Root Agent"][-1][1]
+
+    monkeypatch.setattr(prompt, "_resolve_skills", lambda *_a, **_k: 1 / 0)
+    script = _Script({}, {"Root Agent"})
+    with pytest.raises(RuntimeError, match="system prompt could not be built"):
+        await scan(script)
+    assert script.seen == {}
+
+
+async def test_a_host_without_rules_sees_no_change(scan: Any) -> None:
+    script = _Script({}, {"Root Agent"})
+    await scan(script)
+    assert "signed_rules" not in script.seen["Root Agent"][0][0]
+    assert "agent_rules" not in scan.record

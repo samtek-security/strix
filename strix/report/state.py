@@ -1209,6 +1209,16 @@ class ReportState:
         self.run_record["mcp_connections"] = names
         self.save_run_data()
 
+    def record_agent_rules(self, agent_id: str, digest: str) -> None:
+        """Note the digest of the signed rules an agent started with, never their text.
+
+        A resumed agent may start with newer rules, so each agent keeps its digests in order.
+        """
+        digests = self.run_record.setdefault("agent_rules", {}).setdefault(agent_id, [])
+        if digests[-1:] != [digest]:
+            digests.append(digest)
+            self.save_run_data()
+
     def record_mcp_connection_status(self, status: list[dict[str, Any]]) -> None:
         """Persist the run's non-secret MCP connection status roster.
 
