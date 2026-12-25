@@ -175,7 +175,7 @@ The first names the role. Stop there: the address below it returns live keys, an
 2. **Identify principal** — `get-caller-identity`, map effective permissions
 3. **Enumerate resources** — S3, EC2, IAM, Lambda within policy bounds
 4. **Escalation paths** — Run escalation checklist against attached policies
-5. **Data exposure** — Public buckets, snapshots, secrets, user-data scripts
+5. **Data exposure** — Public buckets and snapshots; name secrets and user-data scripts, do not read them
 6. **Persistence** — Say which permission would allow it; create no key, role or trigger
 
 ## Validation

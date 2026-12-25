@@ -132,9 +132,9 @@ GET /api/v1/query?query=node_dmi_info               # cloud provider / hardware
 GET /api/v1/query?query=node_network_info           # interfaces, internal IPs/MACs
 GET /api/v1/query?query=kube_pod_info               # pods, namespaces, node IPs (KSM)
 GET /api/v1/query?query=kube_node_info              # node hostnames, kubelet/kubeproxy versions
-GET /api/v1/query?query={__name__=~"..._build_info"} # exact component versions
+GET /api/v1/query?query={__name__=~".%2B_build_info"} # exact component versions; curl needs -g, or it drops the braces
 GET /api/v1/label/__name__/values                   # enumerate all metric names → app inventory
-GET /federate?match[]={__name__=~".%2b"}             # bulk-exfil series via federation
+GET /federate?match[]=up                             # federation answers: one series shows it, all of them load the server; curl needs -g
 ```
 Pivot: exact versions (`*_build_info`, `kube_node_info`) → map to CVEs and attack the vulnerable components; `up`/`kube_pod_info` → target list of internal services normally invisible from outside. cAdvisor/kubelet and kube-state-metrics reveal container images, args, labels (sometimes secrets in env-derived labels), and full cluster layout.
 

@@ -51,7 +51,7 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 - `http%09://evil.com`, `http%0A://evil.com`, `trusted.com%09evil.com`
 
 **Fragment and Query**
-- `trusted.com#@evil.com`, `trusted.com?//@evil.com`, `?next=//evil.com#@trusted.com`
+- `trusted.com#@evil.com`, `trusted.com?//@evil.com`, `?next=//evil.com%23@trusted.com` (a plain `#` never reaches the server)
 
 **Unicode and IDNA**
 - Punycode/IDN: `truѕted.com` (Cyrillic), `trusted.com。evil.com` (full-width dot), trailing dot

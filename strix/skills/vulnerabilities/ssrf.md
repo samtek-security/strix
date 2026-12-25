@@ -92,7 +92,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ### URL Confusion
 
-- Userinfo and fragments: `http://internal@attacker/` or `http://attacker#@internal/`
+- Userinfo and fragments: `http://internal@attacker/` or `http://attacker#@internal/` (inside a parameter send `#` as `%23`)
 - Scheme-less/relative forms the server might complete internally: `//169.254.169.254/`
 - Trailing dots and mixed case: `internal.` vs `INTERNAL`, Unicode dot lookalikes
 

@@ -93,7 +93,7 @@ Follow stored values into previews, administrative pages, email, exports, and hy
 const q = new URLSearchParams(location.search).get('q');
 results.innerHTML = `<li>${q}</li>`;
 ```
-Exploit: `?q=<img src=x onerror=document.title='zq'+7>`. A page title of `zq7` shows that the script ran: the payload never holds that word whole
+Exploit: `?q=<img src=x onerror=document.title='zq'%2B7>`. A page title of `zq7` shows that the script ran: the payload never holds that word whole. In an address send `+` as `%2B`, or it arrives as a space
 
 ### Mutation XSS
 
