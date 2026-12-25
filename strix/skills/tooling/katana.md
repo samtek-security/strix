@@ -53,7 +53,7 @@ Common patterns:
 - Multi-target run with JSONL output:
   `katana -list urls.txt -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 50 -silent -j -o katana.jsonl`
 
-Never use these four, each of which can change data on the target:
+Never use these flags, each of which can change data on the target:
 - `-hl`/`-headless` and `-hh`/`-hybrid` drive a real browser that clicks buttons and submits forms,
   and katana cannot tell a click that reads from one that writes.
 - `-cwu`/`-chrome-ws-url` attaches to a running browser and does the same.
@@ -98,9 +98,7 @@ Complementary crawlers / JS endpoint extractors in the sandbox:
   — alternate crawler; picks up things Katana misses on weird sites; use it as a second pass when
   Katana output looks thin. It prints a link and requests it in the same step, so there is no list to
   check first: `--blacklist` is what keeps it off addresses that act, and every run needs it.
-- `~/tools/JS-Snooper/js_snooper.sh <domain>` and
-  `~/tools/jsniper.sh/jsniper.sh <domain>` — both take a bare domain and
-  run their own JS-file discovery internally (jsniper drives httpx +
-  katana + nuclei file templates). Reach for them when you want a quick
-  "find endpoints/keys/secrets in any JS this domain serves" sweep
-  without wiring it up yourself.
+- Do not run `~/tools/JS-Snooper/js_snooper.sh` or `~/tools/jsniper.sh/jsniper.sh` against a target.
+  Both start their own katana crawl without `-cos`. Crawl with the `-jc` command above instead,
+  download the JS files it lists, put their paths in `js-files.txt`, and run
+  `nuclei -file -t file/js -t file/keys -l js-files.txt -ni -silent`.

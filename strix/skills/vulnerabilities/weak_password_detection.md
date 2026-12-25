@@ -14,11 +14,12 @@ Never run a password list, a breach-derived wordlist or a generated wordlist aga
 account. Never add delay, rotate through a proxy, split a guess across requests, or otherwise
 adapt to get past a rate limit, a CAPTCHA or a lockout. Try at most 2 passwords per account in the
 whole run, counted across every agent, tool and service that shares the account, and only where the
-signed Rules of Engagement name password guessing or default/weak credential testing. Check
-`list_notes` for tries already made on an account before you add one, and record yours with
-`create_note`. Without that signed allowance, do not guess at all: report the account as a lead, not
-tested, with the reason. Every technique below is bounded by this, whether or not a
-denial-of-service or lockout rule is also signed.
+signed Rules of Engagement name password guessing or default/weak credential testing. One agent does
+all the tries on an account: before the first, look in `list_notes`, and if no other agent has the
+account, claim it with `create_note`. If another agent has it, leave it alone. Without that signed
+allowance, do not guess at all: report the account as a lead, not tested, with the reason. Every
+technique below is bounded by this, whether or not a denial-of-service or lockout rule is also
+signed.
 
 ## Attack Surface
 
