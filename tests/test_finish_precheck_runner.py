@@ -27,7 +27,7 @@ async def _root_context(
 
     monkeypatch.setattr(runner, "run_agent_loop", stop_at_loop)
     await runner.run_recon_scan(
-        scan_config={"targets": [], "scan_mode": "deep"},
+        scan_config={"targets": [], "scan_mode": "deep", "run_rules": "Stay in scope."},
         scan_id="scan-precheck",
         image="img",
         coordinator=AgentCoordinator(),

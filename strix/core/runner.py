@@ -44,6 +44,7 @@ from strix.config.models import (
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import TIERS, AgentCoordinator, BudgetPolicy, parse_child_tier
 from strix.core.execution import (
+    check_rules,
     respawn_subagents,
     run_agent_loop,
 )
@@ -72,6 +73,7 @@ from strix.core.interception import (
 )
 from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
+from strix.core.run_rules import RUN_RULES_KEY, RunRulesError, run_rules_from
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
 from strix.core.tiers import (
@@ -626,6 +628,7 @@ async def _run_scan(
     # Checked before the scan log opens or anything runs, so a malformed cap fails the scan
     # with nothing started.
     env_child_tier = parse_child_tier(os.environ.get("STRIX_CHILD_MODEL_TIER"))
+    run_rules = run_rules_from(scan_config)
 
     def report(phase: str) -> None:
         if status_sink is not None:
@@ -1024,11 +1027,14 @@ async def _run_scan(
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=root_context,
             instructions_override=root_instructions,
+            run_rules=run_rules,
             supports_images=supports_images,
             finish_tool=root_finish_tool,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
         )
+        # Before the root is registered, so a run refused here can start again in the same folder.
+        check_rules(root_id, root_agent, run_rules)
 
         if not is_resume:
             await coordinator.register(
@@ -1052,6 +1058,7 @@ async def _run_scan(
             report_tool=report_tool,
             coverage_tools=coverage_tools,
             tier_runs=tier_runs,
+            run_rules=run_rules,
         )
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
@@ -1106,6 +1113,7 @@ async def _run_scan(
             # Recon's check before a subagent may finish; agent_finish refuses while it objects.
             FINISH_PRECHECK_KEY: finish_precheck,
             STOP_DESCENDANTS_ONLY_KEY: stop_descendants_only,
+            RUN_RULES_KEY: run_rules,
         }
 
         root_session = open_agent_session(root_id, agents_db)
@@ -1436,7 +1444,9 @@ async def _run_scan(
                 _guarded_call(report_state.record_audit_failure)
         if mcp_registry is not None:
             await _guarded_await(mcp_registry.close(), suppress_exceptions=True)
-        await _guarded_await(coordinator._maybe_snapshot(), suppress_exceptions=True)
+        # A list without agents would make the next start look like a resume, and that one fails.
+        if coordinator.statuses:
+            await _guarded_await(coordinator._maybe_snapshot(), suppress_exceptions=True)
         # Recon: capture the gateway's observed traffic and run the engine's
         # deterministic coverage worker while the sandbox session + gateway
         # client are still live in the session cache — they exec through the
@@ -1923,7 +1933,12 @@ async def run_recon_scan(
     plane's lease authority whether this attempt's own identity is still current, so a
     destructive or state-changing decision about a session a genuinely concurrent attempt might
     still own is never made on timing alone.
+
+    Unlike :func:`run_strix_scan`, it refuses a ``scan_config`` without ``run_rules``: a Recon run
+    always has signed rules, so one that names none has lost them.
     """
+    if run_rules_from(scan_config) is None:
+        raise RunRulesError("Recon named no signed rules for this run, so no agent was started.")
     return await _run_scan(
         scan_config=scan_config,
         scan_id=scan_id,

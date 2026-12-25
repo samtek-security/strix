@@ -92,7 +92,7 @@ def render_system_prompt(
     coverage_tools: bool = True,
     root_finish_tool: str = "finish_scan",
 ) -> str:
-    """Render the system prompt. Returns empty string on template failure.
+    """Render the system prompt. Raises when a template fails, so no agent runs without one.
 
     The per-run scope (targets, MCP connections) goes last so the rest of the
     prompt is an identical prefix across runs and can be served from cache.
@@ -149,9 +149,9 @@ def render_system_prompt(
             root_finish_tool=root_finish_tool,
             **skill_content,
         )
-    except Exception:
-        logger.exception("render_system_prompt failed; returning empty prompt")
-        return ""
+    except Exception as exc:
+        logger.exception("render_system_prompt failed")
+        raise RuntimeError("The agent's system prompt could not be built.") from exc
     else:
         logger.debug(
             "render_system_prompt: scan_mode=%s root=%s whitebox=%s skills=%d prompt_len=%d",

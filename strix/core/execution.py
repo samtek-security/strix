@@ -53,6 +53,7 @@ from strix.core.interception import (
     replay_arguments,
     rules_from_context,
 )
+from strix.core.run_rules import RUN_RULES_KEY, received_digest
 from strix.core.sessions import (
     enforce_image_budget,
     open_agent_session,
@@ -2226,6 +2227,20 @@ def _tag_usage(
     report_state.bind_agent_identity(child_id, class_key=identity.get("class_key"), tier=tier)
 
 
+def check_rules(agent_id: str, agent: Any, rules: str | None) -> None:
+    """Refuse to start an agent without the run's signed rules, and note which text it got.
+
+    The note is evidence only: an agent that has its rules starts whether or not it was written."""
+    digest = received_digest(agent, rules)
+    report_state = get_global_report_state()
+    if digest is None or report_state is None:
+        return
+    try:
+        report_state.record_agent_rules(agent_id, digest)
+    except Exception:
+        logger.exception("the digest of agent %s's signed rules was not recorded", agent_id)
+
+
 async def _start_child_runner(
     *,
     parent_ctx: dict[str, Any],
@@ -2248,9 +2263,10 @@ async def _start_child_runner(
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> None:
+    report_state = get_global_report_state()
+    check_rules(child_id, child_agent, parent_ctx.get(RUN_RULES_KEY))
     session = open_agent_session(child_id, agents_db_path)
     sessions_to_close.append(session)
-    report_state = get_global_report_state()
     _attribute_findings(report_state, coordinator, child_id)
     # The runner has not started, but it will write to this session (the seed
     # at least). Leaving turn_settled at its settled default would let a stop in

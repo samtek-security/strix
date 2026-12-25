@@ -26,6 +26,7 @@ from strix.config.models import _split_cached_prefix
 from strix.core import runner
 from strix.core.agents import AgentCoordinator
 from strix.core.inputs import make_model_settings
+from strix.core.run_rules import with_rules
 from strix.runtime import session_manager
 from strix.tools.finish.tool import finish_scan
 from strix.tools.load_skill.tool import load_skill
@@ -106,7 +107,7 @@ def _patch_engine_scaffold(
     def _build_strix_agent(**kwargs: Any) -> object:
         if kwargs.get("is_root") and "kwargs" not in captured:
             captured["kwargs"] = kwargs
-        return object()
+        return types.SimpleNamespace(instructions=with_rules("", kwargs.get("run_rules")))
 
     monkeypatch.setattr(runner, "build_strix_agent", _build_strix_agent)
     monkeypatch.setattr(runner, "make_child_factory", lambda **_kwargs: lambda **_k: object())

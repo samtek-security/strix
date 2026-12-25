@@ -1209,6 +1209,19 @@ class ReportState:
         self.run_record["mcp_connections"] = names
         self.save_run_data()
 
+    @_one_writer
+    def record_agent_rules(self, agent_id: str, digest: str) -> None:
+        """Note the digest of the signed rules an agent started with, never their text.
+
+        A resumed agent may start with newer rules, so each agent keeps its digests in order.
+        Raises when the record cannot be written.
+        """
+        digests = self.run_record.setdefault("agent_rules", {}).setdefault(agent_id, [])
+        if digests[-1:] != [digest]:
+            digests.append(digest)
+        # Written on every start, known digest or not: an earlier write may have failed.
+        write_run_record(self.get_run_dir(), self.run_record)
+
     def record_mcp_connection_status(self, status: list[dict[str, Any]]) -> None:
         """Persist the run's non-secret MCP connection status roster.
 
