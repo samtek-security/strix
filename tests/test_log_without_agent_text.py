@@ -19,7 +19,22 @@ if TYPE_CHECKING:
 PLANTED = "q7Zk2mXw9LpR4tVb8NcY"  # made up; matches no credential shape
 SOURCES = Path(strix_logging.__file__).parents[1]
 # What a model chooses or a tool returns, as the lines about them name it.
-AGENT_TEXT = {"query", "title", "delete_reason", "name", "package_name", "parsed_cve", "task"}
+AGENT_TEXT = {
+    "delete_reason",
+    "evidence",
+    "final",
+    "final_output",
+    "name",
+    "package_name",
+    "parsed_cve",
+    "query",
+    "reason",
+    "risk_area",
+    "surface",
+    "target",
+    "task",
+    "title",
+}
 
 log = logging.getLogger("strix.some_module")
 
@@ -111,28 +126,74 @@ def test_a_text_that_begins_like_another_is_left_out_whole(
         assert "it failed: builtins.ValueError" in shown
 
 
+def _quotes(node: ast.AST) -> Iterator[str]:
+    """The agent text a logged value is made of: a variable, or a field by its key. A length
+    says nothing of the text."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len":
+        return
+    if isinstance(node, ast.Name) and node.id in AGENT_TEXT:
+        yield node.id
+    key = None
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+        key = node.args[0] if node.func.attr == "get" else None
+    if isinstance(key, ast.Constant) and key.value in AGENT_TEXT:
+        yield str(key.value)
+    for child in ast.iter_child_nodes(node):
+        yield from _quotes(child)
+
+
+def _quoting_lines(source: str) -> tuple[int, list[str]]:
+    """How many log calls ``source`` has, and the line and text of each that quotes."""
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "logger"
+    ]
+    given = [
+        (call.lineno, value)
+        for call in calls
+        for value in [*call.args, *(keyword.value for keyword in call.keywords)]
+    ]
+    return len(calls), [f"{line} {text}" for line, value in given for text in _quotes(value)]
+
+
 def test_no_line_quotes_what_a_model_chose() -> None:
     lines, quoted = 0, []
     # Elsewhere a logged name is a model's, a container's, a server's or a tool's.
-    paths = [
-        p for part in ("agents", "core", "report", "tools") for p in (SOURCES / part).rglob("*.py")
-    ]
-    for path in (p for p in paths if p.parent.name not in {"mcp", "proxy"}):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "logger"
-            ):
+    for part in ("agents", "core", "report", "tools"):
+        for path in (SOURCES / part).rglob("*.py"):
+            where = path.relative_to(SOURCES)
+            if {"mcp", "proxy"} & set(where.parts):
                 continue
-            lines += 1
-            for arg in node.args:
-                shown = arg.value if isinstance(arg, ast.Subscript) else arg
-                parts = shown.values if isinstance(shown, ast.JoinedStr) else [shown]
-                for part in parts:
-                    value = part.value if isinstance(part, ast.FormattedValue) else part
-                    if isinstance(value, ast.Name) and value.id in AGENT_TEXT:
-                        quoted.append(f"{path.relative_to(SOURCES)}:{node.lineno} {value.id}")
+            count, found = _quoting_lines(path.read_text(encoding="utf-8"))
+            lines += count
+            quoted += [f"{where}:{one}" for one in found]
     assert lines > 150, lines
     assert quoted == []
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        "title",
+        "title[:200]",
+        "title.strip()",
+        "str(final)[:300]",
+        'f"{title[:200]}"',
+        'entry["surface"]',
+        'report.get("title")',
+        'extra={"shown": title}',
+    ],
+)
+def test_a_line_that_quotes_is_found(given: str) -> None:
+    assert _quoting_lines(f'logger.info("it is %s", {given})')[1]
+
+
+@pytest.mark.parametrize("given", ["len(title)", 'len(str(entry["surface"] or ""))', "report_id"])
+def test_a_line_without_the_text_is_not(given: str) -> None:
+    assert _quoting_lines(f'logger.info("it is %s", {given})') == (1, [])

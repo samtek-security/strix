@@ -318,10 +318,9 @@ def _record_impl(
         _coverage_storage[entry_id] = entry
         _persist_locked()
     logger.info(
-        "Coverage recorded: id=%s outcome=%s surface=%s",
+        "Coverage recorded: id=%s outcome=%s",
         entry_id,
         normalized,
-        entry["surface"],
     )
     return {
         "success": True,
@@ -401,7 +400,7 @@ def _place_checklist_locked(target: str, entry: dict[str, Any]) -> dict[str, Any
             return {"success": False, "error": "Could not allocate a discovery entry id"}
         _coverage_storage[entry_id] = entry
         _persist_locked()
-        logger.info("Discovery checklist recorded: id=%s target=%s", entry_id, target)
+        logger.info("Discovery checklist recorded: id=%s", entry_id)
         return {"success": True, "entry_id": entry_id, "message": _recorded_message(target)}
 
     entry_id, row = found
@@ -435,7 +434,7 @@ def _place_checklist_locked(target: str, entry: dict[str, Any]) -> dict[str, Any
     entry["updated_at"] = _now()
     _coverage_storage[entry_id] = entry
     _persist_locked()
-    logger.info("Discovery checklist corrected: id=%s target=%s", entry_id, target)
+    logger.info("Discovery checklist corrected: id=%s", entry_id)
     return {
         "success": True,
         "entry_id": entry_id,
@@ -740,7 +739,7 @@ def _reopen_discovery_locked(
     _coverage_storage[entry_id] = row
     _persist_locked()
     previous_outcome = str(existing.get("outcome", ""))
-    logger.info("Discovery reopened: id=%s target=%s", entry_id, target)
+    logger.info("Discovery reopened: id=%s", entry_id)
     return {
         "success": True,
         "entry_id": entry_id,
@@ -820,11 +819,10 @@ def _update_impl(
             existing["agent_name"] = agent_name
         _persist_locked()
     logger.info(
-        "Coverage updated: id=%s %s -> %s surface=%s",
+        "Coverage updated: id=%s %s -> %s",
         key,
         previous_outcome,
         normalized,
-        surface,
     )
     return {
         "success": True,

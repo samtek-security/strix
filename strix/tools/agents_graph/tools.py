@@ -1347,10 +1347,10 @@ async def stop_agent(
         evidence.append(entry)
 
     logger.info(
-        "stop_agent: target=%s cascade=%s reason=%r",
+        "stop_agent: target=%s cascade=%s reason_len=%d",
         target_agent_id,
         cascade,
-        reason,
+        len(reason),
     )
     note = "Cancellation is graceful — current turn completes first. "
     note += (
