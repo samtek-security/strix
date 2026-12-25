@@ -453,6 +453,10 @@ COPY --chmod=0644 containers/chromium-policy.json /etc/chromium/policies/managed
 # COPY --chmod would also make the new directory unreadable to the agent.
 RUN --mount=type=bind,source=containers/browser-refusals.py,target=/mnt/browser-refusals.py \
     install -D -m 0644 /mnt/browser-refusals.py /usr/local/lib/recon/browser-refusals.py
+# sqlmap may only read: one test can change or delete every row of a table (containers/sqlmap/limit.py).
+COPY --chmod=0644 containers/sqlmap/ /usr/local/lib/recon/sqlmap/
+RUN chmod 0755 /usr/local/lib/recon/sqlmap && \
+    python3 -I /usr/local/lib/recon/sqlmap/limit.py /usr/share/sqlmap
 
 # The sandbox runs with every capability dropped and no-new-privileges, so a file capability only
 # makes its binary fail to exec. Kali's nmap wrapper and profile force --privileged raw scans for a
