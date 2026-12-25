@@ -38,6 +38,18 @@ WRITE_WORDS = frozenset(
     wire withdraw write
     """.split()  # noqa: SIM905  (191 words read better than 191 strings)
 )
+# The ones among them that name a thing as often as an action.
+NOUNS = frozenset(
+    """
+    apply archive block book bookmark claim comment credit debit deposit email flag issue like link
+    load new pin post rate report schedule share sms star tag upgrade upload vote
+    """.split()  # noqa: SIM905
+)
+READING = frozenset(
+    "check count detail details find index list read search show view".split()  # noqa: SIM905
+)
+# "?sort=new" and "?page_type=post" describe what to read.
+DESCRIBES = re.compile(r"(?:type|sort|order|orderby|by|category|filter|query|search|q)$")
 
 
 def require_read(url, headers, bodies, *methods):
@@ -57,17 +69,35 @@ def require_read(url, headers, bodies, *methods):
     if writing or override:
         stop("the method " + writing[0] if writing else override[0])
     if word := write_word(str(url)):
-        stop(f"the address names an action, {word}")
+        stop(
+            f"the address names an action, {word}. Recon's own injection check skips such a path "
+            "too, so file this address as not tested"
+        )
 
 
 def write_word(url):
-    """The action an address names: a word of its path, or a whole parameter name or value."""
+    """The action an address names: a word of its path, or a whole parameter name or value.
+
+    A word that is a noun as often as an action passes with a sign that the address reads.
+    """
     address = urlsplit(url)
-    path = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", unquote(address.path))
-    named = re.split(r"[/_\-.:;\s]+", path)
-    for pair in parse_qsl(address.query, keep_blank_values=True):
-        named += [part.strip() for part in pair]
-    return next((word for word in named if word.lower() in WRITE_WORDS), None)
+    segments = [_words(part) for part in unquote(address.path).split("/") if _words(part)]
+    reads = segments and any(w in READING or w.startswith("get") for w in segments[-1])
+    for word in (word for segment in segments for word in segment):
+        if word in WRITE_WORDS and not (reads and word in NOUNS):
+            return word
+    for name, value in parse_qsl(address.query, keep_blank_values=True):
+        name, value = name.strip().lower(), value.strip().lower()  # noqa: PLW2901
+        if name in WRITE_WORDS and (name not in NOUNS or value.isdigit()):
+            return name
+        if value in WRITE_WORDS and not (value in NOUNS and DESCRIBES.search(name)):
+            return value
+    return None
+
+
+def _words(text):
+    parted = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text).lower()
+    return [word for word in re.split(r"[_\-.:;\s]+", parted) if word]
 
 
 def stop(why):

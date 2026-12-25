@@ -14,7 +14,8 @@ This image limits sqlmap to requests that read. One test on an address that writ
 delete every row of a table, so it only sends GET and HEAD, without a body, and only runs the boolean
 and error techniques at risk 1. It has no test left with an OR condition, a comment, a delay or a
 union, and none that puts another value in place of yours. Any option not listed here stops it before
-the first request. So does an address that names an action (`/items/delete`, `?action=save`).
+the first request. So does an address that names an action (`/items/delete`, `?action=save`). A word
+that is also a noun passes when the address shows that it reads (`/comment/list`, `?sort=new`).
 
 Canonical syntax:
 `sqlmap -u "<target_url_with_params>" -p <param> [options]`
@@ -41,8 +42,9 @@ Common patterns:
 
 Use it only on an address that reads:
 - A GET can write too. Do not point it at an address that saves, deletes, sends, signs out or counts.
-  sqlmap cannot tell when the address does not say so. On such an address its plain `AND` can hit a whole
-  group: `folder IN (5 AND 1=1)` is folder 1.
+  sqlmap cannot tell when the address does not say so. If the statement keeps the id in a list, the
+  plain `AND` then hits more than its own record: `folder IN (5 AND 1=1)` is all of folder 1, and in a
+  `NOT IN` it is nearly the whole table.
 - Never call the package from Python or change its files to get past the limits. Never move a value from
   a form or a body into the address to have it scanned.
 

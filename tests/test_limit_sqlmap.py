@@ -130,8 +130,14 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
                 ("/deleteItem.php?id=5", "delete"),
                 ("/items/%64elete/5?id=5", "delete"),
                 ("/index.php?action=remove&id=5", "remove"),
-                ("/index.php?id=5&do=Update", "Update"),
+                ("/index.php?id=5&do=Update", "update"),
                 ("/index.php?logout=1&id=5", "logout"),
+                ("/comment?id=5", "comment"),
+                ("/items/5/archive", "archive"),
+                ("/items/list/deleteAll", "delete"),
+                ("/upload/image?id=5", "upload"),
+                ("/index.php?report=5", "report"),
+                ("/index.php?action=post", "post"),
             )
         ),
     ],
@@ -154,6 +160,14 @@ def test_a_reading_request_passes():
         "GET",
         None,
     )
+    for address in (
+        "/comment/commentList.asp?id=5",
+        "/comment/getComments?id=5",
+        "/upload/mobile/index.php?id=5",
+        "/index.php?page_type=post&sort=new&email=a@a.test&tag=news",
+    ):
+        read_only.require_read(f"http://a.test{address}", {}, (None, None), "GET", None)
+    assert read_only.NOUNS < read_only.WRITE_WORDS
     read_only.require_read("http://a.test/?method=get", {}, (None, None), "HEAD", "HEAD")
 
 
