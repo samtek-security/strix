@@ -54,7 +54,9 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 
 ## Core Payloads
 
-### Web Shells and Configs
+### Scripts and Configs
+
+Only a script that prints a marker, in a folder of the run's own, removed afterwards:
 
 - PHP: GIF polyglot (starts with GIF89a) followed by `<?php echo 1; ?>`; place where PHP is executed
 - .htaccess to map extensions to code (AddType/AddHandler); .user.ini (auto_prepend/append_file) for PHP-FPM

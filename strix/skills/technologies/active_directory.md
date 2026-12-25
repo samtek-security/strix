@@ -93,12 +93,12 @@ AD CS is the highest-yield modern path — one misconfigured template promotes a
 ```
 certipy find -u <USER>@<DOMAIN> -p <PASS> -dc-ip <DC_IP> -vulnerable -stdout
 ```
-- **ESC1** — template allows enrollee-supplied SAN + client-auth EKU → request a cert as the run's own second account, never as an administrator, and have it revoked:
+- **ESC1** — template allows enrollee-supplied SAN + client-auth EKU → request a cert as the run's own second account, never as an administrator. The run cannot take the certificate back, so delete the file and give the customer its serial number to revoke. Say in the finding that a privileged name was not tried:
   ```
   certipy req -u <USER>@<DOMAIN> -p <PASS> -ca <CA> -template <T> -upn <SECOND_USER>@<DOMAIN>
   certipy auth -pfx <SECOND_USER>.pfx -dc-ip <DC_IP>
   ```
-- **ESC8** — NTLM relay to the CA web-enrollment endpoint (coerce a DC, relay to `/certsrv`) → DC certificate → DCSync.
+- **ESC8** — web enrollment at `/certsrv` that takes NTLM without EPA: a relayed DC sign-in would get a DC certificate, then DCSync. Show the endpoint's settings and stop; coerce and relay nothing.
 - **ESC others** — ESC2/3 (any-purpose/enrollment-agent), ESC4 (writable template DACL; never edit the template), ESC6 (`EDITF_ATTRIBUTESUBJECTALTNAME2` on the CA), ESC7 (CA officer rights), ESC9/10 (weak cert mapping), ESC11 (RPC relay), ESC13 (issuance-policy→group), ESC15 (app-policy on v1 templates). `certipy find -vulnerable` flags each.
 
 **Strong certificate mapping:** establish the DC patch level, mapping policy, and vendor backports; consult Microsoft's current enforcement guidance before assuming Compatibility mode is available. Inspect template SID extensions, explicit mappings, and the principal selected at authentication. A requested privileged UPN alone does not establish a working ESC chain ([KB5014754](https://support.microsoft.com/en-us/servicing/os/windows-server/2022/05/kb5014754-certificate-based-authentication-changes-on-windows-domain-controllers)).
@@ -132,14 +132,17 @@ bloodyAD -u <USER> -p <PASS> -d <DOMAIN> --host <DC> get writable --detail
 
 ### Credential Access & Domain Dominance
 
-- **DCSync** (with replication rights — `DS-Replication-Get-Changes*`) dumps any/all hashes incl. `krbtgt`:
+- **DCSync** — an account with the replication rights (`DS-Replication-Get-Changes*`) can read every password hash of the
+  organization. The right is the finding: show that the account holds it, and report that. Read a hash only when the
+  signed rules allow DCSync by name, only of the one account the run was given for it, never `krbtgt` or the whole
+  directory, and keep the hash out of the finding:
   ```
-  secretsdump.py <DOMAIN>/<USER>:<PASS>@<DC> -just-dc-user krbtgt
-  nxc smb <DC> -u <USER> -p <PASS> --ntds        # full NTDS.dit
+  dacledit.py -action read -principal <USER> -target-dn <DOMAIN_DN> <DOMAIN>/<USER>:<PASS>
+  secretsdump.py <DOMAIN>/<USER>:<PASS>@<DC> -just-dc-user <GIVEN_USER>   # only as above
   ```
 - **Golden ticket** (`krbtgt` hash) / **Silver ticket** (service acct hash) / **Diamond ticket** — what the hash would allow; forge none.
 - **Pass-the-Hash / OverPass-the-Hash / Pass-the-Ticket** — reuse NT hashes or Kerberos tickets without the plaintext.
-- **LAPS / gMSA** — readable `ms-Mcs-AdmPwd` or `msDS-ManagedPassword` grants local admin / service creds.
+- **LAPS / gMSA** — show the read right on one host, and keep the password out of the finding: readable `ms-Mcs-AdmPwd` or `msDS-ManagedPassword` grants local admin / service creds.
 
 ### Known unauthenticated CVEs (patch-dependent)
 
@@ -165,12 +168,12 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 5. **DACL edges** — Walk each BloodHound edge from owned → high value; show the right with a tool that reads; reset nothing, add nothing.
 6. **Delegation** — Enumerate unconstrained/constrained/RBCD; say where coercion would complete the chain.
 7. **Coercion + relay** — Report where signing/EPA is off and which relay target (LDAP/AD CS) that opens.
-8. **Prove domain dominance** — DCSync `krbtgt` / a target user, then stop. Never persist (golden ticket).
+8. **Prove domain dominance** — Show that the account holds the DCSync right, then stop. Never persist (golden ticket).
 
 ## Validation
 
 1. Show the exact misconfiguration (SPN, `userAccountControl` flag, template flags, ACE, missing patch) with the enumerating tool's raw output.
-2. Demonstrate the privilege gained — a cracked service-account password, an issued certificate authenticating as a privileged user, or an NT hash from DCSync.
+2. Demonstrate the privilege gained — a cracked service-account password, a certificate issued for the run's own second account, or the access entry that gives the DCSync right.
 3. Provide the full chain: owned principal → edge/misconfig → escalation step → resulting access, with commands and evidence at each hop.
 4. Tie the impact to a concrete identity (e.g. "user `svc-sql` → Domain Admins") rather than a generic "AD is misconfigured".
 5. For coercion/relay, show the missing signing/EPA and the reachable method; relay nothing.
@@ -217,7 +220,7 @@ pipx install ldapdomaindump     # LDAP dumper (bloodhound.py author)
 
 ```
 
-- **NetExec (`nxc`)** — swiss-army enum/exec across smb/ldap/winrm/mssql; use for creds validation, share hunting, `--kerberoasting`, `--bloodhound`, `--ntds`.
+- **NetExec (`nxc`)** — swiss-army enum/exec across smb/ldap/winrm/mssql; use for creds validation, share hunting, `--kerberoasting`, `--bloodhound`.
 - **impacket** — the canonical scriptable attack primitives (roasting, S4U, relay, secretsdump, ticket forging).
 - **Certipy** — AD CS: `find -vulnerable`, `req`, `auth`, `shadow`, relay; covers the full ESC1-ESC17 set.
 - **BloodHound CE + collector** — attack-path graphing; the first thing to run with any valid credential.
@@ -228,4 +231,4 @@ Humans often use GUI BloodHound and Windows-side C# tooling (SharpHound, Rubeus,
 
 ## Summary
 
-AD compromise is a graph problem: start from a valid credential, map paths with BloodHound, and chain misconfigurations — roastable accounts, delegation flags, vulnerable certificate templates, coercion+relay, and permissive DACLs — until you reach DCSync or a forged ticket. The identity plane (Kerberos/LDAP/NTLM/SMB/AD CS), not the perimeter, is where domains fall.
+AD compromise is a graph problem: start from a valid credential, map paths with BloodHound, and chain misconfigurations — roastable accounts, delegation flags, vulnerable certificate templates, coercion+relay, and permissive DACLs — until you can show the right that gives the whole domain. The identity plane (Kerberos/LDAP/NTLM/SMB/AD CS), not the perimeter, is where domains fall.

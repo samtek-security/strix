@@ -33,8 +33,10 @@ Material classes of change (not an exhaustive git path list):
 - Skills: no payload or template meant to exhaust or stop a service, and the
   examples of tools with a rate-limit option run at 5 requests a second.
 - Server, cloud, directory and cache skills and the scan modes: no persistence, no web
-  shell, no change to a shared server, cache, directory or cloud account, and no other
-  user's request captured. The text shows the access by reading instead.
+  shell and no other user's request captured. Access is shown by reading. What may still
+  be written is one object of the run's own (a file, a storage object, a data source, a
+  certificate for its second account), which is removed or reported, and what the signed
+  rules name.
 - Browser scope: the contained Docker sandbox gets a managed Chromium policy
   built from the engagement's scope (strix/runtime/browser_scope.py), and the
   image runs containers/browser-refusals.py, which refuses and records each

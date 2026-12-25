@@ -230,7 +230,7 @@ Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`p
   cloudsplaining scan --input-file auth.json
   ```
 - **CloudFox** (BishopFox) — single Go binary for fast post-compromise inventory and "what can I do from here" surfacing: `cloudfox aws --profile <profile> all-checks`
-- **Pacu** (Rhino Security Labs) — the standard AWS exploitation framework; heavier, but its `iam__privesc_scan` module automates the escalation table above. Use for a full exploitation session (`run iam__enum_permissions`, then `run iam__privesc_scan`).
+- **Pacu** (Rhino Security Labs) — the standard AWS exploitation framework; heavier. Use only modules that read, such as `run iam__enum_permissions`. Never run `iam__privesc_scan`: it can carry an escalation out. Check the table above with the policy simulator instead.
 
 ## Summary
 

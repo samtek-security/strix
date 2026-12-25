@@ -107,7 +107,7 @@ Include `Expect: 100-continue` handling and interim/final response sequencing in
 ## Key Vulnerabilities
 
 A smuggled prefix hits whoever uses the back-end connection next, and that is usually a customer's user. On a system
-others use, stop at the timing probe and file a lead. Go on only where the signed rules name this test and a time
+others use, stop at the timing probes, in the order given below, and file a lead. Go on only where the signed rules name this test and a time
 without other users. Never capture a request, hijack a connection or poison a shared cache.
 
 ### Front-End Security Control Bypass
@@ -134,7 +134,7 @@ The `GET /admin` is seen by the back-end as a new, legitimate request originatin
 
 ### Cross-User Request Capture
 
-To state, never to carry out, like the next three. A partial request prefix captures the next victim user's request (including their cookies, tokens, request body) into the response of a controlled endpoint (search, comment submission).
+Describe this and the three variants below in the report; never carry them out. A partial request prefix captures the next victim user's request (including their cookies, tokens, request body) into the response of a controlled endpoint (search, comment submission).
 
 ### Response Queue Poisoning
 
@@ -166,7 +166,7 @@ X
 ```
 If response is delayed 10–30 seconds, CL.TE desync likely.
 
-**TE.CL:** Send a request with a complete chunked body (including the `0\r\n\r\n` terminator so the front-end is satisfied) but with `Content-Length` set to **more** bytes than the body actually provides. The back-end, using Content-Length, waits for the remaining bytes that never arrive — producing a 10–30 second timeout. Setting Content-Length *less* than the body causes socket poisoning (differential-response detection), not a timeout.
+**TE.CL:** Send a request with a complete chunked body (including the `0\r\n\r\n` terminator so the front-end is satisfied) but with `Content-Length` set to **more** bytes than the body actually provides. The back-end, using Content-Length, waits for the remaining bytes that never arrive — producing a 10–30 second timeout. On a target open to CL.TE this probe poisons the connection for the next user, so send it only after the CL.TE probe showed no delay. Setting Content-Length *less* than the body causes socket poisoning (differential-response detection), not a timeout.
 
 ### Differential Response Detection
 
@@ -203,7 +203,7 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 
 1. **Map the proxy chain** — identify front-end (CDN, load balancer, WAF) and back-end (app server)
 2. **Probe CL.TE** — send a timing probe with mismatched chunked terminator; observe delay
-3. **Probe TE.CL** — send a timing probe with complete chunked body but Content-Length larger than the actual body; observe back-end timeout
+3. **Probe TE.CL** (only if step 2 showed no delay) — send a timing probe with complete chunked body but Content-Length larger than the actual body; observe back-end timeout
 4. **Obfuscate TE header** — try each obfuscation variant (tab, extra space, duplicate, non-standard value)
 5. **Confirm with differential response** (only in the signed time without other users) — send two rapid identical requests; if second gets an unexpected response, socket is poisoned
 6. **Attempt bypass** (same condition) — craft a smuggled `GET /admin` or restricted endpoint and observe if back-end accepts it

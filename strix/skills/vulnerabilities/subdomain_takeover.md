@@ -160,7 +160,7 @@ it afterwards. Otherwise prove claimability from DNS and the provider's answer, 
 
 1. Build a pipeline: list the in-scope hosts → resolve (dig) → probe (httpx) → fingerprint (nuclei/custom) → verify claims
 2. Maintain a current fingerprint corpus; provider messages change frequently
-3. Prefer minimal PoCs: static "ownership proof" page and, where allowed, DV cert issuance
+3. Prefer minimal PoCs: a static "ownership proof" page, where the signed rules allow the claim, and no certificate
 4. Monitor CT for unexpected certs on your subdomains
 5. Eliminate dangling DNS in decommission workflows first
 6. For NS delegations, treat any expired nameserver domain as critical

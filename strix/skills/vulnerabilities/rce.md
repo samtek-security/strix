@@ -209,7 +209,8 @@ written instead.
 
 ## Validation
 
-1. Provide a minimal, reliable oracle (DNS/HTTP/timing) proving code execution
+1. Provide a minimal, reliable oracle (DNS/HTTP/timing) proving code execution, or a command that prints a result the
+   request does not contain, such as `echo $((<random>*<random>))`
 2. Show command context (uid, gid, cwd, env) and controlled output
 3. Show a file write only when the signed rules allow writes: one new file, named for this run, with harmless text, never over an existing one, and removed afterwards
 4. If containerized, prove boundary crossing attempts by reading (host files, kube APIs) and whether they succeed
