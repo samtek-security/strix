@@ -373,6 +373,24 @@ def gateway_from_context(context: dict[str, object] | None) -> ApprovalGateway |
     return cast("ApprovalGateway | None", context.get(APPROVAL_GATEWAY_KEY))
 
 
+def refusal_hint(context: object, key: object) -> str:
+    """What the approval channel tells the agent about a refused call besides that it was
+    refused, such as that it was too long to be shown. ``key`` is the call's dedup key, or its
+    call id for a deferred replay. A channel without hints has none, and one that fails or
+    answers anything but text gives none: the call stays refused and the turn goes on."""
+    if not isinstance(context, dict):
+        return ""
+    hint = getattr(context.get(APPROVAL_GATEWAY_KEY), "refusal_hint", None)
+    if not callable(hint):
+        return ""
+    try:
+        text = hint(key)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("the approval channel gave no refusal hint (%s)", type(exc).__name__)
+        return ""
+    return text if isinstance(text, str) else ""
+
+
 def ask_timeout_from_context(context: dict[str, object] | None) -> float:
     """Seconds an "ask" may wait. Absent or non-numeric means the default; a
     number is taken as given, floored at 0, because 0 is meaningful: the caller
