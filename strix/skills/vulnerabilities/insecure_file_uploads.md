@@ -74,7 +74,6 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 ### Archive Attacks
 
 - Zip Slip: entries with `../../` to escape extraction dir; symlink-in-zip pointing outside target; nested zips
-- Zip bomb: extreme compression ratios to exhaust resources in processors
 
 ### Toolchain Exploits
 
@@ -174,7 +173,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 - Remote code execution on application stack or media toolchain host
 - Persistent cross-site scripting and session/token exfiltration via served uploads
 - Malware distribution via public storage/CDN; brand/reputation damage
-- Data loss or corruption via overwrite/zip slip; service degradation via zip bombs
+- Data loss or corruption via overwrite/zip slip
 
 ## Pro Tips
 

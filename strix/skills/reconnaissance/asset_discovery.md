@@ -58,7 +58,7 @@ CT logs record nearly every publicly-trusted certificate. Query by domain (match
 These tools are available in the sandbox and are pipeline-friendly with JSON output:
 
 - **`httpx`** — live probing plus cert/SAN grab in one pass: `httpx -l hosts.txt -tls-grab -json` (see methodology).
-- **`naabu`** — port sweep for non-HTTP services: `naabu -list hosts.txt -top-ports 100 -verify -silent`
+- **`httpx -p`** — web services on other ports: `httpx -l hosts.txt -p 80,443,8080,8443 -rl 5 -t 5 -silent`
 - **`curl` + `jq`** — direct **crt.sh** JSON queries for CT (no key needed) and other index APIs.
 - **`openssl s_client`** — active read of a live host's cert to extract SANs/CN.
 - **`dig`** / **`nslookup`** — forward/reverse (PTR) resolution and CNAME chains.
@@ -82,7 +82,7 @@ Wildcard SANs and observed hostnames expose the org's naming scheme; generate ta
 
 ### IP-First Discovery
 
-For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served certs (`httpx -tls-grab`, or `openssl s_client`) to find services that have no DNS name at all.
+For ASN-owned ranges, sweep IPs directly with `httpx` and read served certs (`httpx -tls-grab`, or `openssl s_client`) to find services that have no DNS name at all.
 
 ## Advanced Techniques
 
@@ -95,9 +95,10 @@ For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served ce
 
 1. **Dedupe** names and IPs into one inventory; record source(s) per asset for confidence.
 2. **Live probe** with `httpx`, capturing status/title/tech/server and cert SANs in one pass — each grabbed SAN feeds back as a new seed:
-   `httpx -l hosts.txt -sc -title -server -td -tls-grab -json -o assets.jsonl`
+   `httpx -l hosts.txt -rl 5 -t 5 -sc -title -server -td -tls-grab -json -o assets.jsonl`
 3. **Classify** assets by function from title/tech/path signals: app, API, marketing, auth, CI/CD, observability, storage, admin, VCS, mail. Cluster by role, not by a specific product.
-4. **Port sweep** interesting hosts with `naabu` for non-HTTP services (DBs, caches, brokers, mgmt ports).
+4. **Other ports**: `httpx -p` finds web services. Databases, caches, brokers and management ports need `nmap`, which
+   only a run without containment can use; otherwise report them as not scanned.
 5. **Prioritize** by exposure and value, then hand each finding to the right specialist skill:
    - Exposed dashboards / debug / observability / metadata leaks → `information_disclosure`
    - Login/admin panels with default or weak creds → `weak_password_detection`
@@ -143,8 +144,8 @@ For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served ce
 4. Internal-looking SANs (`*.internal`, `*.svc.cluster.local`, staging names) are the highest-signal leads.
 5. Wildcard SANs reveal naming conventions — seed targeted guesses instead of blind brute force.
 6. Cluster by function, not product name, so the workflow generalizes to any exposed service.
-7. Keep JSON output throughout so stages chain cleanly (`dig` → `httpx` → `naabu`).
+7. Keep JSON output throughout so stages chain cleanly (`dig` → `httpx`).
 
 ## Summary
 
-Broad passive discovery — CT + TLS SAN pivoting + passive DNS + ASN/IP mapping, looped until convergence — finds the assets brute force misses, especially internal-named and forgotten services leaked through certificates. Build the inventory with `httpx`, `naabu`, and CT/DNS/cert queries, probe and classify it generically, then route each interesting asset to the specialist skill for its class.
+Broad passive discovery — CT + TLS SAN pivoting + passive DNS + ASN/IP mapping, looped until convergence — finds the assets brute force misses, especially internal-named and forgotten services leaked through certificates. Build the inventory with `httpx` and CT/DNS/cert queries, probe and classify it generically, then route each interesting asset to the specialist skill for its class.

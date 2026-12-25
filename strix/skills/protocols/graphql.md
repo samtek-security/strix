@@ -97,6 +97,7 @@ query {
 Ensure per-type authorization is enforced inside resolvers. Verify connection filters (owner/tenant) apply before pagination; cursor tampering should not cross ownership boundaries.
 
 **Mutation Bypass**
+- Send a mutation only for an object of the run's own accounts, and undo it
 - Probe mutations for partial updates bypassing validation (JSON Merge Patch semantics)
 - Test mutations that accept extra fields passed to downstream logic
 
@@ -164,12 +165,8 @@ May return gated data in incremental delivery. Confirm server supports increment
 
 ### Complexity Attacks
 
-**Fragment Bombs**
-```graphql
-fragment x on User { friends { ...x } }
-query { me { ...x } }
-```
-Test depth/complexity limits, query cost analyzers, timeouts.
+A recursive fragment, a deeply nested query or a large batch can each overload the server: send none. Read a depth
+or cost limit from the schema, the code or the settings.
 
 **Wide Selection Sets**
 
@@ -202,7 +199,7 @@ Gateway may enforce auth; subgraph resolvers may not. Look for cross-subgraph ID
 ### Persisted Query Abuse
 
 - APQ hashes leaked from client bundles
-- Replay privileged operations with attacker variables
+- Replay privileged operations that read; one that writes only on the run's own objects
 - Hashes of operations the client bundle or the documentation shows; never guess hashes in bulk
 - Validate hash→operation mapping enforces principal and operation allowlists
 

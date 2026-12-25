@@ -44,16 +44,33 @@ notice uv uv --version
 check nmap nmap --version
 check ncat ncat --version
 check sqlmap sqlmap --version
+check sqlmap-limits python3 -I /usr/local/lib/recon/sqlmap/limit.py --check /usr/share/sqlmap
+for entry in sqlmap "python3 /usr/share/sqlmap/sqlmap.py"; do
+    if $entry -u http://127.0.0.1:9/ --data a=1 2>&1 | grep -q "unrecognized arguments: --data"; then
+        echo "ok    $entry refuses --data"
+    else echo "FAIL  $entry: took --data"; fail=1; fi
+done
+if python3 /usr/local/lib/recon/sqlmap/smoke_body.py 2>&1 | grep -q "Refused: a request with a body"; then
+    echo "ok    sqlmap stops a request with a body where it is sent"
+else echo "FAIL  sqlmap: a request with a body went out"; fail=1; fi
+# And a plain GET with a test in it still goes out.
+mkdir -p /tmp/page && echo hello > /tmp/page/index.html
+python3 -m http.server 8099 --bind 127.0.0.1 --directory /tmp/page >/tmp/page.log 2>&1 & page=$!
+for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.5; done
+sqlmap -u "http://127.0.0.1:8099/?id=1" -p id --output-dir /tmp/page.out >/tmp/sqlmap.log 2>&1
+kill "$page"
+if grep -q "GET /?id=1.*AND" /tmp/page.log && ! grep -q "Refused:" /tmp/sqlmap.log; then echo "ok    sqlmap sends a reading request"
+else echo "FAIL  sqlmap: $(tail -n1 /tmp/sqlmap.log)"; fail=1; fi
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
-check naabu naabu -version
 check ffuf ffuf -V
 check httpx httpx -version
 check katana katana -version
 if command -v vulnx >/dev/null 2>&1; then echo "FAIL  vulnx: must not be installed, its search reaches a public API"; fail=1; else echo "ok    vulnx absent"; fi
-check gospider gospider --version
 if command -v interactsh-client >/dev/null 2>&1; then echo "FAIL  interactsh-client: must not be installed (recon#3451)"; fail=1; else echo "ok    interactsh-client absent"; fi
-check arjun arjun --help
+for tool in naabu arjun gospider; do
+    if command -v "$tool" >/dev/null 2>&1; then echo "FAIL  $tool: must not be installed (recon#5174)"; fail=1; else echo "ok    $tool absent"; fi
+done
 check dirsearch dirsearch --version
 check wafw00f wafw00f --version
 check retire retire --version
@@ -67,7 +84,7 @@ check recon-browser recon-browser --version
 check trufflehog trufflehog --version
 check gitleaks gitleaks version
 check trivy trivy --version
-check wapiti wapiti --version
+if command -v wapiti >/dev/null 2>&1 || python3 -c "import wapitiCore" >/dev/null 2>&1; then echo "FAIL  wapiti: must not be installed, it submits every form (recon#5031)"; fail=1; else echo "ok    wapiti absent"; fi
 check opengrep opengrep --version
 check bandit bandit --version
 check jshint jshint --version

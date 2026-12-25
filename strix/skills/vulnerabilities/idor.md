@@ -48,11 +48,10 @@ Object-level authorization failures (BOLA/IDOR) lead to cross-account data expos
 **Parameter Analysis**
 - Pagination/cursors: `page[offset]`, `page[limit]`, `cursor`, `nextPageToken` (often reveal or accept cross-tenant/state)
 - Directory/list endpoints as seeders: search/list/suggest/export often leak object IDs for secondary exploitation
-- Find undocumented params with `arjun -u <url> --rate-limit 5` (GET; the default is 9999 per second) —
-  surfaces hidden filters like `?include_deleted=1`, `?as_user=…`, `?owner_id=…`
-  that frequently widen the IDOR surface. `-m POST` sends the same chunked parameter
-  guesses (250 per request by default) as a POST body instead of a GET query string;
-  run it only against a record the run created itself, never a real user's.
+- Find undocumented params by reading: names in forms, scripts, API descriptions, error messages and
+  answers, such as `include_deleted`, `as_user` or `owner_id`, which often widen the IDOR surface. Try
+  each with one GET of its own on an address that reads. Never guess names in bulk, and leave out any
+  that sounds like a change or a switch: `delete`, `reset`, `disable`, `admin`, `debug`
 
 **Enumeration Techniques**
 - Alternate types: `{"id":123}` vs `{"id":"123"}`, arrays vs scalars, objects vs scalars
@@ -67,6 +66,9 @@ Object-level authorization failures (BOLA/IDOR) lead to cross-account data expos
 
 ## Key Vulnerabilities
 
+**Reads** may use an ID in scope, as few as the proof needs. **Writes, cancels and deletes** go only to objects of the
+run's own accounts, where a second account plays the other user; delete only what the run created. Without two accounts, record the write as not tested.
+
 ### Horizontal & Vertical Access
 
 - Swap object IDs between principals using the same token to probe horizontal access
@@ -75,19 +77,19 @@ Object-level authorization failures (BOLA/IDOR) lead to cross-account data expos
 
 ### Bulk & Batch Operations
 
-- Batch endpoints (bulk update/delete) often validate only the first element; include cross-tenant IDs mid-array
+- Batch endpoints (bulk update/delete) often validate only the first element; in a write, include only an ID of the run's second account mid-array
 - CSV/JSON imports referencing foreign object IDs (ownerId, orgId) may bypass create-time checks
 
 ### Secondary IDOR
 
 - Use list/search endpoints, notifications, emails, webhooks, and client logs to collect valid IDs
-- Fetch or mutate those objects directly
+- Fetch those objects directly; change one only if a run account owns it
 - Pagination/cursor manipulation to skip filters and pull other users' pages
 
 ### Job/Task Objects
 
 - Access job/task IDs from one user to retrieve results for another (`export/{jobId}/download`, `reports/{taskId}`)
-- Cancel/approve someone else's jobs by referencing their task IDs
+- Cancel/approve a job of the run's second account by referencing its task ID
 
 ### File/Object Storage
 
@@ -127,7 +129,7 @@ query IDOR {
 
 - Authorization per-subscription: ensure channel/topic names cannot be guessed (`user_{id}`, `org_{id}`)
 - Subscribe/publish checks must run server-side, not only at handshake
-- Try sending messages with target user IDs after subscribing to own channels
+- Try sending messages with the second account's user ID after subscribing to own channels
 
 ### gRPC
 
@@ -165,8 +167,8 @@ query IDOR {
 
 ## Chaining Attacks
 
-- IDOR + CSRF: force victims to trigger unauthorized changes on objects you discovered
-- IDOR + Stored XSS: pivot into other users' sessions through data you gained access to
+- IDOR + CSRF: the second account, as the victim, triggers a change on its own object
+- IDOR + Stored XSS: only into the second account's session; for others, say what it would reach
 - IDOR + SSRF: exfiltrate internal IDs, then access their corresponding resources
 - IDOR + Race: bypass spot checks with simultaneous requests
 
@@ -175,7 +177,7 @@ query IDOR {
 1. **Build matrix** - Subject × Object × Action matrix (who can do what to which resource)
 2. **Obtain principals** - At least two: owner and non-owner (plus admin/staff if applicable)
 3. **Collect IDs** - Capture at least one valid object ID per principal from list/search/export endpoints
-4. **Cross-channel testing** - Exercise every action (R/W/D/Export) while swapping IDs, tokens, tenants
+4. **Cross-channel testing** - Exercise every action (R/W/D/Export) while swapping IDs, tokens, tenants; W and D only between the run's own accounts
 5. **Transport variation** - Test across web, mobile, API, GraphQL, WebSocket, gRPC
 6. **Consistency check** - Same rule must hold regardless of transport, content-type, serialization, or gateway
 

@@ -31,21 +31,21 @@ High-signal flags:
 - `-o <file> -of <json|ejson|md|html|csv|ecsv>` structured output
 
 Agent-safe baseline for automation:
-`ffuf -w wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 50 -timeout 10 -noninteractive -of json -o ffuf.json`
+`ffuf -w wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403,405 -ac -timeout 10 -t 5 -rate 5 -noninteractive -of json -o ffuf.json`
 
 Common patterns:
 - Basic path fuzzing:
-  `ffuf -w /path/wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403 -ac -t 40 -rate 200 -noninteractive`
+  `ffuf -w /path/wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403 -ac -t 5 -rate 5 -noninteractive`
 - Vhost fuzzing:
-  `ffuf -w vhosts.txt -u https://target.tld -H 'Host: FUZZ.target.tld' -fs 0 -ac -noninteractive`
+  `ffuf -w vhosts.txt -u https://target.tld -H 'Host: FUZZ.target.tld' -fs 0 -ac -t 5 -rate 5 -noninteractive`
 - Parameter value fuzzing:
-  `ffuf -w values.txt -u 'https://target.tld/search?q=FUZZ' -mc all -fs 0 -ac -t 30 -noninteractive`
+  `ffuf -w values.txt -u 'https://target.tld/search?q=FUZZ' -mc all -fs 0 -ac -t 5 -rate 5 -noninteractive`
 - POST body fuzzing:
-  `ffuf -w payloads.txt -u https://target.tld/login -X POST -H 'Content-Type: application/x-www-form-urlencoded' -d 'username=admin&password=FUZZ' -fc 401 -noninteractive`
+  `ffuf -w payloads.txt -u https://target.tld/api/search -X POST -H 'Content-Type: application/x-www-form-urlencoded' -d 'q=FUZZ' -fc 400 -t 5 -rate 5 -noninteractive`
 - Recursive discovery:
-  `ffuf -w dirs.txt -u https://target.tld/FUZZ -recursion -recursion-depth 2 -ac -t 30 -noninteractive`
+  `ffuf -w dirs.txt -u https://target.tld/FUZZ -recursion -recursion-depth 2 -ac -t 5 -rate 5 -noninteractive`
 - Proxy-instrumented run:
-  `ffuf -w wordlist.txt -u https://target.tld/FUZZ -x http://127.0.0.1:48080 -mc 200,301,302,403 -ac -noninteractive`
+  `ffuf -w wordlist.txt -u https://target.tld/FUZZ -x http://127.0.0.1:48080 -mc 200,301,302,403 -ac -t 5 -rate 5 -noninteractive`
 
 Critical correctness rules:
 - `FUZZ` must appear exactly at the mutation point in URL/header/body.
@@ -55,18 +55,19 @@ Critical correctness rules:
 
 Usage rules:
 - Prefer explicit matcher/filter strategy (`-mc`/`-fc`/`-fs`) over default-only output.
-- Start conservative (`-rate`, `-t`) and scale only if target tolerance is known.
+- At 5 a second a list of 1,000 words takes over 3 minutes. Pick a short list, and never fuzz
+  passwords: `weak_password_detection` has the one allowed command.
 - Do not use `-h`/`--help` during normal execution unless absolutely necessary.
 
 Failure recovery:
 - If ffuf drops into interactive mode, send `C-c` and rerun with `-noninteractive`.
 - If response noise is too high, tighten `-mc/-fc/-fs` instead of increasing load.
-- If runtime is too long, lower `-rate/-t` and tighten scope.
+- If runtime is too long, use a shorter list or tighten scope.
 
 If uncertain, query web_search with:
 `site:github.com/ffuf/ffuf <flag> README`
 
-Alternate tool for path/file enumeration: `dirsearch -u <url> -e php,html,js,json`
+Alternate tool for path/file enumeration: `dirsearch -u <url> -e php,html,js,json -t 5 --max-rate 5`
 ships with curated wordlists, sane defaults, and built-in recursion. Reach
 for ffuf when you need surgical fuzzing of any input position (header,
 body, vhost) or precise filter control; reach for dirsearch for a quick

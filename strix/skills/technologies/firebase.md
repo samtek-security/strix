@@ -105,7 +105,7 @@ exists(/databases/(default)/documents/orgs/$(org)/members/$(request.auth.uid))
 **Tests**
 - Compare results for users A/B on identical queries; diff counts and IDs
 - Cross-tenant reads: `where orgId == otherOrg`; try queries without org filter
-- Write-path: set/patch with foreign `ownerId`/`orgId`; attempt to flip privilege flags
+- Write-path: on a test document the run created, set the second account's `ownerId`/`orgId` or a privilege flag; delete it afterwards
 
 ### Firestore Queries
 
@@ -120,7 +120,7 @@ exists(/databases/(default)/documents/orgs/$(org)/members/$(request.auth.uid))
 - Probe `https://<project>.firebaseio.com/.json` with and without auth
 - Confirm rules use `auth.uid` and granular path checks
 - Avoid `.read/.write: true` or `auth != null` at high-level nodes
-- Attempt to write privilege-bearing nodes (roles, org membership)
+- Try a write to privilege-bearing nodes (roles, org membership) only under the run's own `uid`, and set it back
 
 ### Cloud Storage
 
@@ -180,7 +180,7 @@ Storage rules use OR-across-matches semantics: a later permissive match can reop
 
 **Tests**
 - Call both onCall and onRequest endpoints with varied tokens; expect identical decisions
-- Create crafted docs to trigger privilege-granting functions
+- Create crafted docs that can grant a privilege only to the run's own account; remove the grant and the docs
 - Attempt SSRF via Functions to project/metadata endpoints
 
 ### Auth & Token Issues

@@ -157,7 +157,7 @@ Inventory which Rules, Hooks, and Actions actually execute in the tenant. Check 
 
 ## Validation
 
-1. Demonstrate account takeover or cross-org access with token/callback/metadata abuse
+1. Demonstrate account takeover or cross-org access between the run's own accounts with token/callback/metadata abuse
 2. Show API accepting token without required scope/permission/audience
 3. MFA bypass PoC on protected application flow
 4. Document Auth0 setting (Rule, Application config, API RBAC) root cause
