@@ -1300,7 +1300,7 @@ async def _run_scan(
             audit_failed = isinstance(exc, AuditUnavailableError)
             logger.exception("Strix scan %s failed", scan_id)
             scan_abnormal = True
-            if root_id in coordinator.statuses and exc is not pre_agent_error:
+            if root_id is not None and exc is not pre_agent_error:
                 with contextlib.suppress(Exception):
                     await coordinator.set_status(root_id, "failed")
             if audit_failed:
