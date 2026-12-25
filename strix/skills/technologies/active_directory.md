@@ -35,7 +35,7 @@ nmap -Pn -p 389 --script ldap-rootdse <DC>
 # SMB null session / signing / OS
 nmap -Pn -p445 --script "smb-os-discovery,smb2-security-mode" <DC>
 enum4linux-ng -A <DC>
-# Username-less user enum via Kerberos pre-auth
+# Username-less user enum via Kerberos pre-auth (userenum only: kerbrute's password modes lock accounts)
 kerbrute userenum -d <DOMAIN> --dc <DC> users.txt
 ```
 

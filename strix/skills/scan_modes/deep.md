@@ -70,7 +70,8 @@ Test every input vector with every applicable technique.
 - Large payloads and buffer-related issues
 
 **Authentication & Session**
-- Exhaustive brute force protection testing
+- Brute force protection, read from the policy, the settings and the response headers. `weak_password_detection`
+  sets the limit on guessing; a missing limit is a lead, not a reason to send a burst
 - Session fixation, hijacking, prediction
 - JWT/token manipulation
 - OAuth flow abuse scenarios
