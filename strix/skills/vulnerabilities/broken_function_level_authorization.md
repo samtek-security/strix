@@ -133,7 +133,7 @@ mutation Promote($id:ID!){   # $id: the run's own second account, set back after
 1. Show a lower-privileged principal successfully invokes a restricted action (same inputs) while the proper role succeeds and another lower role fails
 2. Provide evidence across at least two transports or encodings demonstrating inconsistent enforcement
 3. Demonstrate that removing/altering client-side gates (buttons/flags) does not affect backend success
-4. Include durable state change proof: before/after snapshots, audit logs, and authoritative sources
+4. For an action that may be sent, include durable state change proof: before/after snapshots, audit logs, and authoritative sources. For any other, file the lead that was not tested
 
 ## False Positives
 
