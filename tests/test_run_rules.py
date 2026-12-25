@@ -167,6 +167,16 @@ async def test_a_run_that_had_rules_does_not_resume_without_them(scan: Any) -> N
     assert again.seen == {}
 
 
+async def test_a_run_that_cannot_record_its_rules_does_not_start(
+    scan: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(report_module, "_global_report_state", None)
+    script = _Script({}, {"Root Agent"})
+    with pytest.raises(RunRulesError, match="keeps no record"):
+        await scan(script, run_rules=RULES)
+    assert script.seen == {}
+
+
 async def test_the_rules_survive_a_shortened_history(
     scan: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

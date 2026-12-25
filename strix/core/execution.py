@@ -53,7 +53,7 @@ from strix.core.interception import (
     replay_arguments,
     rules_from_context,
 )
-from strix.core.run_rules import RUN_RULES_KEY, received_digest
+from strix.core.run_rules import RUN_RULES_KEY, RunRulesError, received_digest
 from strix.core.sessions import (
     enforce_image_budget,
     open_agent_session,
@@ -2230,9 +2230,13 @@ def _tag_usage(
 def record_rules(agent_id: str, agent: Any, context: dict[str, Any]) -> None:
     """Refuse to start an agent without the run's signed rules, and note which text it got."""
     digest = received_digest(agent, context.get(RUN_RULES_KEY))
+    if digest is None:
+        return
     report_state = get_global_report_state()
-    if digest is not None and report_state is not None:
-        report_state.record_agent_rules(agent_id, digest)
+    if report_state is None:
+        # Without the record, a later resume could not tell that this run had rules.
+        raise RunRulesError("The run keeps no record of its signed rules, so no agent was started.")
+    report_state.record_agent_rules(agent_id, digest)
 
 
 async def _start_child_runner(
