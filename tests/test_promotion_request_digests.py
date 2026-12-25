@@ -498,11 +498,12 @@ async def test_a_capture_with_no_query_or_a_masked_one_fills_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("eol", ["\r\n", "\n"])
 async def test_a_capture_without_a_host_line_still_gives_its_query(
-    host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    eol: str, host: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """HTTP/2 names the site elsewhere. A Host line inside the body is not the request's."""
-    sent = f"GET /parts/list?{_QUERY} HTTP/1.1\r\nAccept: */*\r\n\r\nHost: other.example"
+    sent = f"GET /parts/list?{_QUERY} HTTP/1.1{eol}Accept: */*{eol}{eol}Host: other.example"
     await _promote(
         _Gateway(request=sent),
         tmp_path,
