@@ -274,6 +274,18 @@ def test_a_crashed_workers_proof_network_is_reaped_with_the_rest() -> None:
     assert len(events) == 2
 
 
+def test_a_retry_removes_the_crashed_workers_proof_network_before_it_makes_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    dc, events, _clients = _start(monkeypatch, tmp_path)
+    left = _network(PROOF_NET, dict(OWNER), events)
+    left.attrs["Created"] = "2020-01-01T00:00:00Z"
+    dc.networks.list.side_effect = lambda names: [left] if names == [PROOF_NET] else []
+    with pytest.raises(_StopAtAgentError):
+        _run(tmp_path)
+    assert events[0] == f"remove {PROOF_NET}"
+
+
 # the container --------------------------------------------------------------------------------
 
 
