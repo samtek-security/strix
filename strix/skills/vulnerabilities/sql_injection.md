@@ -108,7 +108,7 @@ Write Primitives.
 
 An injected `UPDATE` or `DELETE` can change every row of a table. Show the flaw without using it:
 
-- Auth bypass: an OR condition only at a sign-in address the signed rules name
+- Auth bypass: an OR condition only at a sign-in address the signed rules name; if your instructions name none, send none
 - Injectable write: on a record this run created itself, one text field that is stored, `zq7'zq7` against
   `zq7''zq7`. Never the field that picks the record. No quote at the end of the value, no `AND`, `OR`, comment
   or second statement. Not on SQL Server, Oracle or a database you do not know

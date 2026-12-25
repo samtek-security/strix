@@ -102,7 +102,7 @@ user needs, stop at the first extra success, and undo it.
 
 - Distribute across IPs, sessions, and user accounts to evade per-entity throttles
 - Switch methods/content-types/endpoints that trigger the same state change via different code paths
-- Intentionally trigger timeouts to provoke retries that cause duplicate side effects
+- Where a client or a queue already retries after a timeout, check for duplicate side effects; never cause the timeouts
 - Aim at a step that is slow by itself; never slow the target down to widen the window
 
 ## Special Contexts
