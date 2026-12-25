@@ -19,9 +19,9 @@ High-signal flags:
 - `-p <param>` test specific parameter(s)
 - `--batch` non-interactive mode
 - `--level <1-5>` test depth
-- `--risk <1-3>` payload risk profile
-- `--threads <n>` concurrency
-- `--technique <letters>` technique selection
+- `--risk 1` always: 2 adds queries built to be slow, 3 adds OR conditions that can change every row of an UPDATE
+- `--technique=BEU` always: boolean, error and union. The default also sends stacked and time-based tests, which can delay once per row and block the database
+- `--answers="extending=N"` always: with `--batch`, sqlmap otherwise raises level and risk by itself once it recognises the database
 - `--forms` parse and test forms from target page
 - `--cookie <cookie>` and `--headers <headers>` authenticated context
 - `--timeout <seconds>` and `--retries <n>` transport stability
@@ -32,27 +32,27 @@ High-signal flags:
 - `--flush-session` clear cached scan state
 
 Agent-safe baseline for automation:
-`sqlmap -u "https://target.tld/item?id=1" -p id --batch --level 2 --risk 1 --threads 5 --timeout 10 --retries 1 --random-agent`
+`sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --level 2 --risk 1 --answers="extending=N" --timeout 10 --retries 1 --random-agent`
 
 Common patterns:
 - Baseline injection check:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --level 2 --risk 1 --threads 5`
+  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --level 2 --risk 1 --answers="extending=N"`
 - POST parameter testing:
-  `sqlmap -u "https://target.tld/login" --data "user=admin&pass=test" -p pass --batch --level 2 --risk 1`
+  `sqlmap -u "https://target.tld/login" --data "user=admin&pass=test" -p pass --batch --technique=BEU --level 2 --risk 1 --answers="extending=N"`
 - Form-driven testing:
-  `sqlmap -u "https://target.tld/login" --forms --batch --level 2 --risk 1 --random-agent`
+  `sqlmap -u "https://target.tld/login" --forms --batch --technique=BEU --level 2 --risk 1 --answers="extending=N" --random-agent`
 - Enumerate DBs:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --dbs`
+  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --risk 1 --answers="extending=N" --dbs`
 - Enumerate tables in DB:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch -D appdb --tables`
+  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --risk 1 --answers="extending=N" -D appdb --tables`
 - Dump selected columns:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch -D appdb -T users -C id,email,role --dump`
+  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --technique=BEU --risk 1 --answers="extending=N" -D appdb -T users -C id,email,role --dump`
 
 Critical correctness rules:
 - Always include `--batch` in automation to avoid interactive prompts.
 - Keep target parameter explicit with `-p` when possible.
 - Use `--flush-session` when retesting after request/profile changes.
-- Start conservative (`--level 1-2`, `--risk 1`) and escalate only when needed.
+- Every run carries `--technique=BEU --risk 1 --answers="extending=N"`. Start at `--level 1-2`; raise only the level.
 
 Usage rules:
 - Keep authenticated context (`--cookie`/`--headers`) aligned with manual validation state.
@@ -61,8 +61,8 @@ Usage rules:
 
 Failure recovery:
 - If results conflict with manual testing, rerun with `--flush-session`.
-- If blocked by filtering/WAF, reduce `--threads` and test targeted `--tamper` chains.
-- If initial detection misses likely injection, increment `--level`/`--risk` gradually.
+- If blocked by filtering/WAF, test targeted `--tamper` chains.
+- If initial detection misses likely injection, increment `--level` gradually. Never raise `--risk` or add the `S` or `T` techniques.
 
 If uncertain, query web_search with:
 `site:github.com/sqlmapproject/sqlmap/wiki/usage sqlmap <flag>`
