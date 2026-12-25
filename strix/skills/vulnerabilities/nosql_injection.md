@@ -271,7 +271,7 @@ Only on a request that reads, as above.
 7. **Test `$where`** — if older MongoDB version detected, attempt JavaScript sleep-based timing
 8. **Probe aggregation endpoints** — inject operators into `filter`/`match`/`sort` fields
 9. **Test non-MongoDB stores** — Elasticsearch `query_string`, Redis command construction, DynamoDB PartiQL, CouchDB Mango selectors, Neo4j Cypher concatenation, Cassandra CQL
-10. **Test GraphQL resolvers** — submit operator objects via variables on any input type that reaches a NoSQL filter; use `__schema` introspection to enumerate candidates
+10. **Test GraphQL resolvers** — submit operator objects via variables on an input type of a query, never of a mutation, that reaches a NoSQL filter; use `__schema` introspection to enumerate candidates
 
 ## Validation
 
@@ -298,13 +298,13 @@ Only on a request that reads, as above.
 
 ## Pro Tips
 
-1. Always try both JSON body (`{"field": {"$ne": null}}`) and bracket-notation form (`field[$ne]=`) — different middleware handles them differently
+1. On a request that reads, try both JSON body (`{"field": {"$ne": null}}`) and bracket-notation form (`field[$ne]=`) — different middleware handles them differently
 2. If `$regex` works on one string field, state from the source which token and key fields the same filter reaches; do not read them
 3. Check MongoDB version via error messages or `/admin/serverStatus`; `$where` is active by default on pre-7.0 instances — that includes 4.4–6.x targets where `javascriptEnabled` was deprecated but not yet disabled, making them still exploitable unless explicitly hardened
 4. For Elasticsearch, try `_cat/indices`, `_mapping`, and `_search` with `query_string: *` before attempting script injection
 5. Say what a bypass would open from the role in the answer or the source; do not go on under another person's account
 6. A binary search needs 7 requests per character, a linear one 94
-7. GraphQL resolvers are an underexplored entry point — try operator objects in any input type that reaches a NoSQL filter, and use introspection to find candidate fields
+7. GraphQL resolvers are an underexplored entry point — try operator objects in an input type of a query, never of a mutation, that reaches a NoSQL filter, and use introspection to find candidate fields
 
 ## Summary
 

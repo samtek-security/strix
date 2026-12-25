@@ -202,7 +202,7 @@ Targets: transform endpoints, reporting engines (XSLT/Jasper/FOP), xml-styleshee
 
 ## Pro Tips
 
-1. Start with a harmless internal entity (`<!ENTITY a "zq7">`): it shows whether entities resolve at all
+1. Start with a harmless internal entity and use it (`<!ENTITY a "zq7">`, then `<r>&a;</r>`): `zq7` in the output shows that entities resolve
 2. When content is sanitized, use error-based and length/ETag diffs
 3. Probe XInclude/XSLT; they often remain enabled after entity resolution is disabled
 4. Aim SSRF at internal well-known ports (kubelet, Docker, Redis, metadata) before public hosts
