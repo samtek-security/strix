@@ -200,7 +200,7 @@ Keep a compact set tuned per context:
 3. Demonstrate cross-browser execution where relevant or explain parser-specific behavior
 4. Show bypass of stated defenses (sanitizer settings, CSP/Trusted Types) with proof
 5. Separate HTML injection from XSS and state the proven capability
-6. Quantify impact beyond alert: data accessed, action performed, persistence achieved
+6. Quantify impact beyond alert: data accessed, action performed, and who would see a stored payload
 
 ## False Positives
 

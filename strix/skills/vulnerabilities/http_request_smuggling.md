@@ -107,7 +107,8 @@ Include `Expect: 100-continue` handling and interim/final response sequencing in
 ## Key Vulnerabilities
 
 A smuggled prefix hits whoever uses the back-end connection next, and that is usually a customer's user. On a system
-others use, stop at the timing probes, in the order given below, and file a lead. Go on only where the signed rules name this test and a time
+others use, stop at the timing probes, in the order given below, and file a lead. Send each once. A delay ends the
+test: until it times out, the back end holds that connection. Go on only where the signed rules name this test and a time
 without other users. Never capture a request, hijack a connection or poison a shared cache.
 
 ### Front-End Security Control Bypass

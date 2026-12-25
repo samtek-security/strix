@@ -95,9 +95,9 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 
 ## Validation
 
-1. Demonstrate a property on `Object.prototype` (or relevant prototype) affecting behavior on unrelated objects
+1. Demonstrate a property on `Object.prototype` (or relevant prototype) on unrelated objects: in the run's own browser or copy, or with one unused name where the signed rules allow writes. Otherwise show the code and the version
 2. Show security impact, for a server only in a copy the run started itself: auth bypass, XSS execution, or server-side command execution with minimal PoC
-3. Prove pollution persists across requests (server) or page lifetime (client) as applicable
+3. Prove pollution persists across requests (server, under the same condition) or page lifetime (client)
 4. Document exact merge function and input path (parameter name, content-type)
 5. Confirm fix: null-prototype objects, `Object.create(null)`, or key blocklists on `__proto__`/`constructor`/`prototype`
 

@@ -6,7 +6,7 @@ description: RCE testing covering command injection, deserialization, template i
 
 # RCE
 
-Remote code execution leads to full server control when input reaches code execution primitives: OS command wrappers, dynamic evaluators, template engines, deserializers, media pipelines, and build/runtime tooling. Focus on quiet, portable oracles and chain to stable shells only when needed.
+Remote code execution leads to full server control when input reaches code execution primitives: OS command wrappers, dynamic evaluators, template engines, deserializers, media pipelines, and build/runtime tooling. Focus on quiet, portable oracles; one command that reads is the proof.
 
 ## Attack Surface
 
@@ -241,10 +241,10 @@ written instead.
 
 ## Tooling
 
-- Reverse-shell listener: `ncat -lvnp 4444` (in the sandbox; `ncat` is the
-  netcat variant that ships in the image). Pair with a one-shot shell
-  payload only when OAST + selective reads are insufficient — never
-  drop a persistent shell when a single targeted command will prove it.
+- Listener for one callback: `ncat -lvnp 4444` (in the sandbox; `ncat` is the
+  netcat variant that ships in the image). Use it to receive the output of one
+  command that reads, when neither OAST nor the response shows it. Open no
+  interactive shell.
 
 ## Summary
 
