@@ -188,6 +188,19 @@ async def test_a_run_that_cannot_record_its_rules_does_not_start(
     assert script.seen == {}
 
 
+def test_a_digest_that_could_not_be_written_is_written_on_the_next_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state = report_module.ReportState("rules")
+    state._run_dir = tmp_path
+    with monkeypatch.context() as full:
+        full.setattr(report_module, "write_run_record", _disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            state.record_agent_rules("root", "d1")
+    state.record_agent_rules("root", "d1")
+    assert json.loads((tmp_path / "run.json").read_text())["agent_rules"] == {"root": ["d1"]}
+
+
 async def test_the_rules_survive_a_shortened_history(
     scan: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
