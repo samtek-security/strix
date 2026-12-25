@@ -16,9 +16,12 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from agents import Agent, RunConfig, function_tool
 from agents.memory import SQLiteSession
 from agents.models._response_terminal import response_terminal_failure_error
-from openai import BadRequestError
+from agents.models.interface import Model
+from openai import APIError, BadRequestError
+from openai.types.responses import Response, ResponseCompletedEvent, ResponseFunctionToolCall
 from openai.types.responses.response_error import ResponseError
 
 from strix.core import execution
@@ -47,6 +50,7 @@ class _Stream:
     def __init__(self, exc: BaseException | None, on_done: Any = None) -> None:
         self.run_loop_exception = exc
         self.new_items: list[Any] = []
+        self.current_turn = 0
         self._on_done = on_done
 
     async def stream_events(self) -> Any:
@@ -82,7 +86,10 @@ async def _graph() -> AgentCoordinator:
 
 
 async def _cycle(
-    coordinator: AgentCoordinator, agent_id: str, session: SQLiteSession | None
+    coordinator: AgentCoordinator,
+    agent_id: str,
+    session: SQLiteSession | None,
+    max_turns: int = 5,
 ) -> Any:
     parent = None if agent_id == "root" else "root"
     return await execution._run_cycle(
@@ -92,7 +99,7 @@ async def _cycle(
         input_data=[],
         run_config=MagicMock(),
         context={"parent_id": parent, "coverage_tools": True},
-        max_turns=5,
+        max_turns=max_turns,
         session=session,
         interactive=False,
         event_sink=None,
@@ -326,6 +333,108 @@ async def test_a_success_between_refusals_resets_the_streak_but_not_the_lifetime
     assert coordinator.provider_refusals == {
         "child": 2 + execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
     }
+    session.close()
+
+
+class _RefusesNowAndThen(Model):
+    """Calls a tool for ``good`` turns, is refused on the next one, and starts over."""
+
+    def __init__(self, good: int, exc: type[Exception]) -> None:
+        self.good = good
+        self.exc = exc
+        self.calls = 0
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ARG002
+        self.calls += 1
+        if self.calls % (self.good + 1) == 0:
+            raise self.exc("refused")
+        call = ResponseFunctionToolCall(
+            id=f"f{self.calls}",
+            call_id=f"c{self.calls}",
+            name="probe",
+            arguments="{}",
+            type="function_call",
+        )
+        response = Response(
+            id=f"r{self.calls}",
+            created_at=0,
+            model="m",
+            object="response",
+            output=[call],
+            parallel_tool_calls=False,
+            tool_choice="auto",
+            tools=[],
+        )
+        yield ResponseCompletedEvent(
+            response=response, type="response.completed", sequence_number=0
+        )
+
+
+@function_tool
+def probe() -> str:
+    """Do nothing."""
+    return "ok"
+
+
+@pytest.mark.parametrize("exc", [execution.GatewayRefusalError, execution.WithheldAnswerError])
+@pytest.mark.parametrize("good", [0, 1, 10, 40])
+async def test_only_refusals_with_no_good_turn_between_them_are_in_a_row(
+    tmp_path: Path, good: int, exc: type[Exception]
+) -> None:
+    """An agent that keeps calling tools stays in one cycle, so good turns inside the cycle
+    have to break the streak too. Only the lifetime cap ends such an agent."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    session = SQLiteSession("root", tmp_path / "agents.db")
+    await coordinator.attach_runtime("root", session=session, resumable=True)
+    model = _RefusesNowAndThen(good, exc)
+
+    await execution._run_cycle(
+        Agent(name="root", model=model, tools=[probe]),
+        coordinator,
+        "root",
+        input_data=list(_OPENING),
+        run_config=RunConfig(tracing_disabled=True),
+        context={"parent_id": None, "agent_id": "root"},
+        max_turns=2000,
+        session=session,
+        interactive=False,
+        event_sink=None,
+        hooks=None,
+    )
+
+    refused = (
+        execution._MAX_LIFETIME_PROVIDER_REFUSALS
+        if good
+        else execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    )
+    assert model.calls == refused * (good + 1)
+    assert coordinator.provider_refusal_streak == {"root": 1 if good else refused}
+    assert coordinator.statuses["root"] == "failed"
+    session.close()
+
+
+async def test_good_turns_before_another_error_break_the_streak_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    monkeypatch.setattr(execution, "_transient_model_retry_delay", lambda _attempt: 0)
+    request = httpx.Request("POST", "https://example.invalid/v1/responses")
+    broken = _Stream(APIError("stream dropped", request, body=None))
+    broken.current_turn = 6
+    in_a_row = execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    refused = [_Stream(_usage_policy()) for _ in range(2 * in_a_row)]
+    streams = [*refused[: in_a_row - 1], broken, *refused[in_a_row - 1 :]]
+    sent = _streams(monkeypatch, *streams)
+
+    assert await asyncio.wait_for(_cycle(coordinator, "child", session, max_turns=50), 5) is None
+
+    assert len(sent) == (in_a_row - 1) + 1 + in_a_row
+    assert coordinator.provider_refusal_streak == {"child": in_a_row}
     session.close()
 
 

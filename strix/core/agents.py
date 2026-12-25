@@ -819,10 +819,11 @@ class AgentCoordinator:
         return count
 
     async def record_provider_refusal(
-        self, agent_id: str, *, withheld: bool = False
+        self, agent_id: str, *, withheld: bool = False, after_progress: bool = False
     ) -> tuple[int, int]:
         """Count a model turn the provider refused, or whose answer was withheld; return
-        (streak, lifetime total) over both kinds.
+        (streak, lifetime total) over both kinds. ``after_progress`` says a turn went through
+        since the agent's last such turn, so this one starts a new streak.
 
         Both go up together; only the streak is ever cleared
         (``reset_provider_refusal_streak``), by a turn the provider did not refuse.
@@ -831,7 +832,7 @@ class AgentCoordinator:
         stuck agent is allowed to carry on past an occasional refusal.
         """
         async with self._lock:
-            streak = self.provider_refusal_streak.get(agent_id, 0) + 1
+            streak = 1 if after_progress else self.provider_refusal_streak.get(agent_id, 0) + 1
             self.provider_refusal_streak[agent_id] = streak
             counts = self.withheld_answers if withheld else self.provider_refusals
             counts[agent_id] = counts.get(agent_id, 0) + 1

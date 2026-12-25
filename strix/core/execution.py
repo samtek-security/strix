@@ -1577,6 +1577,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
     model_retries = 0
     # One turn allowance for the whole cycle: a retry gets only the turns earlier passes left.
     turns_used = 0
+    # Whether a turn went through since the last refused one.
+    progressed = False
     request_log.set_retry_attempt(0)
     while True:
         stream: Any = None
@@ -1737,7 +1739,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             await coordinator.mark_turn_settled(agent_id)
             raise
         except Exception as exc:
-            turns_used += _turns_spent(stream, turns_left)
+            spent = _turns_spent(stream, turns_left)
+            turns_used += spent
+            # Only a pass's last turn can have failed; the ones before it went through.
+            progressed = progressed or spent > 1
             # Every recovery below exists to run another turn, and some cost money first (the
             # forced compaction's summary) or wake the parent (a refusal park). With no turns
             # left none of them starts: the error takes the failure path as it is.
@@ -1812,8 +1817,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             withheld = isinstance(exc, WithheldAnswerError)
             if refusal is not None:
                 streak, total = await coordinator.record_provider_refusal(
-                    agent_id, withheld=withheld
+                    agent_id, withheld=withheld, after_progress=progressed
                 )
+                progressed = False
                 logger.warning(
                     "agent %s: turn %s (%d in a row, %d this run): %s",
                     agent_id,
