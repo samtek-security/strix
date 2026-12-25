@@ -84,6 +84,46 @@ def test_each_load_skill_answer_brings_the_limits_once() -> None:
             assert f"## Skill: {name}\n\n{LIMITS_APPLY}" in text
 
 
+def test_a_prompt_without_any_skill_has_the_limits_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("strix.agents.prompt.load_skills", lambda *_, **__: {})
+    prompt = render_system_prompt(skills=None, is_root=True, scan_mode="deep")
+    assert prompt.count(SKILL_LIMITS) == 1
+    assert "<specialized_knowledge>\n" not in prompt
+
+
+# What each limit must keep saying, by its meaning and not by its exact wording.
+KEPT = {
+    "a stricter signed rule wins": r"stricter signed rule wins .* never allow what a signed rule",
+    "writes": r"only if writes are named .* itself or its own accounts own\. undo it afterwards",
+    "other users": r"use nobody else's account, session or token, except as secrets allows",
+    "nothing stays": r"no scheduled job, service, key, web shell",
+    "guessing": r"guess none unless named, .* never one password over many accounts",
+    "load": r"no bomb, flood, endless loop .* only for a race",
+    "the run's own 429": r"`recon egress gateway` is this run's own pace limit",
+    "the target's 429": r"any other 429, a lockout or a captcha is the target's answer, so stop",
+    "callbacks": r"use no public callback service",
+    "secrets": r"never fetch, print or keep a real token, cloud credential, key or environment",
+    "found keys": r"found key, password or token only on a system in scope, for one call that read",
+    "leads": r"never drop a weakness because of these limits",
+}
+
+
+@pytest.mark.parametrize("limit", KEPT)
+def test_no_limit_is_lost(limit: str) -> None:
+    assert re.search(KEPT[limit], " ".join(SKILL_LIMITS.lower().split()))
+
+
+def test_no_number_in_the_limits_is_raised() -> None:
+    text = " ".join(SKILL_LIMITS.split())
+    assert re.findall(r"at most (\w+) (tries for each account|requests at once)", text) == [
+        ("2", "tries for each account"),
+        ("20", "requests at once"),
+    ]
+    assert "`IF(<condition>,(SELECT 0 FROM (SELECT SLEEP(1)) AS x),0)`" in text
+    assert "`CASE WHEN <condition> THEN (SELECT 0 FROM pg_sleep(1)) ELSE 0 END`" in text
+    assert sorted(re.findall(r"\d+", text)) == ["0"] * 5 + ["1"] * 2 + ["2", "20", "429", "429"]
+
+
 def test_the_limits_stay_short() -> None:
     assert len(SKILL_LIMITS.splitlines()) <= 25
-    assert len(SKILL_LIMITS) <= 2700
+    assert len(SKILL_LIMITS) <= 3400
