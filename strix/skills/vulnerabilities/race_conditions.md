@@ -77,7 +77,7 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 ### Rate Limits and Quotas
 
 - Per-IP or per-connection enforcement: two of your own sessions show it; never add sessions or IPs to keep sending
-- Counter updates not atomic or sharded inconsistently: one small set of parallel requests (N=5–20) shows it
+- Counter updates not atomic or sharded inconsistently: one small set of parallel requests (N=5–20) shows it, never on a counter for sign-ins or codes, where each one is a failed try and can lock the account
 
 ### Optimistic Concurrency Evasion
 
@@ -99,7 +99,7 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 
 - Two of your own sessions or test accounts, where a lock is held per session or per user; never to get past a throttle
 - Switch methods/content-types/endpoints that trigger the same state change via different code paths
-- Intentionally trigger timeouts to provoke retries that cause duplicate side effects
+- Where a client or a queue already retries after a timeout, check for duplicate side effects; never cause the timeouts
 - Aim at a step that is slow by itself; never slow the target down to widen the window
 
 ## Special Contexts

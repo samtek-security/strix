@@ -77,7 +77,7 @@ Test every input vector with every applicable technique.
 - OAuth flow abuse scenarios
 - Password reset vulnerabilities: token leakage, reuse, timing
 - MFA bypass techniques
-- Account enumeration through all channels
+- Account enumeration: at sign-in, sign-up and reset, compare one answer for the run's own account with one for a name that does not exist
 
 **Access Control**
 - Test every endpoint for horizontal and vertical access control

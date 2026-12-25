@@ -14,7 +14,8 @@ Never run a password list, a breach-derived wordlist or a generated wordlist aga
 account. Never add delay, rotate through a proxy, split a guess across requests, or otherwise
 adapt to get past a rate limit, a CAPTCHA or a lockout. Try at most 2 passwords per account in the
 whole run, counted across every agent, tool and service that shares the account, and only where the
-signed Rules of Engagement name password guessing or default/weak credential testing. One agent does
+signed Rules of Engagement name password guessing or default/weak credential testing. Guess on at most
+5 accounts in the whole engagement, and never try one password over many accounts. One agent does
 all the tries on an account. Before the first, look in `list_notes`; if no other agent has the
 account, claim it with `create_note`, then read `list_notes` again. The oldest claim (`created_at`)
 has the account, and every other agent leaves it alone. The note names the account, by every
@@ -22,9 +23,9 @@ identifier you know for it, and each try made. Without that signed allowance, do
 report the account as a lead, not tested, with the reason. Every technique below is bounded by this,
 whether or not a denial-of-service or lockout rule is also signed.
 
-A user-enumeration check is the one exception: one wrong password for a known account and one for a
-name that does not exist, to compare the two answers, and nothing more. The one for the known account
-needs the same claim and counts as one of its 2 tries.
+A user-enumeration check is the one exception: one wrong password for the run's own account and one
+for a name that does not exist, to compare the two answers, and nothing more. The one for the run's own
+account needs the same claim and counts as one of its 2 tries.
 
 ## Attack Surface
 
@@ -151,8 +152,9 @@ The tools below are built to run exhaustively; nothing here lifts the per-accoun
 named service needs the signed allowance before even one try against it:
 
 - HTTP login endpoints: `ffuf` or custom scripts (see Tooling), at most 2 requests per account
-- SSH/FTP/SMB/Telnet and other services: an NSE `*-brute` script only with its `userdb`/`passdb`
-  holding the 2 passwords picked and the `brute.*` limits shown under Tooling, never the script's defaults
+- SSH, FTP, Telnet: only the NSE scripts listed under Tooling, with `passdb` holding the 2 passwords
+  picked and the `brute.*` limits shown there, never the script's defaults
+- SMB: one single login for each password picked, sent by hand. Never `smb-brute` (see Tooling)
 - Databases (MySQL, PostgreSQL, MongoDB, Redis): the matching NSE brute script
   (`mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`), same limit
 - Any protocol lacking a ready script: custom Python, same limit
@@ -161,9 +163,11 @@ named service needs the signed allowance before even one try against it:
 
 ### ffuf (primary for web logins)
 
-- Under the signed allowance, a few users and 2 passwords at the signed rate:
-  `ffuf -w users.txt:USER -w passwords.txt:PASS -u https://target.com/login -X POST -d "username=USER&password=PASS" -fr "Invalid" -rate <signed rate>`, with
-  `passwords.txt` holding the 2 passwords picked by hand
+- Under the signed allowance, one account and one of its 2 passwords in each run, at the signed rate:
+  `ffuf -w password.txt:PASS -u https://target.com/login -X POST -d "username=<account>&password=PASS" -fr "Invalid" -t 1 -rate <signed rate>`
+- ffuf sends a request again by itself after a network error, and the first one may have arrived. So a
+  run that reports an error, or no answer, has used both tries of the account: leave out the second
+  password. That is why `password.txt` holds one password and not both
 - JSON body / custom headers via `-H` and a JSON `-d` payload
 - Filter by response size, status code, or regex to identify successes
 - A 429, a lockout message, or a ban stops the run; it is the finding, not something to adapt
@@ -171,10 +175,22 @@ named service needs the signed allowance before even one try against it:
 
 ### nmap NSE (service brute-force)
 
-- `*-brute` scripts cover many non-HTTP services. By default they also try each username as its own
-  password and set no limit per account, so always pass both limits:
-  `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt,brute.useraspass=false,brute.guesses=2 target.com`
-- Available scripts include `ssh-brute`, `ftp-brute`, `smb-brute`, `telnet-brute`, `mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`, `http-brute`, `http-form-brute`.
+- By default a `*-brute` script also tries each username as its own password, sets no limit per
+  account and sends an unclear try up to 2 more times, so always pass all three limits:
+  `nmap -p 21 --script ftp-brute --script-args userdb=users.txt,passdb=passwords.txt,brute.useraspass=false,brute.guesses=2,brute.retries=0 target.com`
+- `users.txt` holds the one account claimed for this run, `passwords.txt` the 2 passwords picked for it
+- These keep to those limits: `ftp-brute`, `telnet-brute`, `mysql-brute`, `mongodb-brute`, `redis-brute`, `http-brute`
+- `ssh-brute` sends each password twice when the server offers both password and keyboard-interactive
+  sign-in, as many do. Always run it with `brute.guesses=1`: that one password uses both tries
+- `pgsql-brute` reads none of them and tries each password in `passdb` once, so the 2 lines there are its only limit
+- `redis-brute` guesses the one password of the whole server: that is one account
+- Never run `smb-brute`: it ignores these limits. It adds an empty password, the username and the
+  username reversed, and always tries Administrator. Log in once for each password picked instead, with
+  `curl -u '<account>:<password>' smb://<host>/<share>/` where `curl --version` lists smb. It speaks
+  SMB 1 only; if the server refuses that, report the account as a lead, not tested
+- Never run `http-form-brute`: it sends a random try of its own first. Use `ffuf` as above
+- Any other `*-brute` script: only after its source shows that it uses nmap's `brute` library and sends
+  each password once
 
 ### Custom Python Scripts
 
@@ -228,7 +244,7 @@ The sandbox reaches only the in-scope target, so nothing can be downloaded at ru
 5. Password spraying needs many accounts to mean anything; report the exposure instead of running it
 6. Check for concurrent session limits; successful logins may kick out legitimate users
 7. Document the password policy and recommend minimum standards (length appropriate to single-factor/MFA use, breach checking, and resistance to online guessing)
-8. For web logins prefer `ffuf`; for other services use `nmap` NSE `*-brute` scripts or custom scripts with equivalent logic, all at the per-account limit
+8. For web logins prefer `ffuf`; for other services use the `nmap` NSE scripts listed under Tooling or custom scripts with equivalent logic, all at the per-account limit
 9. Combine with MFA testing: weak passwords plus missing MFA is a critical finding
 
 ## Summary

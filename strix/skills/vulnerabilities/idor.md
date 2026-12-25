@@ -48,7 +48,7 @@ Object-level authorization failures (BOLA/IDOR) lead to cross-account data expos
 **Parameter Analysis**
 - Pagination/cursors: `page[offset]`, `page[limit]`, `cursor`, `nextPageToken` (often reveal or accept cross-tenant/state)
 - Directory/list endpoints as seeders: search/list/suggest/export often leak object IDs for secondary exploitation
-- Find undocumented params with `arjun -u <url> --rate-limit 20` (GET; the default is 9999 per second) —
+- Find undocumented params with `arjun -u <url> --rate-limit 5` (GET; the default is 9999 per second) —
   surfaces hidden filters like `?include_deleted=1`, `?as_user=…`, `?owner_id=…`
   that frequently widen the IDOR surface. `-m POST` sends the same chunked parameter
   guesses (250 per request by default) as a POST body instead of a GET query string;

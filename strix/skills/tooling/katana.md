@@ -23,7 +23,7 @@ High-signal flags:
 - `-proxy <http|socks5 proxy>` explicit proxy setting
 - `-c, -concurrency <n>` concurrent fetchers
 - `-p, -parallelism <n>` concurrent input targets
-- `-rl, -rate-limit <n>` request rate limit
+- `-rl, -rate-limit <n>` requests a second: the signed rate, 5 unless the rules sign another
 - `-timeout <seconds>` request timeout
 - `-ct, -crawl-duration <s|m|h|d>` maximum time to crawl the target
 - `-retry <n>` retry count
@@ -36,22 +36,21 @@ High-signal flags:
 - `-mrs, -max-response-size <bytes>` cap per-response bytes read (default 4194304)
 - `-cos, -crawl-out-scope <regex>` addresses never to request; REQUIRED on every crawl (see below)
 - `-ef, -extension-filter <list>` extension exclusions
-- `-tlsi, -tls-impersonate` experimental JA3/TLS impersonation
 - `-hl, -headless`, `-hh, -hybrid`, `-cwu, -chrome-ws-url <url>`, `-aff, -automatic-form-fill` —
   FORBIDDEN (see below)
 - `-xhr, -xhr-extraction` include XHR endpoints in JSONL output
 - `-silent`, `-j, -jsonl`, `-o <file>` output controls
 
 Agent-safe baseline for automation:
-`mkdir -p crawl && katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -ct 10m -mdp 2000 -fsu -jc -kf robotstxt -c 10 -p 10 -rl 50 -timeout 10 -retry 1 -ef png,jpg,jpeg,gif,svg,css,woff,woff2,ttf,eot,map -silent -j -o crawl/katana.jsonl`
+`mkdir -p crawl && katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -ct 10m -mdp 2000 -fsu -jc -kf robotstxt -c 5 -p 1 -rl 5 -timeout 10 -retry 1 -ef png,jpg,jpeg,gif,svg,css,woff,woff2,ttf,eot,map -silent -j -o crawl/katana.jsonl`
 
 Common patterns:
 - Fast crawl baseline:
-  `katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 50 -silent`
+  `katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 5 -silent`
 - Deeper JS-aware crawl (narrowed target; keep it time-bounded):
-  `katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 5 -ct 15m -jc -jsl -kf all -c 10 -p 10 -rl 50 -o katana_urls.txt`
+  `katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 5 -ct 15m -jc -jsl -kf all -c 5 -p 1 -rl 5 -o katana_urls.txt`
 - Multi-target run with JSONL output:
-  `katana -list urls.txt -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 50 -silent -j -o katana.jsonl`
+  `katana -list urls.txt -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 5 -silent -j -o katana.jsonl`
 
 Never use these flags, each of which can change data on the target:
 - `-hl`/`-headless` and `-hh`/`-hybrid` drive a real browser that clicks buttons and submits forms,
@@ -64,6 +63,10 @@ A link can still act: some sites delete, cancel or sign out on a plain GET, and 
 every link it finds. So every crawl carries the `-cos` pattern above. Add the target's own words for
 such actions when you know them. The pattern catches known words only: if the crawl output shows an
 address that looks like an action, stop, add it to the pattern and start again.
+
+A crawl that a limit cut short is not a full one. When `-ct` or `-mdp` ended it, or `-cos` skipped
+addresses, record what was left out as not tested, with the limit as the reason: `-cos` also skips
+harmless pages such as `/docs/remove-user`.
 
 Critical correctness rules:
 - `-kf` must be followed by one of `all`, `robotstxt`, or `sitemapxml`.
@@ -82,7 +85,6 @@ Usage rules:
 - Keep `-d`, `-c`, `-p`, and `-rl` explicit for reproducible runs.
 - Use `-ef` early to reduce static-file noise before fuzzing.
 - Prefer `-proxy` over environment proxy variables when proxying only Katana traffic.
-- Use `-hc` only for one-time diagnostics, not routine crawling loops.
 - Do not use `-h`/`--help` for routine runs unless absolutely necessary.
 
 Failure recovery:

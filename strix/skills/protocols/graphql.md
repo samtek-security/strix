@@ -203,7 +203,7 @@ Gateway may enforce auth; subgraph resolvers may not. Look for cross-subgraph ID
 
 - APQ hashes leaked from client bundles
 - Replay privileged operations with attacker variables
-- Hash bruteforce for common operations
+- Hashes of operations the client bundle or the documentation shows; never guess hashes in bulk
 - Validate hash→operation mapping enforces principal and operation allowlists
 
 ### CORS & CSRF
