@@ -210,7 +210,7 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 **None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling but installs only web-focused tooling). Install what the task needs — the sandbox has `pipx`, `pip` and `git`, but no root and no Go toolchain, so apt packages and `go install` are unavailable. AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
 
 ```
-# Python identity toolkit (impacket = GetUserSPNs/GetNPUsers/secretsdump/ntlmrelayx/getST/addcomputer/rbcd)
+# Python identity toolkit (impacket = GetUserSPNs/GetNPUsers/rpcdump, dacledit/rbcd to read; the rest changes accounts or relays)
 pipx install impacket
 pipx install netexec            # nxc — CME successor: ldap/smb/winrm enum, roasting, bloodhound, ntds
 pipx install certipy-ad         # AD CS enum + ESC1-ESC17 abuse, shadow credentials
@@ -222,7 +222,7 @@ pipx install ldapdomaindump     # LDAP dumper (bloodhound.py author)
 ```
 
 - **NetExec (`nxc`)** — swiss-army enum/exec across smb/ldap/winrm/mssql; use for creds validation, share hunting, `--kerberoasting`, `--bloodhound`.
-- **impacket** — the canonical scriptable attack primitives (roasting, S4U, relay, secretsdump, ticket forging).
+- **impacket** — scripts for roasting and for reading rights; use one that writes or relays only where a section above allows it.
 - **Certipy** — AD CS: `find -vulnerable`, `req`, `auth`, `shadow`, relay; covers the full ESC1-ESC17 set.
 - **BloodHound CE + collector** — attack-path graphing; the first thing to run with any valid credential.
 - **Responder / ntlmrelayx / Coercer / PetitPotam** — the poisoning→coercion→relay chain. Only `responder -A`, which listens, is ever run.

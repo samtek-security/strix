@@ -164,7 +164,7 @@ it afterwards. Otherwise prove claimability from DNS and the provider's answer, 
 4. Monitor CT for unexpected certs on your subdomains
 5. Eliminate dangling DNS in decommission workflows first
 6. For NS delegations, treat any expired nameserver domain as critical
-7. Use CAA to limit certificate issuance while you triage
+7. Recommend CAA to limit certificate issuance; publish no DNS record
 
 ## Summary
 

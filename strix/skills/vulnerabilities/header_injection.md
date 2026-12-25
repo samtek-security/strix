@@ -76,7 +76,8 @@ Request smuggling is a separate request-boundary vulnerability involving disagre
 ### Cache Poisoning
 
 Test only on a cache key nobody else asks for: a random query parameter (`?cb=<random>`), after two requests have shown
-that the parameter is part of the key. Without that, send no such value. Never poison an address real users open.
+that the parameter is part of the key. Without that, send no such value. Use at most ten keys in a
+run: each one takes room in a cache that others share. Never poison an address real users open.
 
 - **Unkeyed input → keyed response**: input that influences the response body but not the cache key (an `X-Forwarded-Host` echoed in a link, an unkeyed query parameter reflected in HTML)
 - **`Vary` manipulation**: inject a `Vary` header to under-fragment the cache (cross-user serving)

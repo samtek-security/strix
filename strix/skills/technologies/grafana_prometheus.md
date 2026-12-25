@@ -140,11 +140,11 @@ Pivot: exact versions (`*_build_info`, `kube_node_info`) → map to CVEs and att
 ### 5. Alertmanager → credential theft, SSRF, and alert suppression (anti-forensics)
 ```
 GET /api/v2/status             # config (receiver creds often masked, structure/routes leak)
-POST /api/v2/silences          # unauth in default deploys → silence ALL alerts
+GET /api/v2/silences           # unauth in default deploys: answers without a sign-in
 ```
-- Receiver config (`alertmanager.yml`) holds **plaintext** Slack webhook URLs, PagerDuty routing keys, SMTP passwords, OpsGenie/VictorOps keys — steal via file read (CVE-2021-43798 style) or config access; reuse to spoof alerts / social-engineer on-call.
-- Webhook receivers = SSRF: if you can influence the receiver URL, point it at internal endpoints.
-- Silence abuse: `POST /api/v2/silences` with matcher `alertname=~".+"` for 30d suppresses security/ops alerting while you operate — call this out as a **detection-evasion** impact.
+- Receiver config (`alertmanager.yml`) holds **plaintext** Slack webhook URLs, PagerDuty routing keys, SMTP passwords, OpsGenie/VictorOps keys — steal via file read (CVE-2021-43798 style) or config access. Report what they would allow (false alerts, contact with the on-call staff); never use them.
+- Webhook receivers = SSRF: whoever can set the receiver URL can point it at internal endpoints. Report it; never change a receiver.
+- Silences: whoever can create one can suppress the customer's security and ops alerts. Never create, change or expire one. An API that answers without a sign-in is the finding, and suppressed alerts are a lead that was not tested.
 
 ### 6. Logs/traces backends (Loki, Tempo, Jaeger) → secrets in transit
 Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequently contain **request bodies, headers, tokens, session cookies, SQL, and stack traces** captured from real traffic. Query them for `authorization`, `password`, `token`, `set-cookie`, PII. A single logged bearer token or session cookie is a direct account/service takeover.
