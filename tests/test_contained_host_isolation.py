@@ -623,3 +623,30 @@ def test_a_network_that_cannot_be_read_back_is_removed() -> None:
         backends._create_internal_network(client, "recon-net-s1", {}, None)
 
     net.remove.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {},
+        {"Name": "recon-net-other"},
+        {"Internal": False},
+        {"Options": {}},
+        {"Labels": {**BOUNDARY, "recon.owner": "someone-else"}},
+        {"Containers": {"c1": {}}},
+    ],
+)
+def test_only_an_empty_isolated_network_with_its_own_labels_is_kept(wrong: dict[str, Any]) -> None:
+    net = _network()
+    net.attrs.update(wrong)
+    client = MagicMock()
+    client.networks.create.return_value = net
+    labels = {**BOUNDARY, "recon.role": "agent-gateway-network"}
+
+    if not wrong:
+        assert backends._create_internal_network(client, f"recon-net-{SCAN}", labels, None) is net
+        net.remove.assert_not_called()
+        return
+    with pytest.raises(RuntimeError):
+        backends._create_internal_network(client, f"recon-net-{SCAN}", labels, None)
+    net.remove.assert_called_once_with()
