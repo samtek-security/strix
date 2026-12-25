@@ -49,6 +49,10 @@ Prototype pollution corrupts shared object prototypes (`Object.prototype`, `Arra
 
 ### Server-Side Prototype Pollution (Node.js)
 
+A polluted property holds for every user until the process restarts, and the run cannot undo it. On a shared server prove
+the flaw from the code and the package version. Send a marker only when the signed rules allow writes, with one unique
+name nothing reads (`pollutionCanary_<random>`), never `isAdmin` or a gadget key.
+
 **Common Sinks**
 - `lodash.merge`, `lodash.defaultsDeep`, `deep-extend`, `merge-options`
 - Express/query parsers accepting nested objects
@@ -56,7 +60,7 @@ Prototype pollution corrupts shared object prototypes (`Object.prototype`, `Arra
 - JSON.parse → merge into existing object without null prototype
 
 **RCE Gadget Chains (Node.js)**
-Pollute properties consumed by child_process, template engines, or require paths:
+Properties consumed by child_process, template engines, or require paths. Send these only to a copy the run started itself:
 ```json
 {"__proto__": {"shell": "/proc/self/exe", "argv0": "node", "NODE_OPTIONS": "--require /tmp/evil.js"}}
 {"__proto__": {"outputFunctionName": "x;process.mainModule.require('child_process').execSync('id')//"}}
@@ -81,7 +85,7 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 1. **Identify merge points** — Search for extend/merge/defaults/deep copy on user-controlled objects
 2. **Baseline probe** — Inject benign pollution marker:
    ```json
-   {"__proto__": {"pollutionCanary": "yes"}}
+   {"__proto__": {"pollutionCanary_<random>": "yes"}}
    ```
    Verify via response behavior, error messages, or follow-up request reading shared state
 3. **Shape variants** — Test `__proto__`, `constructor.prototype`, nested bracket notation
@@ -92,7 +96,7 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 ## Validation
 
 1. Demonstrate a property on `Object.prototype` (or relevant prototype) affecting behavior on unrelated objects
-2. Show security impact: auth bypass or XSS execution in the run's own browser page; for a server, the path from the polluted name to the gadget in the source
+2. Show security impact, for a server only in a copy the run started itself: auth bypass, XSS execution, or server-side command execution with minimal PoC
 3. Prove pollution persists across requests (server) or page lifetime (client) as applicable
 4. Document exact merge function and input path (parameter name, content-type)
 5. Confirm fix: null-prototype objects, `Object.create(null)`, or key blocklists on `__proto__`/`constructor`/`prototype`

@@ -97,7 +97,7 @@ curl https://BUCKET.s3.amazonaws.com/
 
 **Resource control policies:** AWS Organizations RCPs impose an organization-level limit on supported resources, including access by external principals. Map resource-account RCPs as well as principal-account SCPs, identity/resource policies, session policies, and permission boundaries when assessing a cross-account or leaked-key path. RCPs do not grant access and do not apply uniformly to every service; an identity-policy allow alone does not describe the effective permission ([AWS RCP documentation](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html)).
 
-Common escalation paths (verify with `aws iam simulate-principal-policy` when possible):
+Common escalation paths. Verify with `aws iam simulate-principal-policy` and never carry one out: each changes the customer's account.
 
 | Permission | Escalation |
 |------------|------------|
@@ -176,12 +176,12 @@ curl http://169.254.169.254/latest/user-data
 3. **Enumerate resources** — S3, EC2, IAM, Lambda within policy bounds
 4. **Escalation paths** — Run escalation checklist against attached policies
 5. **Data exposure** — Public buckets, snapshots, secrets, user-data scripts
-6. **Persistence** — New access keys, backdoor roles, Lambda triggers (only in authorized scope)
+6. **Persistence** — Say which permission would allow it; create no key, role or trigger
 
 ## Validation
 
-1. Demonstrate unauthorized read/write of S3 objects or snapshots with evidence (object keys, ETags)
-2. Show IAM escalation from low-priv to higher-priv with exact API calls and resulting permissions
+1. Demonstrate unauthorized read of S3 objects or snapshots with evidence (object keys, ETags); a write only of one new object of the run's own, then deleted
+2. Show IAM escalation from low-priv to higher-priv with the policy, the simulator's answer and the API calls it would take
 3. Prove metadata credential theft path (SSRF or IMDS) with redacted temporary credentials scope
 4. Document resource ARN, policy statement, and misconfiguration root cause
 5. Confirm fix would block the specific principal/action/resource combination

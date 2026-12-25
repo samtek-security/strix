@@ -68,7 +68,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 - Redis/Memcached: `dict://localhost:11211/stat`, gopher payloads to Redis on 6379
 - Elasticsearch/OpenSearch: `http://localhost:9200/_cat/indices`
 - Message brokers/admin UIs: RabbitMQ, Kafka REST, Celery/Flower, Jenkins crumb APIs
-- FastCGI/PHP-FPM: `gopher://localhost:9000/` (craft records for file write/exec when app routes to FPM)
+- FastCGI/PHP-FPM: `gopher://localhost:9000/` (craft a record for one command that reads when app routes to FPM)
 
 ## Key Vulnerabilities
 
@@ -76,7 +76,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 **Gopher**
 - Speak raw text protocols (Redis/SMTP/IMAP/HTTP/FCGI)
-- Use to craft multi-line payloads, schedule cron via Redis, or build FastCGI requests
+- Use to craft multi-line payloads that read, such as Redis `INFO`, or a FastCGI request. Never send a command that writes
 
 **File and Wrappers**
 - `file:///etc/passwd`, `file:///proc/self/environ` when libraries allow file handlers
@@ -135,7 +135,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 ## Chaining Attacks
 
 - SSRF → Metadata creds → cloud API access (list buckets, read secrets)
-- SSRF → Redis/FCGI/Docker → file write/command execution → shell
+- SSRF → Redis/FCGI/Docker → file write/command execution: show the reach by reading; start no container, job or shell
 - SSRF → Kubelet/API → pod list/logs → token/secret discovery → lateral movement
 
 ## Testing Methodology

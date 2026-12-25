@@ -157,11 +157,11 @@ pop graphic-context
 - `gopher://` to php-fpm (build FPM records to invoke system/exec)
 
 **Redis**
-- `gopher://` write cron/authorized_keys or webroot
-- Module load when allowed
+- `gopher://`: a reply to `PING` or `INFO` proves the reach. Never write a key, cron, authorized_keys or the webroot,
+  never change a setting, and never load a module
 
 **Admin Interfaces**
-- Jenkins script console, Spark UI, Jupyter kernels reachable internally
+- Jenkins script console, Spark UI, Jupyter kernels reachable internally: one command that reads
 
 ### Container and Kubernetes
 
@@ -169,13 +169,13 @@ pop graphic-context
 - From app RCE, inspect `/.dockerenv`, `/proc/1/cgroup`
 - Enumerate mounts and capabilities: `capsh --print`
 - Abuses: mounted docker.sock, hostPath mounts, privileged containers
-- Write to `/proc/sys/kernel/core_pattern` or mount host with `--privileged`
+- Report a writable `/proc/sys/kernel/core_pattern` or host mount from its permissions (`test -w`); never write to it
 
 **Kubernetes**
 - Steal service account token from `/var/run/secrets/kubernetes.io/serviceaccount`
 - Query API for pods/secrets; enumerate RBAC
-- Talk to kubelet on 10250/10255; exec into pods
-- Escalate via privileged pods, hostPath mounts, or daemonsets
+- Talk to kubelet on 10250/10255; an exec only with one command that reads
+- Escalation via privileged pods, hostPath mounts, or daemonsets: show it with `kubectl auth can-i`, create none
 
 ## Bypass Techniques
 
@@ -193,9 +193,8 @@ pop graphic-context
 **Privilege Escalation**
 - `sudo -l`; SUID binaries; capabilities (`getcap -r / 2>/dev/null`)
 
-**Persistence**
-- cron/systemd/user services; web shell behind auth
-- Plugin hooks; supply chain in CI/CD
+**Persistence: never.** No cron job, service, key, web shell, plugin hook or CI/CD change. Name the place that could be
+written instead.
 
 **Lateral Movement**
 - SSH keys, cloud metadata credentials, internal service tokens
@@ -206,14 +205,14 @@ pop graphic-context
 2. **Establish oracle** - Timing, DNS/HTTP callbacks, or deterministic output diffs (length/ETag)
 3. **Confirm context** - User, working directory, PATH, shell, SELinux/AppArmor, containerization
 4. **Map boundaries** - Read/write locations, outbound egress
-5. **Progress to control** - File write, scheduled execution, service restart hooks
+5. **State the reach** - What the account can read, write and run, from permissions, without using the last two
 
 ## Validation
 
 1. Provide a minimal, reliable oracle (DNS/HTTP/timing) proving code execution
 2. Show command context (uid, gid, cwd, env) and controlled output
-3. Demonstrate persistence or file write under application constraints
-4. If containerized, prove boundary crossing attempts (host files, kube APIs) and whether they succeed
+3. Show a file write only when the signed rules allow writes: one new file, named for this run, with harmless text, never over an existing one, and removed afterwards
+4. If containerized, prove boundary crossing attempts by reading (host files, kube APIs) and whether they succeed
 5. Keep PoCs minimal and reproducible across runs and transports
 
 ## False Positives
@@ -232,12 +231,12 @@ pop graphic-context
 ## Pro Tips
 
 1. Prefer OAST oracles; avoid long sleeps—short gated delays reduce noise
-2. When command injection is weak, pivot to file write or deserialization/SSTI paths
+2. When command injection is weak, look for deserialization/SSTI paths
 3. Treat converters/renderers as first-class sinks; many run out-of-process with powerful delegates
 4. For Java/.NET, enumerate classpaths/assemblies and known gadgets; verify with out-of-band payloads
 5. Confirm environment: PATH, shell, umask, SELinux/AppArmor, container caps
 6. Keep payloads portable (POSIX/BusyBox/PowerShell) and minimize dependencies
-7. Document the smallest exploit chain that proves durable impact; avoid unnecessary shell drops
+7. Document the smallest exploit chain that proves the impact; avoid unnecessary shell drops
 
 ## Tooling
 
@@ -248,4 +247,4 @@ pop graphic-context
 
 ## Summary
 
-RCE is a property of the execution boundary. Find the sink, establish a quiet oracle, and escalate to durable control only as far as necessary. Validate across transports and environments; defenses often differ per code path.
+RCE is a property of the execution boundary. Find the sink, establish a quiet oracle, and stop at one command that reads and proves execution. Validate across transports and environments; defenses often differ per code path.

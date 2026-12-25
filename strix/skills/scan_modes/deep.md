@@ -82,7 +82,7 @@ Test every input vector with every applicable technique.
 - Test every endpoint for horizontal and vertical access control
 - Parameter tampering on all object references
 - Forced browsing to all discovered resources
-- HTTP method tampering (GET vs POST vs PUT vs DELETE)
+- HTTP method tampering (GET vs POST vs PUT vs DELETE), on the run's own objects
 - Access control after session state changes (logout, role change)
 
 **File Operations**
@@ -92,7 +92,7 @@ Test every input vector with every applicable technique.
 - XXE through all XML parsing points
 
 **Business Logic**
-- Race conditions on all state-changing operations
+- Race conditions on state-changing operations, on the run's own objects
 - Workflow bypass on every multi-step process
 - Price/quantity manipulation in transactions
 - Parallel execution attacks
@@ -120,9 +120,9 @@ Individual bugs are starting points. Chain them for maximum impact:
 
 **Chaining Principles**
 - Treat every finding as a pivot point: ask "what does this unlock next?"
-- Continue until reaching maximum privilege / maximum data exposure / maximum control
-- Prefer end-to-end exploit paths over isolated bugs: initial foothold → pivot → privilege gain → sensitive action/data
-- Validate chains by executing the full sequence (proxy + browser for workflows, python for automation)
+- Continue until the maximum privilege is shown. A step that writes goes only to the run's own objects; state the rest
+- Prefer end-to-end exploit paths over isolated bugs: initial foothold → pivot → privilege gain → sensitive data
+- Validate chains by executing every step that reads or stays on the run's own objects (proxy + browser for workflows, python for automation)
 - When a pivot is found, spawn focused agents to continue the chain in the next component
 
 ## Phase 5: Persistent Testing

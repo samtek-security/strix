@@ -106,6 +106,10 @@ Include `Expect: 100-continue` handling and interim/final response sequencing in
 
 ## Key Vulnerabilities
 
+A smuggled prefix hits whoever uses the back-end connection next, and that is usually a customer's user. On a system
+others use, stop at the timing probe and file a lead. Go on only where the signed rules name this test and a time
+without other users. Never capture a request, hijack a connection or poison a shared cache.
+
 ### Front-End Security Control Bypass
 
 A front-end proxy enforces authentication or IP restriction by checking request headers and blocking or allowing based on rules. If a smuggled prefix bypasses the front-end (because it's buried in a prior request's body from the front-end's view), the back-end processes it without the security check.
@@ -130,25 +134,7 @@ The `GET /admin` is seen by the back-end as a new, legitimate request originatin
 
 ### Cross-User Request Capture
 
-Poison the back-end socket with a partial request prefix that captures the next victim user's request (including their cookies, tokens, request body) into the response of a controlled endpoint (search, comment submission).
-
-**PoC structure (CL.TE capture):**
-```http
-POST /search HTTP/1.1
-Host: target.com
-Content-Length: 120
-Transfer-Encoding: chunked
-
-0
-
-POST /search HTTP/1.1
-Host: target.com
-Content-Type: application/x-www-form-urlencoded
-Content-Length: 100
-
-q=
-```
-`Content-Length: 100` in the smuggled prefix is longer than the actual smuggled body, so the back-end waits for 100 bytes — which it sources from the *next* user's request. The `/search` endpoint reflects the query, capturing headers and body of the subsequent request.
+To state, never to carry out, like the next three. A partial request prefix captures the next victim user's request (including their cookies, tokens, request body) into the response of a controlled endpoint (search, comment submission).
 
 ### Response Queue Poisoning
 
@@ -184,7 +170,7 @@ If response is delayed 10–30 seconds, CL.TE desync likely.
 
 ### Differential Response Detection
 
-Send two requests in sequence. If the second request receives an unexpected response (error, redirect, wrong content), the first may have poisoned the socket. Use a unique string in the smuggled prefix to confirm.
+Only in the signed time without other users: send two requests in sequence. If the second request receives an unexpected response (error, redirect, wrong content), the first may have poisoned the socket. Use a unique string in the smuggled prefix to confirm.
 
 ### Content-Length + Transfer-Encoding Combination
 
@@ -219,16 +205,16 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 2. **Probe CL.TE** — send a timing probe with mismatched chunked terminator; observe delay
 3. **Probe TE.CL** — send a timing probe with complete chunked body but Content-Length larger than the actual body; observe back-end timeout
 4. **Obfuscate TE header** — try each obfuscation variant (tab, extra space, duplicate, non-standard value)
-5. **Confirm with differential response** — send two rapid identical requests; if second gets an unexpected response, socket is poisoned
-6. **Attempt bypass exploit** — craft a smuggled `GET /admin` or restricted endpoint and observe if back-end accepts it
-7. **Attempt capture** — poison with a partial POST pointing to a reflective endpoint; wait for a follow-up request to fill the buffer
+5. **Confirm with differential response** (only in the signed time without other users) — send two rapid identical requests; if second gets an unexpected response, socket is poisoned
+6. **Attempt bypass** (same condition) — craft a smuggled `GET /admin` or restricted endpoint and observe if back-end accepts it
+7. **Never attempt capture** — say what the desync would allow
 8. **Test H2.CL/H2.TE** — repeat the same probes over HTTP/2 connections if the target supports HTTP/2
 
 ## Validation
 
 1. Show a timing differential of 10+ seconds on the CL.TE or TE.CL probe and explain the mechanism
-2. Demonstrate a bypass: smuggle a request to `/admin` and receive a 200 response where a direct request returns 403
-3. For capture: show a subsequent user's `Cookie` or `Authorization` header appearing in the response of a controlled endpoint
+2. In the signed time without other users, demonstrate a bypass: smuggle a request to `/admin` and receive a 200 response where a direct request returns 403
+3. Without such a time, report the timing result as a lead; never show another user's request
 4. Confirm with a unique marker string in the smuggled prefix to rule out timing noise
 5. Provide the exact raw bytes of the smuggled request
 
@@ -251,11 +237,9 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 
 1. Use Burp Suite's HTTP Request Smuggler extension as a rapid scanner, but always confirm manually — false positives are common
 2. TE obfuscation is the most reliable path; `Transfer-Encoding: xchunked` works on many Apache/IIS back-ends
-3. Keep smuggled prefixes short during detection; use the minimal body to confirm desync before attempting capture attacks
+3. Keep smuggled prefixes short during detection; use the minimal body to confirm desync
 4. H2.CL is the most impactful modern variant — many CDNs translate HTTP/2 to HTTP/1.1 and derive `Content-Length` from the `content-length` regular header sent in the HTTP/2 request (not a pseudo-header — inject it as a normal header field)
-5. In capture attacks, set `Content-Length` in the smuggled prefix larger than your partial body by 50–100 bytes to catch a full auth header from the next user
-6. Test during low-traffic periods first to avoid affecting real users; always get explicit authorization for capture attempts
-7. If timing probes are inconsistent, pipeline two requests over the same connection and look for unexpected response swapping
+5. If timing probes are inconsistent, pipeline two requests over the same connection and look for unexpected response swapping
 
 ## Summary
 

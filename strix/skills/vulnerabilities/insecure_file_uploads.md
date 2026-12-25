@@ -35,7 +35,8 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 
 ### Server Execution
 
-- Web shell execution (language dependent), config/handler uploads (.htaccess, .user.ini, web.config) enabling execution
+- Script execution (language dependent), shown by a script that only prints a marker, never a web shell; config/handler
+  uploads (.htaccess, .user.ini, web.config) only in a folder that holds nothing but the run's own files
 - Interpreter-side template/script evaluation during conversion (ImageMagick/Ghostscript/ExifTool)
 
 ### Client Execution
@@ -98,7 +99,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 ### Filename and Path
 
 - Unicode homoglyphs, trailing dots/spaces, device names, reserved characters to bypass validators
-- Null-byte truncation on legacy stacks; overlong paths; case-insensitive collisions overwriting existing files
+- Null-byte truncation on legacy stacks; overlong paths; case-insensitive collisions, tried only against the run's own file
 
 ### Processing Races
 
@@ -113,7 +114,7 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 ### Header Manipulation
 
 - Force inline rendering with Content-Type + inline Content-Disposition
-- Cache poisoning via CDN with keys missing Vary on Content-Type/Disposition
+- Cache poisoning via CDN, only on the run's own object, with keys missing Vary on Content-Type/Disposition
 
 ## Bypass Techniques
 
@@ -156,11 +157,12 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 
 ## Validation
 
-1. Demonstrate execution or rendering of active content: web shell reachable, or SVG/HTML executing JS when viewed
+1. Demonstrate execution or rendering of active content: a script that prints a marker, or SVG/HTML executing JS when viewed
 2. Show filter bypass: upload accepted despite restrictions with evidence on retrieval
 3. Prove header weaknesses: inline rendering without nosniff or missing attachment
 4. Show race or pipeline gap: access before AV/CDR; extraction outside intended directory
 5. Provide reproducible steps: request/response for upload and subsequent access
+6. Delete every file the run uploaded, and name any that stays
 
 ## False Positives
 

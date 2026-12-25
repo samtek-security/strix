@@ -2,6 +2,7 @@
 name: insecure-deserialization
 description: Insecure deserialization testing for Java, Python, PHP, .NET, Ruby, and Node.js covering gadget chains, type confusion, and safe validation
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Insecure Deserialization
 
@@ -133,7 +134,7 @@ When `TypeNameHandling` != `None`.
 - Length extension on MAC if applicable (older custom schemes)
 
 **Second-Order Deserialization**
-- Store serialized blob in profile/import; trigger on admin export, cache warm, or batch job
+- Store the blob only in the run's own profile/import, with a callback gadget, and remove it; it may run later in an admin export, cache warm, or batch job
 
 **Compression Wrappers**
 - Gzip/base64 nested encoding bypassing naive WAF inspection
