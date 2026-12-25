@@ -122,7 +122,7 @@ Inject newline characters (`\r\n`) to inject additional Redis commands (RESP pro
 zq7\r\nPING\r\n
 ```
 A second reply shows the flaw. Send no command that writes. Where the command around it writes, as this one does, use a
-field of the run's own record and set it back.
+field of the run's own record: read its value first, and set it back.
 
 ### Elasticsearch Query String Injection
 
@@ -157,9 +157,10 @@ SELECT * FROM Users WHERE username = 'x' AND attribute_exists(email) AND 'a'='a'
 CQL is SQL-shaped, so injection follows the SQL pattern when input is concatenated instead of bound via `session.prepare()`:
 
 ```
-username: zq7'zq7      # on a request that reads: an error here ...
-username: zq7''zq7     # ... and none here is a lead
+username: zq7'zq7
+username: zq7''zq7
 ```
+On a request that reads, an error for the first and none for the second is a lead.
 
 No `SLEEP` or OOB primitive natively — detection is boolean/error-based only.
 

@@ -108,7 +108,7 @@ GET /rest/v1/<table>?or=(org_id.eq.other,org_id.is.null)
 # Write-path
 # Always filter by id: without a filter these change every row the policy lets through.
 PATCH /rest/v1/<table>?id=eq.<foreign_id>
-DELETE /rest/v1/<table>?id=eq.<foreign_id>
+DELETE /rest/v1/<table>?id=eq.<row the run created for its second account>
 POST /rest/v1/<table> with the second account's owner_id
 ```
 

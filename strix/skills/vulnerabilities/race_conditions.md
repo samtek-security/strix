@@ -176,7 +176,7 @@ user needs, stop at the first extra success, and undo it.
 5. Look for cross-service gaps (queues, jobs, webhooks) and retry semantics
 6. Check unique constraints and upsert usage; avoid relying on pre-insert checks
 7. Use correlation IDs and logs to prove concurrent interleaving
-8. Look for windows that a slow backend dependency already opens; never add server load
+8. Look for windows that a slow backend dependency already opens; parallel requests on the run's own objects are fine, slowing the server down is not
 9. Validate on production-like latency; some races only appear under real load
 10. Document minimal, repeatable request sets that demonstrate durable impact
 
