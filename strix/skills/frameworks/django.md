@@ -2,6 +2,7 @@
 name: django
 description: Security testing playbook for Django applications covering ORM injection, middleware gaps, auth/session flaws, and template issues
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Django
 
@@ -26,7 +27,7 @@ Security testing for Django web applications and Django REST Framework (DRF) API
 
 ## High-Value Targets
 
-- `/admin/` — brute force, credential stuffing, IDOR on admin objects
+- `/admin/` — reachable from outside, no MFA, no login throttling in the settings, IDOR on admin objects
 - API endpoints with mixed permission classes across ViewSets
 - File upload (`FileField`, `ImageField`), import/export (django-import-export)
 - Search/filter endpoints using `filter()`, `Q` objects, or raw SQL

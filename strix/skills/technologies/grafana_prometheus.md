@@ -2,6 +2,7 @@
 name: grafana_prometheus
 description: Grafana, Prometheus, Alertmanager and exporter security testing — turning exposed observability into SSRF, credential theft, RCE, and lateral movement into the internal network
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Grafana & Prometheus (Observability Stack)
 
@@ -44,7 +45,7 @@ GET /api/v2/status                   # Alertmanager: 200 = no auth
 ```
 
 **Credential entry points**
-- Grafana default creds `admin:admin` (the first-login change prompt has a **Skip** button — ~1 in 5 internet-facing instances still accept it)
+- Grafana default creds `admin:admin`: one try, and only where the signed Rules of Engagement name default-credential testing; otherwise report the login page as a lead (the first-login change prompt has a **Skip** button — ~1 in 5 internet-facing instances still accept it)
 - Anonymous org access (`auth.anonymous`), open sign-up, guest/viewer roles
 - Leaked Grafana API keys / service account tokens (`Authorization: Bearer glsa_...` / `eyJ...`) in JS bundles, git, CI logs
 
