@@ -2232,11 +2232,16 @@ def record_rules(agent_id: str, agent: Any, context: dict[str, Any]) -> None:
     digest = received_digest(agent, context.get(RUN_RULES_KEY))
     if digest is None:
         return
+    # Without the record, a later resume could not tell that this run had rules.
     report_state = get_global_report_state()
     if report_state is None:
-        # Without the record, a later resume could not tell that this run had rules.
         raise RunRulesError("The run keeps no record of its signed rules, so no agent was started.")
-    report_state.record_agent_rules(agent_id, digest)
+    try:
+        report_state.record_agent_rules(agent_id, digest)
+    except (OSError, RuntimeError) as exc:
+        raise RunRulesError(
+            f"The signed rules could not be recorded, so the agent was not started: {exc}"
+        ) from exc
 
 
 async def _start_child_runner(

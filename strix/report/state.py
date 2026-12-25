@@ -1214,15 +1214,13 @@ class ReportState:
         """Note the digest of the signed rules an agent started with, never their text.
 
         A resumed agent may start with newer rules, so each agent keeps its digests in order.
+        Raises when the record cannot be written.
         """
         digests = self.run_record.setdefault("agent_rules", {}).setdefault(agent_id, [])
         if digests[-1:] != [digest]:
             digests.append(digest)
             # Only the record: this runs for every agent that starts, and nothing else changed.
-            try:
-                write_run_record(self.get_run_dir(), self.run_record)
-            except (OSError, RuntimeError):
-                logger.exception("Failed to save the digest of an agent's rules")
+            write_run_record(self.get_run_dir(), self.run_record)
 
     def record_mcp_connection_status(self, status: list[dict[str, Any]]) -> None:
         """Persist the run's non-secret MCP connection status roster.
