@@ -1,21 +1,23 @@
 ---
 name: weak-password-detection
-description: Weak password detection, credential stuffing, and brute-force testing using common passwords, system-generated credentials, and HTTP fuzzing / NSE brute-force tooling
+description: Weak and default password detection within a signed limit of two tries per account, plus password policy, lockout and reset weaknesses reported without guessing
 ---
 <!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Weak Password Detection / Credential Brute-Force
 
-Weak or default credentials remain one of the most prevalent and high-impact vulnerabilities. This skill covers systematic detection of weak passwords through dictionary attacks, credential stuffing, system-generated password prediction, and brute-force tooling.
+Weak or default credentials remain one of the most prevalent and high-impact vulnerabilities. This skill covers finding them from the policy, the settings and the login flow, and trying a default credential where the signed Rules of Engagement allow it.
 
 ## Limits on every run, signed rule or not
 
 Never run a password list, a breach-derived wordlist or a generated wordlist against a real
 account. Never add delay, rotate through a proxy, split a guess across requests, or otherwise
-adapt to get past a rate limit, a CAPTCHA or a lockout. Try at most a few passwords (2-3) per
-account, and only where the signed Rules of Engagement name password guessing or default/weak
-credential testing. Without that signed allowance, do not guess at all: report the account as a
-lead, not tested, with the reason. Every technique below is bounded by this, whether or not a
+adapt to get past a rate limit, a CAPTCHA or a lockout. Try at most 2 passwords per account in the
+whole run, counted across every agent, tool and service that shares the account, and only where the
+signed Rules of Engagement name password guessing or default/weak credential testing. Check
+`list_notes` for tries already made on an account before you add one, and record yours with
+`create_note`. Without that signed allowance, do not guess at all: report the account as a lead, not
+tested, with the reason. Every technique below is bounded by this, whether or not a
 denial-of-service or lockout rule is also signed.
 
 ## Attack Surface
@@ -106,21 +108,20 @@ NIST SP 800-63B-4 recommends allowing a maximum of at least 64 characters and re
 ## Advanced Techniques
 
 Everything in this section is still bounded by the per-account limit and the signed allowance
-above. Where a technique needs more than a few tries against a real account to carry out at all
-(a wordlist run, credential stuffing against breach data, password spraying across many users),
-it is out of scope without that signed allowance; report the surface as a lead instead.
+above. A technique that needs more than that to show anything (a wordlist run, credential stuffing
+against breach data, password spraying across many users) is out of scope; report the surface as a
+lead instead.
 
 ### Targeted Password Lists
 
-Under the signed allowance only, and never past the per-account limit: the few passwords tried
-can come from vendor defaults or company-name patterns. Do not generate or download a wordlist,
-and do not scrape the site to build one; a list is for an exhaustive run, which this skill does
-not authorize by default.
+Under the signed allowance only: the 2 passwords tried come from vendor defaults or company-name
+patterns, picked by hand. Do not generate or download a wordlist, and do not scrape the site to build
+one.
 
 ### Credential Stuffing Workflows
 
 Credential stuffing needs many password attempts (and often many accounts) to show anything; it
-is almost never inside the signed per-account limit. Report the exposure (reused passwords,
+does not fit the per-account limit. Report the exposure (reused passwords,
 missing breach checks) as a lead and name why it was not run, rather than testing it.
 
 ### Multi-Step Authentication Bypass
@@ -136,16 +137,16 @@ missing breach checks) as a lead and name why it was not run, rather than testin
   the per-account limit; never use batching to get more tries past that limit or a rate limit
 - A mobile API that lacks the web frontend's rate limiting is a finding to report, not a wider
   allowance for this skill's own limit
-- JWT password grant and OAuth2 `grant_type=password`: the same few tries, same signed allowance
+- JWT password grant and OAuth2 `grant_type=password`: the same 2 tries, same signed allowance
 
 ### Service-Level Brute-Force
 
 The tools below are built to run exhaustively; nothing here lifts the per-account limit. Each
-named service needs the signed allowance before even a few tries against it:
+named service needs the signed allowance before even one try against it:
 
-- HTTP login endpoints: `ffuf` or custom scripts (see Tooling), capped at a few requests
+- HTTP login endpoints: `ffuf` or custom scripts (see Tooling), at most 2 requests per account
 - SSH/FTP/SMB/Telnet and other services: an NSE `*-brute` script only with its `userdb`/`passdb`
-  trimmed to a handful of entries, never the script's defaults
+  holding the 2 passwords picked and the `brute.*` limits shown under Tooling, never the script's defaults
 - Databases (MySQL, PostgreSQL, MongoDB, Redis): the matching NSE brute script
   (`mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`), same limit
 - Any protocol lacking a ready script: custom Python, same limit
@@ -154,10 +155,9 @@ named service needs the signed allowance before even a few tries against it:
 
 ### ffuf (primary for web logins)
 
-- Under the signed allowance, a handful of users and passwords at the signed rate, never
-  unbounded: `ffuf -w users.txt:USER -w passwords.txt:PASS -u https://target.com/login -X POST -d
-  "username=USER&password=PASS" -fr "Invalid" -rate <signed rate>`, with `users.txt` and
-  `passwords.txt` each holding only as many entries as the per-account limit allows
+- Under the signed allowance, a few users and 2 passwords at the signed rate:
+  `ffuf -w users.txt:USER -w passwords.txt:PASS -u https://target.com/login -X POST -d "username=USER&password=PASS" -fr "Invalid" -rate <signed rate>`, with
+  `passwords.txt` holding the 2 passwords picked by hand
 - JSON body / custom headers via `-H` and a JSON `-d` payload
 - Filter by response size, status code, or regex to identify successes
 - A 429, a lockout message, or a ban stops the run; it is the finding, not something to adapt
@@ -165,9 +165,9 @@ named service needs the signed allowance before even a few tries against it:
 
 ### nmap NSE (service brute-force)
 
-- `*-brute` scripts cover many non-HTTP services, but run them only with `userdb`/`passdb`
-  trimmed to the per-account limit:
-  `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt target.com`
+- `*-brute` scripts cover many non-HTTP services. By default they also try each username as its own
+  password and set no limit per account, so always pass both limits:
+  `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt,brute.useraspass=false,brute.guesses=2 target.com`
 - Available scripts include `ssh-brute`, `ftp-brute`, `smb-brute`, `telnet-brute`, `mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`, `http-brute`, `http-form-brute`.
 
 ### Custom Python Scripts
@@ -191,9 +191,8 @@ The sandbox reaches only the in-scope target, so nothing can be downloaded at ru
 1. Confirm successful login with captured credentials (session token, cookie, or JWT)
 2. Verify account access level: admin vs user privileges
 3. Check if MFA is enforced post-login or can be bypassed
-4. Test credential reuse across other endpoints or services
+4. Report that the password may be reused elsewhere as a lead; do not try it on another service or account
 5. Document password policy weaknesses that allowed the breach
-6. Verify if the same credentials work on staging, dev, or related domains
 
 ## False Positives
 
@@ -217,12 +216,10 @@ The sandbox reaches only the in-scope target, so nothing can be downloaded at ru
    vendor-specific guesses before anything more targeted
 2. Enumerate usernames first; a password guess against an unconfirmed username spends tries from
    the same small budget for nothing
-3. Without the signed allowance for a wordlist run (massive or small), stop at reporting the
-   policy and report the account as not tested
+3. Without the signed allowance, stop at reporting the policy and report the account as not tested
 4. A 429, a lockout message or a ban is the limit, found; stop and report it, never adapt the
    delay or the rate to get past it
-5. Password spraying needs many accounts to mean anything, which is outside the per-account
-   limit without a signed allowance that says so; report the exposure instead of running it
+5. Password spraying needs many accounts to mean anything; report the exposure instead of running it
 6. Check for concurrent session limits; successful logins may kick out legitimate users
 7. Document the password policy and recommend minimum standards (length appropriate to single-factor/MFA use, breach checking, and resistance to online guessing)
 8. For web logins prefer `ffuf`; for other services use `nmap` NSE `*-brute` scripts or custom scripts with equivalent logic, all at the per-account limit
@@ -230,4 +227,4 @@ The sandbox reaches only the in-scope target, so nothing can be downloaded at ru
 
 ## Summary
 
-Weak password detection requires systematic enumeration of authentication surfaces, but only a few tries per account, and only under the signed allowance for password guessing or default-credential testing. Without that allowance, report the surface as a lead and move on; the highest-impact findings are usually a policy gap or an exposed default credential, not an exhaustive run. Always validate a finding with a confirmed login and assess the full scope of account compromise.
+Weak password detection requires systematic enumeration of authentication surfaces, but at most 2 tries per account, and only under the signed allowance for password guessing or default-credential testing. Without that allowance, report the surface as a lead and move on; the highest-impact findings are usually a policy gap or an exposed default credential, not an exhaustive run. Always validate a finding with a confirmed login and assess the full scope of account compromise.
