@@ -52,9 +52,9 @@ Extract: `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, su
 - Test: append paths, fragments, query injection, `@` tricks, encoded slashes, backslash variants
 
 ```
-https://app.com/callback.evil.com
-https://app.com/callback%2f..%2f@evil.com
-https://app.com/callback?next=https://evil.com
+https://app.com.zq7.invalid/callback
+https://app.com/callback%2f..%2f@zq7.invalid
+https://app.com/callback?next=https://zq7.invalid
 com.app://callback  (mobile custom scheme)
 ```
 
@@ -170,7 +170,7 @@ Authorization servers must support PKCE, public clients must use it, and confide
 2. Compare authorize-step and token-step parameter binding (`redirect_uri`, `client_id`, PKCE)
 3. Test both web and mobile clients — validation rules often differ
 4. Check logout/revocation — tokens may remain valid after "logout"
-5. Chain with open redirect or XSS on the legitimate redirect_uri to exfiltrate codes
+5. An open redirect or XSS on the legitimate redirect_uri can leak codes: show it with the run's own sign-in and `zq7.invalid`, and send no code to a real host
 
 ## Tooling
 

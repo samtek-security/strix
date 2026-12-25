@@ -79,7 +79,7 @@ submitted or identity-provider address
 - In recovery flows, compare the submitted address with the selected account's stored canonical address. A fuzzy lookup followed by delivery to the submitted value is high risk; an exact lookup plus delivery to the stored value is the primary negative control.
 - Use only an explicitly authorized attacker-controlled mailbox or test domain. Derive a bounded variant set from the deployed collation and canonicalizers rather than spraying external domains or the Unicode range.
 
-For a recovery, magic-link, or invitation finding, a generic success response is not proof. Let the run's second account play the protected principal. Demonstrate that the variant selects it, the issued authority reaches the first account's mailbox or identity, and redemption yields the second account's access. If delivery or redemption cannot be observed, keep the path `needs_follow_up`.
+For a recovery, magic-link, or invitation finding, a generic success response is not proof. Let the run's second account play the protected principal. Submit a variant of its address that is delivered to the first account's mailbox. Demonstrate that the variant selects the second account, the issued authority arrives in the first account's mailbox or identity, and redemption yields the second account's access. If delivery or redemption cannot be observed, keep the path `needs_follow_up`.
 
 ### Field and Type Overloading
 

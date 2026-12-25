@@ -69,7 +69,7 @@ Secondary signals: error message text (engine name in stack trace), comment-synt
 
 When output isn't reflected:
 
-- **Time-based**: payload that triggers a sleep on the host language (`{{''.__class__.__mro__[1].__subclasses__()[<idx>](...)}}` for Jinja, `${T(java.lang.Thread).sleep(5000)}` for SpEL, `<%= sleep(5) %>` for ERB)
+- **Time-based**: payload that triggers a sleep on the host language (`{{''.__class__.__mro__[1].__subclasses__()[<idx>](...)}}` for Jinja, `${T(java.lang.Thread).sleep(1000)}` for SpEL, `<%= sleep(1) %>` for ERB)
 - **Callback**: a DNS lookup or HTTP fetch, only if the signed rules name a receiver, and only to it. Never use a public callback service
 - **Length / ETag diff**: payload whose evaluation changes the body length, even if the value isn't directly visible
 
