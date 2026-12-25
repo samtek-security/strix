@@ -96,7 +96,7 @@ async def record_probe(
         role: the role you acted AS — match a configured auth role (e.g. "Administrator",
             "Cloud User").
         endpoint: the endpoint/object you probed (e.g. "/api/graphql users",
-            "/rest/basket/2").
+            "/api/orders/2").
         check: `authn` (you authenticated as the role) | `access-control` (function-level
             authorization) | `idor` (object-level / direct object reference) |
             `tenant-isolation` (cross-tenant access).
