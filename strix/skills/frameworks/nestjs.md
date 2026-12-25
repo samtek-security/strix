@@ -183,7 +183,7 @@ For each controller and method, identify:
 - Relations: API allowing specification of which relations to load via query params.
 
 **Mongoose**
-- Query operator injection: `{ password: { $gt: "" } }` via unsanitized request body.
+- Query operator injection: `{ category: { $eq: "books" } }` via unsanitized request body. Only on a request that reads.
 - `$where` and `$regex` operators from user input.
 
 **Prisma**
