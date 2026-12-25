@@ -40,7 +40,7 @@ JWT/OIDC failures often enable token forgery, token confusion, cross-service acc
 ### Header Manipulation
 
 - **kid injection**: path traversal `../../../../keys/prod.key`, SQL/command/template injection in key lookup, or pointing to world-readable files
-- **jku/x5u abuse**: host attacker-controlled JWKS/X509 chain; if not pinned/whitelisted, server fetches and trusts attacker keys
+- **jku/x5u abuse**: point the header to a key set on a host in scope whose content the run controls, such as its own upload; if the URL is not pinned, the server fetches and trusts those keys. Without such a place, name the missing check from the source. Use a foreign host only if the signed rules name it
 - **jwk header injection**: embed attacker JWK in header; some libraries prefer inline JWK over server-configured keys
 - **SSRF via remote key fetch**: exploit JWKS URL fetching to reach internal hosts
 
@@ -105,8 +105,8 @@ JWT/OIDC failures often enable token forgery, token confusion, cross-service acc
 
 - XSS → token theft → replay across services with weak audience checks
 - SSRF → fetch private JWKS → sign tokens accepted by internal services
-- Host header poisoning → OIDC redirect_uri poisoning → code capture
-- IDOR in sessions/impersonation endpoints → mint tokens for other users
+- Host header poisoning → OIDC redirect_uri poisoning, with `zq7.invalid` as the host and the run's own sign-in: the redirect with its code is the proof
+- IDOR in sessions/impersonation endpoints → mint a token for the run's second account
 
 ## Testing Methodology
 

