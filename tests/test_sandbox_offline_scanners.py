@@ -25,6 +25,16 @@ def test_tools_that_only_query_public_hosts_are_not_built_or_offered():
         assert named == [], tool
 
 
+def test_the_scanner_that_submits_forms_is_not_offered_and_stops_the_build():
+    offered = [
+        ROOT / "strix" / "agents" / "prompts" / "system_prompt.jinja",
+        *sorted((ROOT / "strix" / "skills").rglob("*.md")),
+    ]
+    assert not [p for p in offered if "wapiti" in p.read_text(encoding="utf-8").lower()]
+    assert not re.search(r"install[^&\n]*wapiti", DOCKERFILE)
+    assert re.search(r"RUN if command -v wapiti .*\n.*exit 1; fi", DOCKERFILE)
+
+
 def test_nuclei_reads_the_shipped_templates_directory():
     moved = re.findall(r"mv /tmp/nuclei-templates-[\d.]+ (\S+);", DOCKERFILE)
     pointed = re.findall(r"NUCLEI_TEMPLATES_DIR=(\S+)", DOCKERFILE)
