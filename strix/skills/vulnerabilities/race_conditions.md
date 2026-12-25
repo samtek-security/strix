@@ -79,8 +79,8 @@ user needs, stop at the first extra success, and undo it.
 
 ### Rate Limits and Quotas
 
-- Per-IP or per-connection enforcement: bypass with multiple IPs/sessions
-- Counter updates not atomic or sharded inconsistently; send bursts before counters propagate
+- Per-IP or per-connection enforcement: two of your own sessions show it; never add sessions or IPs to keep sending
+- Counter updates not atomic or sharded inconsistently: one small set of parallel requests (N=5–20) shows it, never on a counter for sign-ins or codes, where each one is a failed try and can lock the account
 
 ### Optimistic Concurrency Evasion
 
@@ -100,7 +100,7 @@ user needs, stop at the first extra success, and undo it.
 
 ## Bypass Techniques
 
-- Distribute across IPs, sessions, and user accounts to evade per-entity throttles
+- Two of your own sessions or test accounts, where a lock is held per session or per user; never to get past a throttle
 - Switch methods/content-types/endpoints that trigger the same state change via different code paths
 - Where a client or a queue already retries after a timeout, check for duplicate side effects; never cause the timeouts
 - Aim at a step that is slow by itself; never slow the target down to widen the window
@@ -141,7 +141,7 @@ user needs, stop at the first extra success, and undo it.
 2. **Identify reads/writes** - Where they occur (service, DB, cache)
 3. **Baseline** - Single requests to establish expected behavior
 4. **Concurrent requests** - Issue parallel requests with identical inputs; observe deltas
-5. **Scale and synchronize** - Ramp up parallelism, use HTTP/2, align timing (last-byte sync)
+5. **Scale and synchronize** - Stay at N=5–20, use HTTP/2, align timing (last-byte sync)
 6. **Cross-channel** - Test across web, API, GraphQL, WebSocket
 7. **Confirm durability** - Verify state changes persist and are reproducible
 
@@ -170,7 +170,7 @@ user needs, stop at the first extra success, and undo it.
 ## Pro Tips
 
 1. Favor HTTP/2 with warmed connections; add last-byte sync for precision
-2. Start small (N=5–20), then scale; too much noise can mask the window
+2. Stay small (N=5–20) and improve the timing instead; more requests load the target and mask the window
 3. Target read–modify–write code paths and endpoints with idempotency keys
 4. Compare REST vs GraphQL vs WebSocket; protections often differ
 5. Look for cross-service gaps (queues, jobs, webhooks) and retry semantics

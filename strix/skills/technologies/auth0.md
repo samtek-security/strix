@@ -112,7 +112,7 @@ Inventory which Rules, Hooks, and Actions actually execute in the tenant. Check 
 - MFA not enforced on Management API or high-risk applications
 - Remember-browser cookie bypasses step-up for sensitive actions
 - MFA challenge only on Universal Login but API accepts password-grant tokens without MFA
-- Recovery codes/brute-force on enrollment endpoints
+- Recovery-code and enrollment endpoints whose settings show no attempt limit (report it; do not guess codes)
 
 ### Account Takeover Vectors
 

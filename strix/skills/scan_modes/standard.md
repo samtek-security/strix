@@ -54,7 +54,7 @@ Test each attack surface methodically. Spawn focused subagents for different are
 - Redirect and URL parameter handling
 
 **Authentication & Session**
-- Brute force protection
+- Brute force protection, without sending a burst of guesses (`weak_password_detection` sets the limit)
 - Session token entropy and handling
 - Password reset flow analysis
 - Logout session invalidation

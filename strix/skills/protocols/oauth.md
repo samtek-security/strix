@@ -124,7 +124,8 @@ Authorization servers must support PKCE, public clients must use it, and confide
 - Embed authorized redirect as subresource on attacker page; harvest `code` from Referer if policy allows
 
 **Device Flow Abuse**
-- Poll `device_code` endpoint with guessed codes; slow rate limits only
+- Never guess a `user_code` or `device_code`: a hit takes over a real person's sign-in. With your own
+  client, check the code's length, lifetime and polling interval, and that a used or expired code is refused
 - User approves attacker-initiated device login
 
 **Account Linking**
