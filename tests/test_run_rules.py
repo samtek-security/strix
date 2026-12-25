@@ -167,12 +167,23 @@ async def test_a_run_that_had_rules_does_not_resume_without_them(scan: Any) -> N
     assert again.seen == {}
 
 
+def _disk_full(*_args: Any) -> None:
+    raise OSError("disk full")
+
+
+@pytest.mark.parametrize(
+    ("name", "broken", "reason"),
+    [
+        ("_global_report_state", None, "keeps no record"),
+        ("write_run_record", _disk_full, "could not be recorded"),
+    ],
+)
 async def test_a_run_that_cannot_record_its_rules_does_not_start(
-    scan: Any, monkeypatch: pytest.MonkeyPatch
+    scan: Any, monkeypatch: pytest.MonkeyPatch, name: str, broken: Any, reason: str
 ) -> None:
-    monkeypatch.setattr(report_module, "_global_report_state", None)
+    monkeypatch.setattr(report_module, name, broken)
     script = _Script({}, {"Root Agent"})
-    with pytest.raises(RunRulesError, match="keeps no record"):
+    with pytest.raises(RunRulesError, match=reason):
         await scan(script, run_rules=RULES)
     assert script.seen == {}
 
