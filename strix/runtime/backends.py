@@ -98,6 +98,8 @@ _GATEWAY_PROXY_PORT = 8888
 _PROOF_PORT = 8911
 _PROOF_GATEWAY = "recon-proof-gateway"
 _PROOF_LISTENER_REPORT = "/ca/recon-proof-listener"
+# How long a cancelled start is waited for: longer than a container gets to turn ready.
+_CANCELLED_WAIT_S = 150.0
 
 
 def _spec_changed() -> NoReturn:
@@ -1055,15 +1057,21 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
 
 async def _thread_to_its_end(work: Callable[[], None]) -> None:
     """Run ``work`` in a thread and, when cancelled, still wait for it: a teardown that began while
-    it ran would miss the container it was about to create."""
+    it ran would miss the container it was about to create. The wait has an end, because Docker can
+    accept a command and never answer it. The container is known by then, and the teardown that
+    removes it ends that command too."""
     task = asyncio.ensure_future(asyncio.to_thread(work))
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
-        while not task.done():
+        # The cancel is what the caller hears of, also when the work fails later.
+        task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+        end = time.monotonic() + _CANCELLED_WAIT_S
+        while not task.done() and (left := end - time.monotonic()) > 0:
             with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({task})
-        task.exception()  # the cancel is what the caller hears of
+                await asyncio.wait({task}, timeout=left)
+        if not task.done():
+            logger.warning("a cancelled container start did not end; tearing down beside it")
         raise
     task.result()
 
