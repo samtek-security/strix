@@ -97,6 +97,7 @@ query {
 Ensure per-type authorization is enforced inside resolvers. Verify connection filters (owner/tenant) apply before pagination; cursor tampering should not cross ownership boundaries.
 
 **Mutation Bypass**
+- Send a mutation only for an object of the run's own accounts, and undo it
 - Probe mutations for partial updates bypassing validation (JSON Merge Patch semantics)
 - Test mutations that accept extra fields passed to downstream logic
 
@@ -201,7 +202,7 @@ Gateway may enforce auth; subgraph resolvers may not. Look for cross-subgraph ID
 ### Persisted Query Abuse
 
 - APQ hashes leaked from client bundles
-- Replay privileged operations with attacker variables
+- Replay privileged operations that read; one that writes only on the run's own objects
 - Hash bruteforce for common operations
 - Validate hash→operation mapping enforces principal and operation allowlists
 

@@ -50,6 +50,9 @@ Business logic flaws exploit intended functionality to violate domain invariants
 
 ## Key Vulnerabilities
 
+Run every flow on the run's own accounts, orders and balances, with the smallest amounts, and cancel or undo it
+afterwards. Without a test payment method, stop before the step that moves money.
+
 ### State Machine Abuse
 
 - Skip or reorder steps via direct API calls; verify server enforces preconditions on each transition
@@ -59,7 +62,7 @@ Business logic flaws exploit intended functionality to violate domain invariants
 ### Concurrency and Idempotency
 
 - Parallelize identical operations to bypass atomic checks (create, apply, redeem, transfer)
-- Abuse idempotency: key scoped to path but not principal → reuse other users' keys; or idempotency stored only in cache
+- Abuse idempotency: key scoped to path but not principal → reuse the second account's keys; or idempotency stored only in cache
 - Message reprocessing: queue workers re-run tasks on retry without idempotent guards; cause duplicate fulfillment/refund
 
 ### Numeric and Currency
@@ -71,7 +74,7 @@ Business logic flaws exploit intended functionality to violate domain invariants
 ### Quotas, Limits, and Inventory
 
 - Off-by-one and time-bound resets (UTC vs local); pre-warm at T-1s and post-fire at T+1s
-- Reservation/hold leaks: reserve multiple, complete one, release not enforced; backorder logic inconsistencies
+- Reservation/hold leaks: reserve two at most, complete one, release not enforced; backorder logic inconsistencies
 - Distributed counters without strong consistency enabling double-consumption
 
 ### Refunds and Chargebacks
@@ -130,8 +133,8 @@ Business logic flaws exploit intended functionality to violate domain invariants
 ## Chaining Attacks
 
 - Business logic + race: duplicate benefits before state updates
-- Business logic + IDOR: operate on others' resources once a workflow leak reveals IDs
-- Business logic + CSRF: force a victim to complete a sensitive step sequence
+- Business logic + IDOR: operate on the second account's resources once a workflow leak reveals IDs
+- Business logic + CSRF: make the second account, as the victim, complete a sensitive step sequence
 
 ## Testing Methodology
 

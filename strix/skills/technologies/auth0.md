@@ -2,6 +2,7 @@
 name: auth0
 description: Auth0 tenant security testing covering misconfigured rules/actions, scope escalation, MFA bypass, and cross-application token confusion
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Auth0
 
@@ -156,7 +157,7 @@ Inventory which Rules, Hooks, and Actions actually execute in the tenant. Check 
 
 ## Validation
 
-1. Demonstrate account takeover or cross-org access with token/callback/metadata abuse
+1. Demonstrate account takeover or cross-org access between the run's own accounts with token/callback/metadata abuse
 2. Show API accepting token without required scope/permission/audience
 3. MFA bypass PoC on protected application flow
 4. Document Auth0 setting (Rule, Application config, API RBAC) root cause

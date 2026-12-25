@@ -50,6 +50,9 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 
 ## Key Vulnerabilities
 
+Race only on the run's own accounts, objects, balances and coupons. Leave alone any stock, seat or coupon a customer's
+user needs, stop at the first extra success, and undo it.
+
 ### Request Synchronization
 
 - HTTP/2 multiplexing for tight concurrency; send many requests on warmed connections
@@ -100,7 +103,7 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 - Distribute across IPs, sessions, and user accounts to evade per-entity throttles
 - Switch methods/content-types/endpoints that trigger the same state change via different code paths
 - Intentionally trigger timeouts to provoke retries that cause duplicate side effects
-- Degrade the target (large payloads, slow endpoints) to widen race windows
+- Aim at a step that is slow by itself; never slow the target down to widen the window
 
 ## Special Contexts
 
@@ -128,8 +131,8 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 ## Chaining Attacks
 
 - Race + Business logic: violate invariants (double-refund, limit slicing)
-- Race + IDOR: modify or read others' resources before ownership checks complete
-- Race + CSRF: trigger parallel actions from a victim to amplify effects
+- Race + IDOR: modify or read the second account's resources before ownership checks complete
+- Race + CSRF: trigger parallel actions from the second account, as the victim, to amplify effects
 - Race + Caching: stale caches re-serve privileged states after concurrent changes
 
 ## Testing Methodology
@@ -173,7 +176,7 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 5. Look for cross-service gaps (queues, jobs, webhooks) and retry semantics
 6. Check unique constraints and upsert usage; avoid relying on pre-insert checks
 7. Use correlation IDs and logs to prove concurrent interleaving
-8. Widen windows by adding server load or slow backend dependencies
+8. Look for windows that a slow backend dependency already opens; never add server load
 9. Validate on production-like latency; some races only appear under real load
 10. Document minimal, repeatable request sets that demonstrate durable impact
 

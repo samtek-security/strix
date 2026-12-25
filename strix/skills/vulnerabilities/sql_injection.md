@@ -44,6 +44,9 @@ SQLi remains one of the most durable and impactful vulnerability classes. Modern
 
 ## DBMS Primitives
 
+What each database offers. For files, commands and jobs, show that the privilege is there and never use it: see
+Write Primitives.
+
 ### MySQL
 
 - Version/user/db: `@@version`, `database()`, `user()`, `current_user()`
@@ -109,7 +112,8 @@ An injected `UPDATE` or `DELETE` can change every row of a table. Show the flaw 
 - Injectable write: on a record this run created itself, one text field that is stored, `zq7'zq7` against
   `zq7''zq7`. Never the field that picks the record. No quote at the end of the value, no `AND`, `OR`, comment
   or second statement. Not on SQL Server, Oracle or a database you do not know
-- One quote fails and two work: a lead. Both fail: not tested, not safe
+- One quote fails and two work: a lead. Both fail: not tested, so do not report the field as safe. Both work
+  and both are stored as sent: the field is bound, not injectable
 - Privileges and file access: read them (`current_user`, grants, `secure_file_priv`), never write a file, a
   role, a job or a procedure. State what the privilege would allow
 - Without a record of the run's own, file a lead that was not tested, with the reason
@@ -155,7 +159,7 @@ An injected `UPDATE` or `DELETE` can change every row of a table. Show the flaw 
 4. **Choose quietest oracle** - Prefer error-based or boolean over noisy time-based
 5. **Establish extraction channel** - UNION (if visible), error-based, boolean bit extraction, time-based, or OAST/DNS
 6. **Pivot to metadata** - version, current user, database name
-7. **Target high-value tables** - auth bypass, role changes, filesystem access if feasible
+7. **Read high-value tables** - a few rows; for roles, files and commands, state what the privilege would allow
 
 ## Validation
 
