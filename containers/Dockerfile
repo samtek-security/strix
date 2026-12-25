@@ -289,11 +289,6 @@ RUN set -eux; \
     install -m 0755 /tmp/trivy /usr/local/bin/trivy; \
     rm -f /tmp/trivy /tmp/trivy.tgz
 
-RUN apt-get update && \
-    apt-get install -y wapiti && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
-
 # CVE-2026-111497: out-of-bounds write in the brotli decoder, fixed in Debian
 # 1.2.0-4.1. Kali still ships 1.2.0-4, and node, curl and python3 here all load
 # the shared libbrotlidec, so every HTTP client in the image would decode a
@@ -475,6 +470,11 @@ RUN /usr/sbin/getcap -r / | /usr/bin/awk '{print $1}' | /usr/bin/xargs -r -n1 /u
 # The Docker client refuses an image without this label: an older entrypoint needs sudo, which
 # no-new-privileges blocks, so the sandbox would never become ready.
 LABEL recon.sandbox.unprivileged="1"
+
+# wapiti submits every form it finds and puts SQL conditions into form fields by default (recon#5031).
+# A later package could pull it back in, so the build stops if it is here.
+RUN if command -v wapiti || dpkg-query -W wapiti 2>/dev/null || python3 -c "import wapitiCore" 2>/dev/null; then \
+        echo "wapiti must not be in this image" >&2; exit 1; fi
 
 # The contained image fails its build if anything of Caido is left in it: a file or directory with its
 # name, a Python or Debian package, or a notice. Runs last, over the finished filesystem.
