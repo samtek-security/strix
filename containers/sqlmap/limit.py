@@ -2,7 +2,9 @@
 
 - lib/request/connect.py: the one function that sends a request refuses all but GET and HEAD
 - lib/request/redirecthandler.py: the same for the address a redirect leads to
-- lib/controller/checks.py: no random number in place of the value, it can be somebody else's record
+- lib/controller/checks.py: no random number in place of the value, that can be another record.
+  No probe for a firewall: it is an attack text with a comment, sent in an invented parameter.
+  sqlmap still names a firewall it knows from the answers to its tests.
 - sqlmap.py: only the options in allowed_options.py
 - lib/core/common.py: a question sqlmap asks itself gets a no, unless allowed_options.py names it
 - extra/boundarycheck: removed. It creates and drops tables in a database, and sqlmap never uses it.
@@ -42,6 +44,10 @@ SOCKET = "            if webSocket:\n                ws = websocket.WebSocket()\
 START = "    sys.dont_write_bytecode = True\n"
 PARSED = "        args = cmdLineParser()\n"
 GUESS = "    kb.matchRatio = None\n    dynResult = None\n    randInt = randomInt()\n"
+PROBE = (
+    "    if any((conf.string, conf.notString, conf.regexp, "
+    "conf.dummy, conf.offline, conf.skipWaf)):\n"
+)
 REMOVED = ("extra/esperanto", "extra/boundarycheck")
 ASK = "    if message and IS_TTY:\n"
 OWN_START = 'if __name__ == "__main__":\n    try:\n        main()\n'
@@ -102,6 +108,7 @@ PATCHES = {
     ),
     "lib/controller/checks.py": (
         (GUESS, "    return None  # Added by Samtek: the check sends a random number\n" + GUESS),
+        (PROBE, "    return None  # Added by Samtek: the check sends an attack text\n" + PROBE),
     ),
     "thirdparty/identywaf/identYwaf.py": (
         (

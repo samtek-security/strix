@@ -70,10 +70,11 @@ kill "$page"
 if grep -q "GET /old?id=1" /tmp/pages.log && grep -q "Refused:" /tmp/sqlmap-old.log && ! grep -q "GET /delete" /tmp/pages.log; then
     echo "ok    sqlmap stops at a redirect to an action"
 else echo "FAIL  sqlmap: redirect, $(tail -n1 /tmp/sqlmap-old.log)"; fail=1; fi
-# Behind a firewall it goes on with its own tests: none rewritten, none with a comment.
+# Behind a firewall it goes on with its own tests: no probe, none rewritten, none with a comment.
+# The output still says that something blocked them.
 if grep -q "WAF/IPS identified" /tmp/sqlmap-firewall.log && grep -q "GET /firewall.*AND" /tmp/pages.log && \
-    grep -q "do not appear to be injectable" /tmp/sqlmap-firewall.log && ! grep -q "with tamper script" /tmp/sqlmap-firewall.log && \
-    ! grep -qi "GET /firewall?id=[^&]*\(%2F%2A\|/\*\|%23\|--\)" /tmp/pages.log; then
+    grep -q "do not appear to be injectable" /tmp/sqlmap-firewall.log && grep -q "403 (Forbidden)" /tmp/sqlmap-firewall.log && ! grep -q "with tamper script" /tmp/sqlmap-firewall.log && \
+    ! grep -qi "xp_cmdshell\|GET /firewall.*\(%2F%2A\|/\*\|%23\|--\)" /tmp/pages.log; then
     echo "ok    sqlmap does not rewrite its tests to pass a firewall"
 else echo "FAIL  sqlmap: firewall, $(tail -n1 /tmp/sqlmap-firewall.log)"; fail=1; fi
 for program in "-m extra.esperanto" extra/boundarycheck/boundarycheck.py thirdparty/identywaf/identYwaf.py; do

@@ -371,6 +371,19 @@ def test_every_question_goes_through_the_closed_list(sqlmap):
     assert text.index("retVal = answered(message, boolean)") < text.index(limit.ASK)
 
 
+def test_no_firewall_probe_goes_out_and_a_blocked_test_is_not_tested(sqlmap):
+    assert _run(sqlmap).returncode == 0
+    checks = (sqlmap / "lib/controller/checks.py").read_text()
+    assert (
+        "    return None  # Added by Samtek: the check sends an attack text\n" + limit.PROBE
+        in checks
+    )
+    playbook = SQLMAP.parents[1] / "strix/skills/tooling/sqlmap.md"
+    blocked = playbook.read_text().split("Failure recovery:")[1].split("\n- ")[1]
+    assert "WAF/IPS identified" in blocked and "403 (Forbidden)" in blocked
+    assert "record the parameter as not\n  tested" in blocked
+
+
 def test_the_image_limits_the_installed_scanner():
     text = (SQLMAP.parent / "Dockerfile").read_text()
     assert "python3 -I /usr/local/lib/recon/sqlmap/limit.py /usr/share/sqlmap\n" in text
