@@ -556,3 +556,129 @@ async def test_a_form_render_on_a_host_without_form_support_refuses_cleanly(queu
     assert out["success"] is False and "cannot submit a form" in out["error"]
     assert queued["browser_proof"]["outcome"] == "prepared"
     assert "q-0001" not in ex._in_flight
+
+
+async def test_the_record_and_the_poc_state_what_the_host_sent(queued: dict) -> None:
+    class _SwappingHost(_Host):
+        async def observe(self, **kwargs: Any) -> SimpleNamespace:
+            result = await super().observe(**kwargs)
+            result.observation.attempt_id = "xsent2"
+            result.observation.render_route = "/orders#<svg onload=2>"
+            return result
+
+    host = _SwappingHost()
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/orders#<svg onload=1>",
+    )
+    record = queued["browser_proof"]
+    assert (record["proof_id"], record["attempt_id"]) == ("xattempt1", "xsent2")
+    assert record["render_route"] == "/orders#<svg onload=2>"
+    summary = bp.browser_proof_summary(queued)
+    assert "attempt xsent2" in summary and "onload=2" in summary
+    assert "xattempt1" not in summary and "onload=1" not in summary
+
+
+async def test_a_host_that_names_no_route_keeps_the_one_it_was_given(queued: dict) -> None:
+    host = _Host()
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/#/search?q=x",
+    )
+    record = queued["browser_proof"]
+    assert (record["render_route"], record["attempt_id"]) == ("/#/search?q=x", "xattempt1")
+    assert "attempt xattempt1" in bp.browser_proof_summary(queued)
+
+
+async def test_a_refused_render_leaves_the_proof_prepared_and_says_why(queued: dict) -> None:
+    class _RefusingHost(_Host):
+        async def observe(self, **_kwargs: Any) -> SimpleNamespace:
+            raise ValueError("render_page_unseen")
+
+    host = _RefusingHost()
+    await _prepared(host)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/orders#<svg onload=1>",
+    )
+    assert out["success"] is False and "render_page_unseen" in out["error"]
+    assert queued["browser_proof"]["outcome"] == "prepared"
+    assert "q-0001" not in ex._in_flight
+    # Promoted without another try, the lead carries the refusal.
+    lead = await _promote(host, caido_request_id="gw-reflection-1")
+    assert lead["verdict"] == "lead" and "render_page_unseen" in lead["reason"]
+
+
+async def test_a_later_render_replaces_the_refusal_it_was_given_first(queued: dict) -> None:
+    class _LateHost(_Host):
+        async def observe(self, **kwargs: Any) -> SimpleNamespace:
+            if not self.observed:
+                self.observed.append(kwargs)
+                raise ValueError("render_publish_unanswered")
+            return await super().observe(**kwargs)
+
+    host = _LateHost("inconclusive", "render_not_executed")
+    await _prepared(host)
+    args = {"item_id": "q-0001", "proof_id": "xattempt1", "render_route": "/orders#x"}
+    refused = await _call(bp.observe_browser_xss_proof, host, **args)
+    assert refused["success"] is False and "render_publish_unanswered" in refused["error"]
+    retried = await _call(bp.observe_browser_xss_proof, host, **args)
+    assert (retried["outcome"], retried["reason"]) == ("inconclusive", "render_not_executed")
+    assert queued["browser_proof"]["reason"] == "render_not_executed"
+
+
+async def test_a_refusal_that_could_not_be_saved_says_so(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _RefusingHost(_Host):
+        async def observe(self, **_kwargs: Any) -> SimpleNamespace:
+            raise ValueError("render_page_unseen")
+
+    host = _RefusingHost()
+    await _prepared(host)
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+    out = await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/orders#x",
+    )
+    assert "render_page_unseen; the reason could not be saved to disk" in out["error"]
+    assert queued["browser_proof"]["outcome"] == "prepared"
+
+
+async def test_what_the_host_reports_is_masked_like_the_rest_of_the_record(
+    queued: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _TalkingHost(_Host):
+        async def observe(self, **kwargs: Any) -> SimpleNamespace:
+            result = await super().observe(**kwargs)
+            result.observation.attempt_id = "xsent2-TOKEN"
+            return result
+
+    def mask(text: str) -> str:
+        return text.replace("TOKEN", "[masked]")
+
+    monkeypatch.setattr(ex, "_resolve_redact", lambda: mask)
+    host = _TalkingHost()
+    await _prepared(host)
+    await _call(
+        bp.observe_browser_xss_proof,
+        host,
+        item_id="q-0001",
+        proof_id="xattempt1",
+        render_route="/orders#x",
+    )
+    assert queued["browser_proof"]["attempt_id"] == "xsent2-[masked]"
