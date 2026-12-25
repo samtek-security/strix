@@ -96,8 +96,12 @@ def write_word(url):
 
 
 def _words(text):
-    parted = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text).lower()
-    return [word for word in re.split(r"[_\-.:;\s]+", parted) if word]
+    """deleteStudy.php -> delete, study, php. A name that is one word stays whole: LogOut."""
+    words = []
+    for name in re.split(r"[_\-.:;\s]+", text):
+        whole = name.lower() in WRITE_WORDS
+        words += [name] if whole else re.split(r"(?<=[a-z0-9])(?=[A-Z])", name)
+    return [word.lower() for word in words if word]
 
 
 def stop(why):

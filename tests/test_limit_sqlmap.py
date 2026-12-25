@@ -132,6 +132,7 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
                 ("/index.php?action=remove&id=5", "remove"),
                 ("/index.php?id=5&do=Update", "update"),
                 ("/index.php?logout=1&id=5", "logout"),
+                ("/LogOut?id=5", "logout"),
                 ("/comment?id=5", "comment"),
                 ("/items/5/archive", "archive"),
                 ("/items/list/deleteAll", "delete"),
