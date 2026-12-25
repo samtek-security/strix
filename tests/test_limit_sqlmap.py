@@ -106,6 +106,12 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
     assert _run(sqlmap).returncode != 0
 
 
+def test_the_limits_go_in_once(sqlmap):
+    assert _run(sqlmap).returncode == 0
+    again = _run(sqlmap)
+    assert again.returncode != 0 and "limited already" in again.stderr
+
+
 @pytest.mark.parametrize(
     ("call", "why"),
     [
@@ -133,6 +139,7 @@ def test_the_build_fails_when_sqlmap_has_changed(sqlmap, name, text):
                 ("/index.php?id=5&do=Update", "update"),
                 ("/index.php?logout=1&id=5", "logout"),
                 ("/LogOut?id=5", "logout"),
+                ("/api/HTTPDelete?id=5", "delete"),
                 ("/comment?id=5", "comment"),
                 ("/items/5/archive", "archive"),
                 ("/items/list/deleteAll", "delete"),
@@ -258,6 +265,21 @@ def test_any_other_option_stops_with_one_line(extra, capsys):
         options.checked([*TARGET, extra])
     assert stopped.value.code == 2
     assert "sqlmap: error: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra", "only"),
+    [
+        ("--technique=E", "BE"),
+        ("--technique=BEU", "BE"),
+        ("--risk=2", "1"),
+        ("--answers=x=Y", "extending=N"),
+    ],
+)
+def test_a_choice_the_image_does_not_give_is_never_ignored(extra, only, capsys):
+    with pytest.raises(SystemExit):
+        options.checked([*TARGET, extra])
+    assert f"is always {only} in this image, leave it out" in capsys.readouterr().err
 
 
 def test_a_fixed_value_can_only_be_repeated():

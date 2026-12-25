@@ -48,6 +48,8 @@ NOUNS = frozenset(
 READING = frozenset(
     "check count detail details find index list read search show view".split()  # noqa: SIM905
 )
+# Where a new word starts inside a name.
+JOINED = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 # "?sort=new" and "?page_type=post" describe what to read.
 DESCRIBES = re.compile(r"(?:type|sort|order|orderby|by|category|filter|query|search|q)$")
 
@@ -96,11 +98,11 @@ def write_word(url):
 
 
 def _words(text):
-    """deleteStudy.php -> delete, study, php. A name that is one word stays whole: LogOut."""
+    """deleteStudy.php -> delete, study, php; HTTPDelete -> http, delete. LogOut stays one word."""
     words = []
     for name in re.split(r"[_\-.:;\s]+", text):
         whole = name.lower() in WRITE_WORDS
-        words += [name] if whole else re.split(r"(?<=[a-z0-9])(?=[A-Z])", name)
+        words += [name] if whole else JOINED.split(name)
     return [word.lower() for word in words if word]
 
 

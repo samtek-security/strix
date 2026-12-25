@@ -49,6 +49,15 @@ def _text(value):
     return value
 
 
+def _fixed(only):
+    def check(value):
+        if value != only:
+            raise argparse.ArgumentTypeError(f"is always {only} in this image, leave it out")
+        return value
+
+    return check
+
+
 VALUES = {
     "-p": ("testParameter", _text),
     "-D": ("db", _text),
@@ -80,11 +89,9 @@ def checked(arguments):
     parser.add_argument("-v", dest="verbose", type=int, choices=range(7))
     parser.add_argument("--level", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--threads", type=int, choices=range(1, 6), default=1)
-    # The fixed values may be repeated, nothing else.
     parser.add_argument("--batch", action="store_true")
-    parser.add_argument("--risk", type=int, choices=[1])
-    parser.add_argument("--technique", choices=["B", "E", "BE", "EB"])
-    parser.add_argument("--answers", choices=["extending=N"])
+    for option in ("technique", "risk", "answers"):
+        parser.add_argument("--" + option, type=_fixed(str(FIXED[option])))
     for option, field in FLAGS.items():
         parser.add_argument(option, dest=field, action="store_true", default=None)
     for option, (field, kind) in VALUES.items():

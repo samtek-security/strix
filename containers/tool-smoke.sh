@@ -53,6 +53,14 @@ done
 if python3 /usr/local/lib/recon/sqlmap/smoke_body.py 2>&1 | grep -q "Refused: a request with a body"; then
     echo "ok    sqlmap stops a request with a body where it is sent"
 else echo "FAIL  sqlmap: a request with a body went out"; fail=1; fi
+# And a plain GET with a test in it still goes out.
+mkdir -p /tmp/page && echo hello > /tmp/page/index.html
+python3 -m http.server 8099 --bind 127.0.0.1 --directory /tmp/page >/tmp/page.log 2>&1 & page=$!
+for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.5; done
+sqlmap -u "http://127.0.0.1:8099/?id=1" -p id --output-dir /tmp/page.out >/tmp/sqlmap.log 2>&1
+kill "$page"
+if grep -q "GET /?id=1.*AND" /tmp/page.log && ! grep -q "Refused:" /tmp/sqlmap.log; then echo "ok    sqlmap sends a reading request"
+else echo "FAIL  sqlmap: $(tail -n1 /tmp/sqlmap.log)"; fail=1; fi
 check nuclei nuclei -version
 if command -v subfinder >/dev/null 2>&1; then echo "FAIL  subfinder: must not be installed, its sources are public hosts"; fail=1; else echo "ok    subfinder absent"; fi
 check naabu naabu -version

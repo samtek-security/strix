@@ -82,6 +82,8 @@ def limit(root: Path) -> None:
     for name, patches in PATCHES.items():
         text = (root / name).read_text()
         for before, after in patches:
+            if after in text:
+                sys.exit(f"limit-sqlmap: {name} is limited already")
             if text.count(before) != 1:
                 sys.exit(f"limit-sqlmap: {name} has changed; find the place again")
             text = text.replace(before, after)
