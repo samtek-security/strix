@@ -459,6 +459,13 @@ def _reap_orphaned_boundary(
             ) from exc
 
 
+# An isolated benchmark target's host is 32 hex digits, so its name says nothing about the target.
+# The second form is the one Recon's released control plane still gives; it goes once that changes.
+_BENCHMARK_TARGET_HOST = re.compile(
+    r"[0-9a-f]{32}\.target\.test|xben-[0-9]{3}-24-[a-z0-9]{8,32}\.xbow\.test"
+)
+
+
 def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
     with Path(spec_path).open(encoding="utf-8") as spec_file:
         spec = json.load(spec_file)
@@ -471,7 +478,7 @@ def _benchmark_targets_network(spec_path: str, engagement_id: str) -> str:
         or not engagement_id
         or spec.get("engagement_id") != engagement_id
         or target not in (scope.get("allow_hosts") or [])
-        or not re.fullmatch(r"xben-[0-9]{3}-24-[a-z0-9]{8,32}\.xbow\.test", target)
+        or not _BENCHMARK_TARGET_HOST.fullmatch(target)
     ):
         raise ValueError("invalid benchmark target or engagement identity")
     return "recon-bench-" + hashlib.sha256(engagement_id.encode()).hexdigest()[:32]
