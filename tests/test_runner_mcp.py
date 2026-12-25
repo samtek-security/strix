@@ -21,6 +21,7 @@ import strix.tools.todo.tools as todo_tools
 from strix.agents import factory
 from strix.core import runner
 from strix.core.agents import AgentCoordinator
+from strix.core.run_rules import with_rules
 from strix.runtime import session_manager
 from strix.tools.mcp import McpConnectionConfig, McpConnectionRequest
 from strix.tools.mcp import client as mcp_client
@@ -74,7 +75,11 @@ def _wire_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     monkeypatch.setattr(runner, "build_root_task", lambda _c: "task")
     monkeypatch.setattr(runner, "build_scope_context", lambda _c: {})
     monkeypatch.setattr(runner, "make_model_settings", lambda *_a, **_k: ModelSettings())
-    monkeypatch.setattr(runner, "build_strix_agent", lambda **_k: object())
+    monkeypatch.setattr(
+        runner,
+        "build_strix_agent",
+        lambda **kw: types.SimpleNamespace(instructions=with_rules("", kw.get("run_rules"))),
+    )
     monkeypatch.setattr(runner, "make_child_factory", lambda **_k: lambda **_kk: object())
     monkeypatch.setattr(runner, "open_agent_session", lambda _root_id, _db: object())
     monkeypatch.setattr(

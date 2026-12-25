@@ -33,7 +33,7 @@ class _RefusedError(Exception):
 
 def _scan_coro(hook: Any, **kwargs: Any) -> Any:
     return runner.run_recon_scan(
-        scan_config={"targets": [], "user_instructions": "base"},
+        scan_config={"targets": [], "user_instructions": "base", "run_rules": "Stay in scope."},
         scan_id="pre-agent",
         image="img",
         model="openai/gpt-4o",
@@ -351,7 +351,11 @@ def test_saved_child_messages_precede_new_scope(
     (tmp_path / "agents.db").touch()
     asyncio.run(
         runner.run_recon_scan(
-            scan_config={"targets": [], "resume_child_instruction": "exclude target A"},
+            scan_config={
+                "targets": [],
+                "resume_child_instruction": "exclude target A",
+                "run_rules": "Stay in scope.",
+            },
             scan_id="pre-agent",
             image="img",
             model="openai/gpt-4o",
@@ -1323,7 +1327,7 @@ async def test_audit_failure_joins_teardown_after_cancellation(
     monkeypatch.setattr(session_manager, "cleanup", cleanup)
     task = asyncio.create_task(
         runner.run_recon_scan(
-            scan_config={"targets": [], "user_instructions": "base"},
+            scan_config={"targets": [], "user_instructions": "base", "run_rules": "Stay in scope."},
             scan_id="pre-agent",
             image="img",
             model="openai/gpt-4o",

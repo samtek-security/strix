@@ -29,6 +29,7 @@ from agents.tool_context import ToolContext
 import strix.tools.notes.tools as notes_tools
 import strix.tools.todo.tools as todo_tools
 from strix.core import runner
+from strix.core.run_rules import with_rules
 from strix.runtime import docker_client, session_manager
 from strix.runtime.backends import _BACKENDS, _BIND_MOUNT_BACKENDS, register_backend
 from strix.runtime.caido_handle import CaidoBootstrapHandle
@@ -494,7 +495,7 @@ def _wire_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, events: list[s
 
     def _build_agent(**kwargs: Any) -> object:
         seen.update(kwargs)
-        return object()
+        return types.SimpleNamespace(instructions=with_rules("", kwargs.get("run_rules")))
 
     async def _root_finishes(**_kwargs: Any) -> None:
         events.append("root-finished")
@@ -532,7 +533,7 @@ async def test_a_chosen_finish_tool_still_runs_coverage_before_teardown(
     seen = _wire_runner(monkeypatch, tmp_path, events)
 
     await runner.run_recon_scan(
-        scan_config={"targets": [], "scan_mode": "deep"},
+        scan_config={"targets": [], "scan_mode": "deep", "run_rules": "Stay in scope."},
         scan_id="scan-finish",
         image="img",
         root_finish_tool=finish_assessment,
@@ -567,7 +568,9 @@ async def test_entrypoints_forward_the_upstream_scan_options(
         "subagent_turn_limits": {"recon": 40},
     }
 
-    await getattr(runner, entrypoint)(scan_config={}, image="img", **options)
+    await getattr(runner, entrypoint)(
+        scan_config={"run_rules": "Stay in scope."}, image="img", **options
+    )
 
     assert {key: forwarded[key] for key in options} == options
 

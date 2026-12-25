@@ -26,7 +26,7 @@ Material classes of change (not an exhaustive git path list):
   request that policy turns away.
 - Signed rules: a host can set the run's rules once (strix/core/run_rules.py). They
   stand in every agent's own system prompt; an agent that lacks them, or whose
-  prompt cannot be built, does not start.
+  prompt cannot be built, does not start. Recon's entry point requires them.
 - Sandbox privileges: the image grants the agent user no sudo and no file
   capabilities, nmap runs unprivileged, and the Docker sandbox drops every
   capability with no-new-privileges. The entrypoint writes proxy settings and

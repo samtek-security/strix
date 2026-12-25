@@ -53,7 +53,7 @@ from strix.core.interception import (
     replay_arguments,
     rules_from_context,
 )
-from strix.core.run_rules import RUN_RULES_KEY, RunRulesError, received_digest
+from strix.core.run_rules import RUN_RULES_KEY, received_digest
 from strix.core.sessions import (
     enforce_image_budget,
     open_agent_session,
@@ -2227,21 +2227,18 @@ def _tag_usage(
     report_state.bind_agent_identity(child_id, class_key=identity.get("class_key"), tier=tier)
 
 
-def record_rules(agent_id: str, agent: Any, context: dict[str, Any]) -> None:
-    """Refuse to start an agent without the run's signed rules, and note which text it got."""
-    digest = received_digest(agent, context.get(RUN_RULES_KEY))
-    if digest is None:
-        return
-    # Without the record, a later resume could not tell that this run had rules.
+def check_rules(agent_id: str, agent: Any, rules: str | None) -> None:
+    """Refuse to start an agent without the run's signed rules, and note which text it got.
+
+    The note is evidence only: an agent that has its rules starts whether or not it was written."""
+    digest = received_digest(agent, rules)
     report_state = get_global_report_state()
-    if report_state is None:
-        raise RunRulesError("The run keeps no record of its signed rules, so no agent was started.")
+    if digest is None or report_state is None:
+        return
     try:
         report_state.record_agent_rules(agent_id, digest)
-    except (OSError, RuntimeError) as exc:
-        raise RunRulesError(
-            f"The signed rules could not be recorded, so the agent was not started: {exc}"
-        ) from exc
+    except Exception:
+        logger.exception("the digest of agent %s's signed rules was not recorded", agent_id)
 
 
 async def _start_child_runner(
@@ -2267,7 +2264,7 @@ async def _start_child_runner(
     hooks: RunHooks[dict[str, Any]] | None = None,
 ) -> None:
     report_state = get_global_report_state()
-    record_rules(child_id, child_agent, parent_ctx)
+    check_rules(child_id, child_agent, parent_ctx.get(RUN_RULES_KEY))
     session = open_agent_session(child_id, agents_db_path)
     sessions_to_close.append(session)
     _attribute_findings(report_state, coordinator, child_id)

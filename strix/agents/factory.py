@@ -984,7 +984,7 @@ def build_strix_agent(
         model: The model this agent runs on when it is not the run-wide
             one (a tiered child). None leaves the run config's model.
         model_settings: That model's settings, set with ``model``.
-        run_rules: The run's signed rules, put at the end of the system prompt word for word.
+        run_rules: The run's signed rules, added to the system prompt word for word.
     """
     if instructions_override is not None:
         instructions = instructions_override
