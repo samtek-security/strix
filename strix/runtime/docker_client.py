@@ -300,6 +300,10 @@ def _require_browser_wrapper(container: Any) -> None:
 _SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
 
 
+def _ca_mount(volume: str) -> Any:
+    return DockerSDKMount(target="/recon-ca", source=volume, type="volume", read_only=True)
+
+
 def _install_gateway_trust(container: Any, gateway: Any) -> None:
     """Add the gateway CA to the created, not yet started, agent's system CA bundle.
 
@@ -347,6 +351,35 @@ def _install_browser_policy(container: Any, policy: str) -> None:
         tar.addfile(info, io.BytesIO(data))
     if not container.put_archive(posixpath.dirname(browser_scope.POLICY_PATH), out.getvalue()):
         raise RuntimeError("could not install the browser scope policy in the sandbox")
+
+
+def wait_container_ready(container: Any, timeout_s: int = 120) -> bool:
+    """Whether the image's entrypoint published its readiness marker in time."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            container.reload()
+            if container.status != "running":
+                return False
+            code, _ = container.exec_run("test -f /tmp/recon-agent-ready")
+            if code == 0:
+                return True
+        except Exception:  # noqa: BLE001 - a container that cannot be asked is not ready
+            return False
+        time.sleep(1)
+    return False
+
+
+def _refusal_record(container: Any) -> bytes:
+    """What the browser's refusal listener in this container recorded, b"" for none."""
+    command = browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS)
+    code, output = container.exec_run(command, demux=True, stdin=False)
+    out = output[0] if isinstance(output, tuple) else output
+    if code == 0:
+        return bytes(out or b"")
+    if code == browser_scope.RECORD_ABSENT:
+        return b""
+    raise RuntimeError(f"browser refusal record not read (exit {code})")
 
 
 def _apply_privilege_limits(create_kwargs: dict[str, Any]) -> None:
@@ -632,6 +665,25 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     # The managed Chromium policy for the engagement's scope (browser_scope.policy_json).
     recon_browser_policy: str = ""
 
+    def _lifecycle_labels(self) -> dict[str, str]:
+        """Labels that let an INDEPENDENT reaper find and tear down a container orphaned by an
+        engine crash or a wedged workflow. recon.ttl_deadline is a HARD ceiling on the container's
+        life, independent of any workflow; recon.scan_id lets a targeted reap / credential purge
+        find the engagement."""
+        now = int(time.time())
+        engagement_id = getattr(self, "recon_engagement_id", "")
+        return {
+            "recon.sandbox": "true",
+            "recon.scan_id": str(getattr(self, "recon_scan_id", "") or ""),
+            **({"recon.engagement_id": str(engagement_id)} if engagement_id else {}),
+            "recon.created_at": str(now),
+            "recon.ttl_deadline": str(now + _sandbox_ttl_sec()),
+            # Host path to the run's heartbeat file. The reaper keeps any container whose heartbeat
+            # is fresh and reaps promptly once it goes stale. Empty => the reaper falls back to the
+            # ttl_deadline hard ceiling.
+            "recon.heartbeat_path": str(getattr(self, "recon_heartbeat_path", "") or ""),
+        }
+
     async def _create_container(  # noqa: PLR0912, PLR0915
         self,
         image: str,
@@ -739,40 +791,11 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             ca_name = getattr(ca_volume, "name", "") if ca_volume is not None else ""
             if not ca_name:
                 raise RuntimeError("contained sandbox requires the per-run gateway CA volume")
-            mounts = create_kwargs.setdefault("mounts", [])
-            mounts.append(
-                DockerSDKMount(
-                    target="/recon-ca",
-                    source=ca_name,
-                    type="volume",
-                    read_only=True,
-                )
-            )
+            create_kwargs.setdefault("mounts", []).append(_ca_mount(ca_name))
 
-        # Self-describing lifecycle labels so an INDEPENDENT reaper can find and tear down a
-        # container orphaned by an engine crash or a wedged workflow. recon.ttl_deadline is a
-        # HARD ceiling on the container's life, independent of any workflow; recon.scan_id lets
-        # a targeted reap / credential purge find the engagement.
-        now = int(time.time())
         labels = create_kwargs.setdefault("labels", {})
         if isinstance(labels, dict):
-            labels.update(
-                {
-                    "recon.sandbox": "true",
-                    "recon.scan_id": str(getattr(self, "recon_scan_id", "") or ""),
-                    **(
-                        {"recon.engagement_id": str(self.recon_engagement_id)}
-                        if getattr(self, "recon_engagement_id", "")
-                        else {}
-                    ),
-                    "recon.created_at": str(now),
-                    "recon.ttl_deadline": str(now + _sandbox_ttl_sec()),
-                    # Host path to the run's heartbeat file. The reaper keeps any container whose
-                    # heartbeat is fresh and reaps promptly once it goes stale. Empty => the
-                    # reaper falls back to the ttl_deadline hard ceiling.
-                    "recon.heartbeat_path": str(getattr(self, "recon_heartbeat_path", "") or ""),
-                }
-            )
+            labels.update(self._lifecycle_labels())
             if contained:
                 labels.update({"recon.owner": "contained-egress", "recon.role": "agent"})
 
@@ -828,14 +851,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         if not container_id:
             return b""
         container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
-        command = browser_scope.read_record_command(browser_scope.DOCKER_REFUSALS)
-        code, output = await asyncio.to_thread(container.exec_run, command, demux=True, stdin=False)
-        out = output[0] if isinstance(output, tuple) else output
-        if code == 0:
-            return bytes(out or b"")
-        if code == browser_scope.RECORD_ABSENT:
-            return b""
-        raise RuntimeError(f"browser refusal record not read (exit {code})")
+        return await asyncio.to_thread(_refusal_record, container)
 
     def gateway_capture_client(self) -> Any:
         """Reuse the shared :class:`GatewayCaptureClient` for the contained docker gateway.

@@ -611,3 +611,15 @@ def test_invalid_benchmark_identity_allocates_no_resources(
     client.networks.create.assert_not_called()
     client.containers.run.assert_not_called()
     client.volumes.create.assert_not_called()
+
+
+def test_a_network_that_cannot_be_read_back_is_removed() -> None:
+    net = MagicMock()
+    net.reload.side_effect = docker.errors.APIError("gone")
+    client = MagicMock()
+    client.networks.create.return_value = net
+
+    with pytest.raises(docker.errors.APIError):
+        backends._create_internal_network(client, "recon-net-s1", {}, None)
+
+    net.remove.assert_called_once_with()
