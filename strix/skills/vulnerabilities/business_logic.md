@@ -79,6 +79,8 @@ afterwards. Without a test payment method, stop before the step that moves money
 
 ### Refunds and Chargebacks
 
+On the run's own orders, paid with a test payment method:
+
 - Double-refund: refund via UI and support tool; refund partials summing above captured amount
 - Refund after benefits consumed (downloaded digital goods, shipped items) due to missing post-consumption checks
 
@@ -146,9 +148,9 @@ afterwards. Without a test payment method, stop before the step that moves money
 
 ## Validation
 
-1. Show an invariant violation (e.g., two refunds for one charge, negative inventory, exceeding quotas)
+1. Show an invariant violation on the run's own orders and accounts (e.g., two refunds for one test charge, a quota exceeded)
 2. Provide side-by-side evidence for intended vs abused flows with the same principal
-3. Demonstrate durability: the undesired state persists and is observable in authoritative sources (ledger, emails, admin views)
+3. Demonstrate durability: the undesired state is observable in authoritative sources (ledger, emails, admin views); then undo it
 4. Quantify impact per action and at scale (unit loss × feasible repetitions)
 
 ## False Positives

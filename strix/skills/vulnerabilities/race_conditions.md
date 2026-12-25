@@ -147,7 +147,7 @@ user needs, stop at the first extra success, and undo it.
 
 ## Validation
 
-1. Single request denied; N concurrent requests succeed where only 1 should
+1. Single request denied; N concurrent requests on the run's own objects succeed where only 1 should
 2. Durable state change proven (ledger entries, inventory counts, role/flag changes)
 3. Reproducible under controlled synchronization (HTTP/2, last-byte sync) across multiple runs
 4. Evidence across channels (e.g., REST and GraphQL) if applicable
