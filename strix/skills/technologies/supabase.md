@@ -83,7 +83,7 @@ Security testing for Supabase applications. Focus on mis-scoped Row Level Securi
 ## Key Vulnerabilities
 
 **Every write below** goes only to a row of the run's own accounts. In a write, `<foreign_id>` is a row of the run's
-second account, never a customer's; put it back afterwards. Without two such accounts, record the write as not tested. This covers PATCH,
+second account, never a customer's; put it back afterwards. Delete only a row the run created. Without two such accounts, record the write as not tested. This covers PATCH,
 DELETE, POST, mass assignment, RPC functions that write, and parallel writes.
 
 ### Row Level Security (RLS)
