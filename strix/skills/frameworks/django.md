@@ -2,6 +2,7 @@
 name: django
 description: Security testing playbook for Django applications covering ORM injection, middleware gaps, auth/session flaws, and template issues
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Django
 
@@ -88,7 +89,7 @@ Vulnerable patterns (more common in legacy code):
 User.objects.raw(f"SELECT * FROM auth_user WHERE username = '{user_input}'")
 User.objects.extra(where=[f"username = '{user_input}'"])
 ```
-Test: `' OR 1=1 --`, time-based payloads, database-specific syntax.
+Test: `' OR 1=1 --`, error-based and boolean payloads, database-specific syntax. Delays only as the `sql_injection` skill allows.
 
 **DRF Filter Backends**
 - `django-filter` with unsafe field exposure: `?username__icontains=` on unintended columns

@@ -95,9 +95,8 @@ Binary search the character space to minimize requests. Works on any string fiel
 If `$where` is enabled, inject server-side JavaScript. Inspect `security.javascriptEnabled` / `--noscripting`, managed-service restrictions, and the installed engine version. Verify operator availability, defaults, and supported functions against that build's documentation or controlled probes; deprecation alone does not mean execution is disabled ([MongoDB documentation](https://www.mongodb.com/docs/manual/reference/operator/query/where/)):
 ```json
 {"$where": "function(){return this.role == 'admin'}"}                          // direct filter — returns matching documents
-{"$where": "function(){return this.username == 'admin' && sleep(2000)}"}       // timing oracle only — sleep() returns undefined (falsy), so no documents are returned; observe latency
 ```
-`sleep()` is available in older MongoDB for blind extraction via response-time differential.
+Never put `sleep()` or a loop in `$where` or `$function`: it runs once for every document the query reads and can block the database. Compare a condition that is always true with one that is always false instead.
 
 ### `$function` and `$accumulator` (MongoDB 4.4+)
 
@@ -246,7 +245,7 @@ DoS surface (use only with explicit authorization scope):
 4. **Attempt operator injection** — `$ne`, `$gt`, `$regex` against login endpoint
 5. **Confirm boolean oracle** — response, status, redirect differs between true/false predicates
 6. **Extract data blindly** — character-by-character `$regex` on sensitive fields (token, reset code)
-7. **Test `$where`** — if older MongoDB version detected, attempt JavaScript sleep-based timing
+7. **Test `$where`** — if older MongoDB version detected, compare an always-true with an always-false condition; never `sleep()`
 8. **Probe aggregation endpoints** — inject operators into `filter`/`match`/`sort` fields
 9. **Test non-MongoDB stores** — Elasticsearch `query_string`, Redis command construction, DynamoDB PartiQL, CouchDB Mango selectors, Neo4j Cypher concatenation, Cassandra CQL
 10. **Test GraphQL resolvers** — submit operator objects via variables on any input type that reaches a NoSQL filter; use `__schema` introspection to enumerate candidates
@@ -257,7 +256,7 @@ DoS surface (use only with explicit authorization scope):
 2. Extract a verifiable secret (password hash, reset token, API key) via `$regex` blind extraction
 3. Show at least two distinct operator payloads working to rule out coincidence
 4. Provide before/after: normal request returns 401, injected request returns 200
-5. For `$where`: show timing differential with/without `sleep()`
+5. For `$where`: show that an always-true and an always-false condition give different results
 
 ## False Positives
 
