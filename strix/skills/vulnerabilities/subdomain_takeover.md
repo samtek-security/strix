@@ -127,12 +127,12 @@ it afterwards. Otherwise prove claimability from DNS and the provider's answer, 
 3. **HTTP/TLS probe** - Capture status, body, error text, Server headers, certificate SANs
 4. **Fingerprint providers** - Map known "unclaimed/missing resource" signatures
 5. **Attempt claim** (only as above) - Create missing resource with exact required name
-6. **Validate control** - Serve minimal unique payload; confirm over HTTPS
+6. **Validate control** - Serve minimal unique payload; confirm over plain HTTP
 
 ## Validation
 
 1. Before: record DNS chain, HTTP response (status/body length/fingerprint), and TLS details
-2. After claim: serve unique content and verify over HTTPS at the target subdomain
+2. After claim: serve unique content and verify over plain HTTP at the target subdomain. Many providers issue a certificate by themselves once HTTPS is turned on, so leave it off; if the claim cannot be made without one, do not claim and report the dangling record
 3. Release the claim, and show the name is as it was
 4. State impact chains (CSP/script-src trust, OAuth redirect acceptance, cookie Domain scoping)
 

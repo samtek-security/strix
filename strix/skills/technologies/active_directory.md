@@ -84,7 +84,8 @@ hashcat -m 18200 asrep.txt wordlist.txt
 - **RBCD** (`msDS-AllowedToActOnBehalfOfOtherIdentity`) — with write access over a computer object + `MachineAccountQuota>0`, a new computer could act as an admin on that host. Show both conditions:
 ```
 nxc ldap <DC> -u <USER> -p <PASS> -M maq
-rbcd.py -delegate-to TARGET$ -action read <DOMAIN>/<USER>:<PASS>
+dacledit.py -action read -principal <USER> -target-dn '<COMPUTER_DN>' <DOMAIN>/<USER>:<PASS>   # may this account write it? Repeat for its groups
+rbcd.py -delegate-to TARGET$ -action read <DOMAIN>/<USER>:<PASS>                              # who may act on it already
 ```
 
 ### AD Certificate Services (ESC1-ESC17)
