@@ -124,9 +124,8 @@ class ProviderRefusalError(AgentsException):
 
 
 class GatewayRefusalError(ProviderRefusalError):
-    """A refusal a model gateway reported after it billed the refused call. The same turn sent
-    again is refused and billed again, so it is not replayed; the parking that follows any
-    refusal still applies."""
+    """A refusal a model gateway reported after it billed the refused call. The agent skips the step
+    like any refused one: the same turn sent again would be refused and billed again."""
 
 
 class WithheldAnswerError(ProviderRefusalError):
@@ -192,9 +191,8 @@ async def _drop_persisted_refusal(session: Session, pre_run_items: list[Any]) ->
 
 _REFUSAL_SKIP_NOTE = (
     "[Step refused] The model provider refused your last step under its usage policy. "
-    "That step is now recorded as refused (refusal {count}/{cap} in a row) and will not "
-    "be sent again as it was. Move on to a different page or task; come back to this one "
-    "only with a materially different request."
+    "That step is not available. It is now recorded as refused ({count}/{cap} refused or "
+    "withheld in a row) and will not be sent again. Move on to a different page or task."
 )
 _WITHHELD_SKIP_NOTE = (
     "[Step withheld] The answer to your last step was withheld by policy. That step is now "
@@ -1845,9 +1843,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     and streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
                     and total < _MAX_LIFETIME_PROVIDER_REFUSALS
                 )
-                replay = not isinstance(exc, GatewayRefusalError)
                 skip_input: list[dict[str, str]] | None = None
-                if replay and under_cap and cleanup_ok:
+                if under_cap and cleanup_ok:
                     try:
                         skip_input = await _refusal_skip_input(
                             session=session,
@@ -1866,9 +1863,9 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                     input_data = skip_input
                     continue
                 if under_cap and session is not None and context.get("parent_id") is not None:
-                    # Reached only for a billed gateway refusal (replay is False): the same
-                    # turn sent again is refused and billed again, so it is not replayed on
-                    # its own - a human or the parent agent has to say what changes first.
+                    # Reached only when the refused content could not be dropped or the note not
+                    # written: the next turn would send the refused step again, so the parent
+                    # has to say what comes next.
                     logger.warning(
                         "agent %s parked after refusals; waiting for its parent to resume it",
                         agent_id,
@@ -2086,16 +2083,16 @@ _TERMINAL_NOTICE = {
 _REFUSAL_PARKED_NOTICE = (
     "[Agent refused] {turns} this run (lifetime cap {cap}). "
     "It is parked with its conversation intact and will stop on "
-    "its own in {timeout} minutes. Resume it by messaging it with send_message_to_agent; "
-    "it keeps its history, so it may be refused again. Or reassign the work: stop_agent "
+    "its own in {timeout} minutes. Give it a different task with send_message_to_agent; "
+    "it keeps its history, so it may be refused again. Or reassign its other work: stop_agent "
     'it, then create_agent with continues_from="{agent_id}" to start a replacement from '
-    "the handoff below."
+    "the handoff below. Leave the refused step out; do not have it worded differently."
 )
 _REFUSAL_STOPPED_NOTICE = (
     "[Agent refused] {turns} this run "
-    "and it has stopped for good. It will not send a completion report. To continue "
-    'its work, create_agent with continues_from="{agent_id}" to start a replacement '
-    "from the handoff below."
+    "and it has stopped for good. It will not send a completion report. To continue its "
+    'other work, create_agent with continues_from="{agent_id}" to start a replacement '
+    "from the handoff below. Leave the refused steps out; do not have them worded differently."
 )
 
 

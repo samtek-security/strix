@@ -119,6 +119,15 @@ async def _parked(coordinator: AgentCoordinator) -> None:
     raise AssertionError("the child never parked")
 
 
+def _keep_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refused content stays in the session, so the agent cannot carry on by itself."""
+
+    async def skipped(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr(execution, "_drop_persisted_refusal", skipped)
+
+
 def _notices(coordinator: AgentCoordinator) -> list[dict[str, Any]]:
     mailbox = coordinator.runtimes["root"].mailbox
     return [m for m in mailbox if m.get("type") == "provider_refusal"]
@@ -460,9 +469,10 @@ async def test_a_parked_child_nobody_resumes_stops_for_good(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(execution, "_REFUSAL_PARK_TIMEOUT_S", 0.05)
+    _keep_the_refusal(monkeypatch)
     coordinator = await _graph()
     session = await _child_session(tmp_path, coordinator)
-    sent = _streams(monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")))
+    sent = _streams(monkeypatch, _Stream(execution.ProviderRefusalError("refused")))
 
     assert await asyncio.wait_for(_cycle(coordinator, "child", session), 5) is None
 
@@ -479,10 +489,11 @@ async def test_a_stop_while_parked_stands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resumable: bool
 ) -> None:
     monkeypatch.setattr(execution, "_REFUSAL_PARK_POLL_S", 0.02)
+    _keep_the_refusal(monkeypatch)
     coordinator = await _graph()
     await coordinator.attach_runtime("child", resumable=resumable)
     session = await _child_session(tmp_path, coordinator)
-    sent = _streams(monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")))
+    sent = _streams(monkeypatch, _Stream(execution.ProviderRefusalError("refused")))
 
     cycle = asyncio.create_task(_cycle(coordinator, "child", session))
     await _parked(coordinator)
@@ -704,45 +715,33 @@ async def test_refusal_counts_survive_a_snapshot_round_trip() -> None:
     assert restored.provider_refusal_streak == {"child": 2}
 
 
-async def test_a_gateway_refusal_is_not_replayed_at_the_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+_REFUSALS = [execution.ProviderRefusalError, execution.GatewayRefusalError]
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS)
+async def test_refusals_in_a_row_stop_the_root_at_the_streak_cap(
+    refusal: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
     session = SQLiteSession("root", tmp_path / "agents.db")
     await session.add_items(_OPENING + _PROGRESS)
-    sent = _streams(monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")))
-
-    assert await _cycle(coordinator, "root", session) is None
-
-    assert len(sent) == 1
-    assert coordinator.provider_refusals == {"root": 1}
-    assert coordinator.errors["root"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
-    session.close()
-
-
-async def test_any_other_provider_refusal_is_still_replayed_up_to_the_streak_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    coordinator = await _graph()
-    session = SQLiteSession("root", tmp_path / "agents.db")
-    await session.add_items(_OPENING + _PROGRESS)
-    sent = _streams(monkeypatch, _Stream(execution.ProviderRefusalError("refused")))
+    sent = _streams(monkeypatch, _Stream(refusal("refused")))
 
     assert await _cycle(coordinator, "root", session) is None
 
     assert len(sent) == execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    assert coordinator.errors["root"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
     session.close()
 
 
-async def test_a_child_refused_by_a_gateway_parks_without_a_replay(
+async def test_a_child_whose_refusal_cannot_be_dropped_parks_until_it_is_told_what_to_do(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _keep_the_refusal(monkeypatch)
     coordinator = await _graph()
     session = await _child_session(tmp_path, coordinator)
     done = _Stream(None)
-    sent = _streams(
-        monkeypatch, _Stream(execution.GatewayRefusalError("vertex refused the call")), done
-    )
+    sent = _streams(monkeypatch, _Stream(execution.ProviderRefusalError("refused")), done)
 
     cycle = asyncio.create_task(_cycle(coordinator, "child", session))
     await _parked(coordinator)
@@ -750,6 +749,7 @@ async def test_a_child_refused_by_a_gateway_parks_without_a_replay(
     assert len(sent) == 1
     assert coordinator.statuses["child"] == "waiting"
     assert await session.get_items() == _OPENING + _PROGRESS
+    assert "do not have it worded differently" in _notices(coordinator)[0]["content"]
 
     await _resume(coordinator)
     assert await asyncio.wait_for(cycle, 5) is done
@@ -757,25 +757,36 @@ async def test_a_child_refused_by_a_gateway_parks_without_a_replay(
     session.close()
 
 
+_SKIPPED = {
+    execution.ProviderRefusalError: "refused",
+    execution.GatewayRefusalError: "refused",
+    execution.WithheldAnswerError: "withheld by policy",
+}
+
+
 @pytest.mark.parametrize("agent_id", ["root", "child"])
-async def test_an_agent_skips_a_withheld_answer_and_carries_on(
-    agent_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("refusal", _SKIPPED)
+async def test_an_agent_leaves_a_refused_or_withheld_step_out_and_carries_on(
+    refusal: type[Exception], agent_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
     session = SQLiteSession(agent_id, tmp_path / "agents.db")
     await session.add_items(_OPENING + _PROGRESS)
     done = _Stream(None)
-    sent = _streams(monkeypatch, _Stream(execution.WithheldAnswerError("answer withheld")), done)
+    sent = _streams(monkeypatch, _Stream(refusal("vertex: safety category cyber")), done)
 
     assert await _cycle(coordinator, agent_id, session) is done
 
     assert len(sent) == 2
-    assert coordinator.withheld_answers == {agent_id: 1}
-    assert coordinator.provider_refusals == {}
+    withheld = refusal is execution.WithheldAnswerError
+    assert coordinator.withheld_answers == ({agent_id: 1} if withheld else {})
+    assert coordinator.provider_refusals == ({} if withheld else {agent_id: 1})
     assert agent_id not in coordinator.errors
     note = (await session.get_items())[-1]
-    assert "withheld by policy" in note["content"]
-    assert "request" not in note["content"], "the note must not suggest another wording"
+    assert _SKIPPED[refusal] in note["content"]
+    assert "will not be sent again. Move on to a different page or task." in note["content"]
+    for hint in ("request", "differently", "reword", "cyber"):  # neither a way round nor a reason
+        assert hint not in note["content"]
     session.close()
 
 
@@ -804,12 +815,13 @@ async def test_withheld_answers_in_a_row_stop_the_agent_with_their_own_reason(
     child.close()
 
 
+@pytest.mark.parametrize("refusal", _REFUSALS)
 async def test_refusals_and_withheld_answers_share_one_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    refusal: type[Exception], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     coordinator = await _graph()
     session = await _child_session(tmp_path, coordinator)
-    refused = _Stream(execution.ProviderRefusalError("refused"))
+    refused = _Stream(refusal("refused"))
     withheld = _Stream(execution.WithheldAnswerError("answer withheld"))
     sent = _streams(monkeypatch, refused, withheld, refused, withheld, _Stream(None))
 
