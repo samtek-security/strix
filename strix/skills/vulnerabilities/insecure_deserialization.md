@@ -54,7 +54,7 @@ yaml.load       readObject(     TypeNameHandling    Marshal.load
 **Test Flow**
 1. Confirm deserialization sink (HTTP param, cookie, RMI, JMX if exposed)
 2. Fingerprint library versions from errors, headers, or bundled libs
-3. Generate gadget payload for available chain; expect DNS/HTTP callback or command execution
+3. Generate gadget payload for available chain; expect the output of one command that reads
 
 **Jackson / JSON Typing**
 ```json
@@ -134,7 +134,7 @@ When `TypeNameHandling` != `None`.
 - Length extension on MAC if applicable (older custom schemes)
 
 **Second-Order Deserialization**
-- Store the blob only in the run's own profile/import, with a callback gadget, and remove it; it may run later in an admin export, cache warm, or batch job
+- Store the blob only in the run's own profile/import, only where only the run's own session reads it back, and remove it. If an admin export, a cache warm or a batch job could read it, store nothing: show the later read from the source
 
 **Compression Wrappers**
 - Gzip/base64 nested encoding bypassing naive WAF inspection
@@ -143,7 +143,7 @@ When `TypeNameHandling` != `None`.
 
 1. **Find sinks** — Locate decode/unmarshal calls on user-influenced data
 2. **Confirm format** — Magic bytes, error stack traces, framework fingerprint
-3. **Safe oracle** — DNS/HTTP OAST callback or sleep/ping before full RCE PoC
+3. **Safe oracle** — one short sleep before full RCE PoC
 4. **Gadget selection** — Match classpath/runtime version to available chains
 5. **Minimal PoC** — Demonstrate code execution or critical logic bypass with least destructive command
 6. **Session/cookie focus** — Deserialize server-side session stores (Java, PHP) early
@@ -182,7 +182,7 @@ When `TypeNameHandling` != `None`.
 ## Pro Tips
 
 1. Always fingerprint versions before firing ysoserial — wrong chain wastes time and noise
-2. Start with DNS/HTTP callback gadgets before command execution in production-like targets
+2. Fingerprint the library version first, then use one command that only reads
 3. Check cookies named `JSESSIONID` alternatives, `.ASPXAUTH`, `laravel_session`, custom tokens
 4. In white-box, trace from `readObject`/`unserialize`/`pickle.loads` backward to source
 5. ViewState MAC off is still common on legacy ASP.NET — test early on `.aspx` apps
@@ -191,24 +191,24 @@ When `TypeNameHandling` != `None`.
 
 ## Tooling
 
-Payload generation is the practitioner's core tool here. The sandbox has `git`/`python`/`go` and **interactsh-client** (OAST); add a JRE or `php-cli` if you need the Java/PHP generators.
+Payload generation is the practitioner's core tool here. The sandbox has `git`/`python`/`go`; add a JRE or `php-cli` if you need the Java/PHP generators.
 
 | Tool | Language / format | Use |
 |------|-------------------|-----|
-| **ysoserial** (frohoff) | Java native | Gadget-chain payloads: `CommonsCollections1-7`, `Groovy1`, `Spring1/2`, and `URLDNS` for a safe no-exec DNS oracle. Needs a JRE. |
+| **ysoserial** (frohoff) | Java native | Gadget-chain payloads: `CommonsCollections1-7`, `Groovy1`, `Spring1/2`, and `URLDNS`, which runs nothing but needs a callback receiver. Needs a JRE. |
 | **phpggc** (ambionics) | PHP `unserialize` / Phar | Framework POP chains (Laravel, Symfony, WordPress, Drupal, Monolog). Needs `php-cli`. |
 | **ysoserial.net** | .NET `BinaryFormatter` / Json.NET | Windows/.NET gadget payloads. Needs .NET/mono — usually out of scope in a Linux sandbox. |
 | **marshalsec** | Java Hessian/Burlap, Kryo, JSON, and JNDI reference tooling | Use only from a reviewed, pinned upstream commit when a non-native Java marshaller requires it. Check upstream release status and bundled gadget dependencies before selecting a commit; do not treat it as a globally installed default tool. |
 
 ```
-# Java: prove the sink with a no-exec DNS oracle BEFORE any RCE chain
-java -jar ysoserial.jar URLDNS "http://$(interactsh-client -json | jq -r .host)" | base64 -w0
+# Java: a chain that matches the library version, with one command that reads
+java -jar ysoserial.jar CommonsCollections6 id | base64 -w0
 
 # PHP: generate a Laravel POP chain (base64), fast path via a framework gadget
 ./phpggc -b Laravel/RCE9 system id
 ```
 
-Confirm the sink with a callback (`URLDNS` / interactsh OAST) before firing a command-exec chain, and match the chain to the fingerprinted library version — the wrong chain just adds noise.
+Send a callback only if the signed rules name a receiver, and only to it. Never use a public callback service. Match the chain to the fingerprinted library version — the wrong chain just adds noise.
 
 ## Summary
 

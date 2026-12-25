@@ -69,9 +69,9 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 
 - Exception messages expose canonicalized paths or `include()` warnings with real filesystem locations
 
-### OAST
+### Remote Fetch
 
-- For RFI or URL-capable resource loaders, a correlated callback confirms server-side resolution/fetch. It does not by itself prove inclusion or execution; use a separate response or side-effect oracle for that claim.
+- Send a callback only if the signed rules name a receiver, and only to it. Never use a public callback service. For RFI or URL-capable resource loaders, a correlated callback confirms server-side resolution/fetch. It does not by itself prove inclusion or execution; use a separate response or side-effect oracle for that claim.
 
 ### Side Effects
 
@@ -139,8 +139,8 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - http, https, ftp; language-specific stream handlers
 
 **Exploitation**
-- Host a minimal payload that proves code execution
-- Prefer OAST beacons or deterministic output over heavy shells
+- Include a file from a host in scope that prints a marker; without one, name the include in the source
+- Prefer deterministic output over heavy shells
 - Chain with the run's own upload when remote includes are disabled
 
 ### Archive Extraction (Zip Slip)
@@ -190,7 +190,7 @@ Test search order with such marker files, never in a place that every request lo
 
 1. Show a minimal traversal read proving out-of-root access (e.g., `/etc/hosts`) with a same-endpoint in-root control
 2. For LFI, demonstrate inclusion of a benign local file or harmless wrapper output (`php://filter` base64 of index.php)
-3. For RFI, prove remote fetch by OAST or controlled output; avoid destructive payloads
+3. For RFI, prove remote fetch by controlled output; avoid destructive payloads
 4. For Zip Slip, create an archive with `../` entries and show write outside target (a new marker file, read back and removed)
 5. For file-write chains, first prove a harmless canary is created at the intended path, then prove the normal resolver loads it, and remove it; document cache/reload requirements
 6. Provide before/after file paths, exact requests, and content hashes/lengths for reproducibility

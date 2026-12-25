@@ -99,7 +99,7 @@ Test every input vector with every applicable technique.
 - TOCTOU (time-of-check to time-of-use) vulnerabilities
 
 **Advanced Techniques**
-- HTTP request smuggling (multiple proxies/servers)
+- HTTP request smuggling (multiple proxies/servers): from versions and settings, unless the signed rules name the test
 - Cache poisoning and cache deception
 - Subdomain takeover
 - Prototype pollution (JavaScript applications)

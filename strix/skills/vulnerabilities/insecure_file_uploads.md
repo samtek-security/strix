@@ -77,6 +77,7 @@ Only a script that prints a marker, in a folder of the run's own, removed afterw
 ### Archive Attacks
 
 - Zip Slip: entries with `../../` to escape extraction dir; symlink-in-zip pointing outside target; nested zips
+- Zip bomb: never send one. Name the missing limit on the unpacked size from the source or the settings
 
 ### Toolchain Exploits
 
@@ -106,7 +107,7 @@ Only a script that prints a marker, in a folder of the run's own, removed afterw
 ### Processing Races
 
 - Request file immediately after upload but before AV/CDR completes
-- Trigger heavy conversions (large images, deep PDFs) to widen race windows
+- Do not send heavy files to widen the window: that load hits every user
 
 ### Metadata Abuse
 

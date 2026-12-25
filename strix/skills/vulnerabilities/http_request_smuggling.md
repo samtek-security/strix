@@ -8,6 +8,19 @@ description: HTTP request smuggling testing covering CL.TE, TE.CL, H2.CL, H2.TE,
 
 HTTP request smuggling (HRS) exploits disagreements between a front-end proxy and a back-end server about where one HTTP request ends and the next begins. When the two systems parse `Content-Length` and `Transfer-Encoding` headers differently, an attacker can prefix a hidden request to the back-end's socket, which is then prepended to the next legitimate user's request. The impact ranges from bypassing front-end security controls to full cross-user session hijacking.
 
+## When to Test
+
+**Send nothing from this file unless the signed rules name request smuggling and a time without other users.** That covers
+the timing probes, HTTP/2 and every `Transfer-Encoding` variant. A smuggled prefix hits whoever uses the back-end
+connection next, usually a customer's user, and a timing probe can do the same on the wrong server.
+
+Without that permission, show the weakness by reading: the product and version of the front end and the back end, their
+settings for conflicting lengths and for the change from HTTP/2 to HTTP/1.1, and the published flaws of that pair. File a
+lead that was not tested.
+
+With it: send the timing probes once each, in the order below. Never capture a request, hijack a connection or poison a
+shared cache.
+
 ## Attack Surface
 
 **Infrastructure Topologies**
@@ -30,9 +43,7 @@ HTTP request smuggling (HRS) exploits disagreements between a front-end proxy an
 ## High-Value Targets
 
 - Front-end security controls (authentication bypass via desync)
-- Endpoints shared by many users (high-traffic APIs, chat, feeds)
-- Request capture endpoints (search, logging, analytics)
-- Session-sensitive endpoints (auth callbacks, account settings)
+- With the signed permission, a quiet address of the run's own. Never one that many users share
 - Internal admin interfaces proxied through the same connection pool
 
 ## Core Concepts
@@ -106,11 +117,6 @@ Include `Expect: 100-continue` handling and interim/final response sequencing in
 
 ## Key Vulnerabilities
 
-A smuggled prefix hits whoever uses the back-end connection next, and that is usually a customer's user. On a system
-others use, stop at the timing probes, in the order given below, and file a lead. Send each once. A delay ends the
-test: until it times out, the back end holds that connection. Go on only where the signed rules name this test and a time
-without other users. Never capture a request, hijack a connection or poison a shared cache.
-
 ### Front-End Security Control Bypass
 
 A front-end proxy enforces authentication or IP restriction by checking request headers and blocking or allowing based on rules. If a smuggled prefix bypasses the front-end (because it's buried in a prior request's body from the front-end's view), the back-end processes it without the security check.
@@ -171,7 +177,7 @@ If response is delayed 10–30 seconds, CL.TE desync likely.
 
 ### Differential Response Detection
 
-Only in the signed time without other users: send two requests in sequence. If the second request receives an unexpected response (error, redirect, wrong content), the first may have poisoned the socket. Use a unique string in the smuggled prefix to confirm.
+Send two requests in sequence. If the second request receives an unexpected response (error, redirect, wrong content), the first may have poisoned the socket. Use a unique string in the smuggled prefix to confirm.
 
 ### Content-Length + Transfer-Encoding Combination
 
@@ -202,20 +208,20 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 
 ## Testing Methodology
 
-1. **Map the proxy chain** — identify front-end (CDN, load balancer, WAF) and back-end (app server)
+1. **Map the proxy chain** — identify front-end (CDN, load balancer, WAF) and back-end (app server). Without the signed permission, stop here
 2. **Probe CL.TE** — send a timing probe with mismatched chunked terminator; observe delay
 3. **Probe TE.CL** (only if step 2 showed no delay) — send a timing probe with complete chunked body but Content-Length larger than the actual body; observe back-end timeout
 4. **Obfuscate TE header** — try each obfuscation variant (tab, extra space, duplicate, non-standard value)
-5. **Confirm with differential response** (only in the signed time without other users) — send two rapid identical requests; if second gets an unexpected response, socket is poisoned
-6. **Attempt bypass** (same condition) — craft a smuggled `GET /admin` or restricted endpoint and observe if back-end accepts it
+5. **Confirm with differential response** — send two rapid identical requests; if second gets an unexpected response, socket is poisoned
+6. **Attempt bypass** — craft a smuggled `GET /admin` or restricted endpoint and observe if back-end accepts it
 7. **Never attempt capture** — say what the desync would allow
 8. **Test H2.CL/H2.TE** — repeat the same probes over HTTP/2 connections if the target supports HTTP/2
 
 ## Validation
 
 1. Show a timing differential of 10+ seconds on the CL.TE or TE.CL probe and explain the mechanism
-2. In the signed time without other users, demonstrate a bypass: smuggle a request to `/admin` and receive a 200 response where a direct request returns 403
-3. Without such a time, report the timing result as a lead; never show another user's request
+2. Demonstrate a bypass: smuggle a request to `/admin` and receive a 200 response where a direct request returns 403
+3. Without the signed permission, report the versions and settings as a lead; never show another user's request
 4. Confirm with a unique marker string in the smuggled prefix to rule out timing noise
 5. Provide the exact raw bytes of the smuggled request
 
@@ -240,7 +246,7 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 2. TE obfuscation is the most reliable path; `Transfer-Encoding: xchunked` works on many Apache/IIS back-ends
 3. Keep smuggled prefixes short during detection; use the minimal body to confirm desync
 4. H2.CL is the most impactful modern variant — many CDNs translate HTTP/2 to HTTP/1.1 and derive `Content-Length` from the `content-length` regular header sent in the HTTP/2 request (not a pseudo-header — inject it as a normal header field)
-5. If timing probes are inconsistent, pipeline two requests over the same connection and look for unexpected response swapping
+5. If timing probes are inconsistent, pipeline two requests over the same connection and look for swapped responses between the run's own two requests
 
 ## Summary
 

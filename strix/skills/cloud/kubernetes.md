@@ -101,7 +101,7 @@ kubectl get networkpolicies --all-namespaces
 # From inside a pod, test lateral reach
 curl -s http://<other-pod-ip>:<port>/
 curl -s http://169.254.169.254/latest/meta-data/
-nslookup attacker.com
+nslookup kubernetes.default
 ```
 
 ### Secret Management Issues
