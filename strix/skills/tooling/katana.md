@@ -34,29 +34,36 @@ High-signal flags:
 - `-or, -omit-raw` omit raw request/response from JSONL output
 - `-ob, -omit-body` omit response body from JSONL output
 - `-mrs, -max-response-size <bytes>` cap per-response bytes read (default 4194304)
+- `-cos, -crawl-out-scope <regex>` addresses never to request; REQUIRED on every crawl (see below)
 - `-ef, -extension-filter <list>` extension exclusions
 - `-tlsi, -tls-impersonate` experimental JA3/TLS impersonation
-- `-hl, -headless` enable hybrid headless crawling — REFUSED in this sandbox (see below)
-- `-sc, -system-chrome`, `-ho, -headless-options <csv>`, `-nos, -no-sandbox`, `-noi,
-  -no-incognito`, `-cdd, -chrome-data-dir <dir>` — all mean nothing without `-hl`
+- `-hl, -headless`, `-hh, -hybrid`, `-cwu, -chrome-ws-url <url>`, `-aff, -automatic-form-fill` —
+  FORBIDDEN (see below)
 - `-xhr, -xhr-extraction` include XHR endpoints in JSONL output
 - `-silent`, `-j, -jsonl`, `-o <file>` output controls
 
 Agent-safe baseline for automation:
-`mkdir -p crawl && katana -u https://target.tld -d 3 -ct 10m -mdp 2000 -fsu -jc -kf robotstxt -c 10 -p 10 -rl 50 -timeout 10 -retry 1 -ef png,jpg,jpeg,gif,svg,css,woff,woff2,ttf,eot,map -silent -j -o crawl/katana.jsonl`
+`mkdir -p crawl && katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -ct 10m -mdp 2000 -fsu -jc -kf robotstxt -c 10 -p 10 -rl 50 -timeout 10 -retry 1 -ef png,jpg,jpeg,gif,svg,css,woff,woff2,ttf,eot,map -silent -j -o crawl/katana.jsonl`
 
 Common patterns:
 - Fast crawl baseline:
-  `katana -u https://target.tld -d 3 -jc -silent`
+  `katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 50 -silent`
 - Deeper JS-aware crawl (narrowed target; keep it time-bounded):
-  `katana -u https://target.tld -d 5 -ct 15m -jc -jsl -kf all -c 10 -p 10 -rl 50 -o katana_urls.txt`
+  `katana -u https://target.tld -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 5 -ct 15m -jc -jsl -kf all -c 10 -p 10 -rl 50 -o katana_urls.txt`
 - Multi-target run with JSONL output:
-  `katana -list urls.txt -d 3 -jc -silent -j -o katana.jsonl`
+  `katana -list urls.txt -cos '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe' -d 3 -jc -rl 50 -silent -j -o katana.jsonl`
 
-`-hl`/`-headless` is refused in this sandbox: it drives a real browser that clicks buttons and
-submits forms the way a person would, and katana cannot tell a click that reads from one that
-writes. Plain katana still crawls and parses JS for more links, GET only — use `-jc`/`-jsl`
-above for what headless mode would otherwise have found.
+Never use these four, each of which can change data on the target:
+- `-hl`/`-headless` and `-hh`/`-hybrid` drive a real browser that clicks buttons and submits forms,
+  and katana cannot tell a click that reads from one that writes.
+- `-cwu`/`-chrome-ws-url` attaches to a running browser and does the same.
+- `-aff`/`-automatic-form-fill` fills in every form it finds and sends it, POST forms included.
+Without them katana only follows links with GET. Use `-jc`/`-jsl` to find what a browser would have.
+
+A link can still act: some sites delete, cancel or sign out on a plain GET, and a crawler requests
+every link it finds. So every crawl carries the `-cos` pattern above. Add the target's own words for
+such actions when you know them. The pattern catches known words only: if the crawl output shows an
+address that looks like an action, stop, add it to the pattern and start again.
 
 Critical correctness rules:
 - `-kf` must be followed by one of `all`, `robotstxt`, or `sitemapxml`.
@@ -87,13 +94,10 @@ If uncertain, query web_search with:
 `site:docs.projectdiscovery.io katana <flag> usage`
 
 Complementary crawlers / JS endpoint extractors in the sandbox:
-- `gospider -s https://target.tld -d 3 -c 10 -t 20` — alternate crawler;
-  picks up things Katana misses on weird sites; use it as a second
-  pass when Katana output looks thin. gospider fetches every link it finds over GET and does not
-  tell a content page from a one-click action some sites wire to a GET (`/delete?id=…`,
-  `/logout`, `/unsubscribe?…`): before crawling a site whose links you have not seen yet, skim
-  gospider's own link report for a path or query naming delete, remove, destroy, cancel, logout
-  or unsubscribe, and pull those out of the list rather than letting the crawl fetch them.
+- `gospider -s https://target.tld -d 3 -c 5 -t 1 --blacklist '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe'`
+  — alternate crawler; picks up things Katana misses on weird sites; use it as a second pass when
+  Katana output looks thin. It prints a link and requests it in the same step, so there is no list to
+  check first: `--blacklist` is what keeps it off addresses that act, and every run needs it.
 - `~/tools/JS-Snooper/js_snooper.sh <domain>` and
   `~/tools/jsniper.sh/jsniper.sh <domain>` — both take a bare domain and
   run their own JS-file discovery internally (jsniper drives httpx +
