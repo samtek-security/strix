@@ -34,9 +34,11 @@ import json
 import logging
 import os
 import posixpath
+import shlex
 import tarfile
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -646,6 +648,27 @@ class StrixDockerSandboxSession(DockerSandboxSession):
         return ExposedPortEndpoint(host=host, port=port, tls=False)
 
 
+@dataclass
+class ProofBrowser:
+    """The browser that proofs render in, apart from the agent (Recon #4918).
+
+    A proof counts only when nothing the agent can drive sent it. The container is alone with the
+    gateway on ``network``. It renders what a target sends, and a target may break out of a browser,
+    so ``environment`` is all it is given: no role credential, no source tree.
+    """
+
+    network: Any
+    environment: dict[str, str]
+    policy: str
+    image: str
+    container: Any | None = None
+    # False from the moment a replacement is asked for until the new container is up. An old one
+    # that could not be removed stays known for teardown and is never rendered in again.
+    ready: bool = False
+    # What replaced containers' refusal listeners had recorded; each record dies with its container.
+    replaced_refusals: bytes = b""
+
+
 class StrixDockerSandboxClient(DockerSandboxClient):
     # Host directories to bind-mount into the container, set by the docker
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
@@ -664,6 +687,7 @@ class StrixDockerSandboxClient(DockerSandboxClient):
     recon_gateway_stage_volume: Any | None = None
     # The managed Chromium policy for the engagement's scope (browser_scope.policy_json).
     recon_browser_policy: str = ""
+    recon_proof: ProofBrowser | None = None
 
     def _lifecycle_labels(self) -> dict[str, str]:
         """Labels that let an INDEPENDENT reaper find and tear down a container orphaned by an
@@ -830,6 +854,104 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         )
         return container
 
+    def start_proof_browser(self) -> None:
+        """Start the proof browser's container and wait until it is ready, or remove it again."""
+        proof = self.recon_proof
+        ca_volume = self.recon_gateway_ca_volume
+        if proof is None or ca_volume is None:
+            raise RuntimeError("this session has no proof browser")
+        create_kwargs: dict[str, Any] = {
+            "image": _require_unprivileged_image(self.docker_client, proof.image),
+            "detach": True,
+            "command": ["tail", "-f", "/dev/null"],
+            "environment": dict(proof.environment),
+            "network": proof.network.name,
+            "mounts": [_ca_mount(ca_volume.name)],
+            "labels": {
+                **self._lifecycle_labels(),
+                "recon.owner": "contained-egress",
+                "recon.role": "proof",
+            },
+        }
+        _apply_privilege_limits(create_kwargs)
+        _apply_browser_sandbox(create_kwargs, self.docker_client)
+        _apply_resource_limits(create_kwargs)
+        _apply_log_limits(create_kwargs)
+        _apply_run_labels(create_kwargs)
+        container = self.docker_client.containers.create(**create_kwargs)
+        # Known from here on: a run cancelled while this waits still removes it at teardown.
+        proof.container = container
+        try:
+            _require_browser_wrapper(container)
+            _install_gateway_trust(container, self.recon_gateway_container)
+            _install_browser_policy(container, proof.policy)
+            container.start()
+            if not wait_container_ready(container):
+                raise RuntimeError(  # noqa: TRY301  # The enclosing guard removes the container.
+                    "the proof browser did not publish its readiness marker"
+                )
+            proof.ready = True
+        except BaseException:
+            with contextlib.suppress(Exception):
+                container.remove(force=True)
+                proof.container = None
+            raise
+
+    async def exec_proof_browser(
+        self, session: SandboxSession, *command: str, timeout: float
+    ) -> ExecResult:
+        """Run a host-built command in the proof browser's container, in a login shell as the
+        agent's commands run. A command that runs out of time goes on in there, so its caller
+        replaces the container."""
+        del session  # one client holds one session; the Kubernetes client is asked the same way
+        proof = self.recon_proof
+        if proof is None or proof.container is None or not proof.ready:
+            raise RuntimeError("this session has no proof browser")
+        code, output = None, None
+        # A container removed under a running command ends it with no exit code, or as not found.
+        with contextlib.suppress(docker_errors.NotFound):
+            code, output = await asyncio.wait_for(
+                asyncio.to_thread(
+                    proof.container.exec_run,
+                    ["sh", "-lc", shlex.join(command)],
+                    demux=True,
+                    stdin=False,
+                ),
+                timeout,
+            )
+        stdout, stderr = output if isinstance(output, tuple) else (output, b"")
+        return ExecResult(
+            stdout=stdout or b"", stderr=stderr or b"", exit_code=137 if code is None else code
+        )
+
+    async def replace_proof_browser(self, session: SandboxSession) -> None:
+        """A new proof browser in place of one whose render crashed or ran out of time.
+
+        A target that broke out could otherwise wait there for the next render. The old container is
+        gone before the new one starts, and a failure raises, so the caller renders in neither.
+        """
+        del session  # one client holds one session; the Kubernetes client is asked the same way
+        proof = self.recon_proof
+        if proof is None:
+            raise RuntimeError("this session has no proof browser to replace")
+        was_ready, proof.ready = proof.ready, False
+        old = proof.container
+        # Read once: a replacement asked for again after a failed one has this record already.
+        if was_ready:
+            try:
+                proof.replaced_refusals += await asyncio.wait_for(
+                    asyncio.to_thread(_refusal_record, old), timeout=5
+                )
+            except Exception as exc:  # noqa: BLE001 - the old browser still has to go
+                logger.warning(
+                    "the replaced proof browser's refusals are lost: %s", type(exc).__name__
+                )
+                proof.replaced_refusals += b'{"incomplete": true}\n'
+        if old is not None:
+            with contextlib.suppress(docker_errors.NotFound):
+                await asyncio.to_thread(old.remove, force=True)
+        await asyncio.to_thread(self.start_proof_browser)
+
     async def create(self, **kwargs: Any) -> SandboxSession:
         session = await super().create(**kwargs)
         network = None if getattr(self, "recon_contained", False) else _sandbox_network()
@@ -840,18 +962,29 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         return session
 
     async def browser_refusals(self, session: SandboxSession) -> bytes:
-        """What the browser's refusal listener recorded in this session's container, b"" for none.
+        """What the refusal listeners of the agent's and the proof browser recorded, b"" for none.
 
-        The agent can write that file too, so a record shows at most an attempt, never a reach, and
-        the read is bounded in size and time. Only a record file that is not there reads as none: a
-        read that failed or timed out, or a path that is not a regular file, raises, so the teardown
-        tries again and the run says its count may be short.
+        The agent can write its own file too, so a record shows at most an attempt, never a reach,
+        and the read is bounded in size and time. Only a record file that is not there reads as
+        none: a read that failed or timed out, or a path that is not a regular file, raises, so the
+        teardown tries again and the run says its count may be short.
         """
         container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
         if not container_id:
             return b""
         container = await asyncio.to_thread(self.docker_client.containers.get, container_id)
-        return await asyncio.to_thread(_refusal_record, container)
+        records = await asyncio.to_thread(_refusal_record, container)
+        proof = self.recon_proof
+        if proof is None:
+            return records
+        records = proof.replaced_refusals + records
+        if proof.container is not None and proof.ready:
+            try:
+                records += await asyncio.to_thread(_refusal_record, proof.container)
+            except Exception as exc:  # noqa: BLE001 - the agent's record is kept, and marked short
+                logger.warning("proof browser refusals not read: %s", type(exc).__name__)
+                records += b'{"pod_read_incomplete": true}\n'
+        return records
 
     def gateway_capture_client(self) -> Any:
         """Reuse the shared :class:`GatewayCaptureClient` for the contained docker gateway.
@@ -913,7 +1046,10 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             return ExecResult(stdout=bytes(out_bytes), stderr=bytes(err_bytes), exit_code=exit_code)
 
         gateway_pod = getattr(gateway, "name", "") or "recon-egress"
-        return GatewayCaptureClient(_exec, gateway_pod=gateway_pod)
+        capture = GatewayCaptureClient(_exec, gateway_pod=gateway_pod)
+        # Only the host holds this client, so what drives the proof browser goes with it.
+        capture.proof_browser = self if self.recon_proof is not None else None
+        return capture
 
     async def delete(self, session: SandboxSession) -> SandboxSession:
         container_id = getattr(getattr(session._inner, "state", None), "container_id", None)
@@ -929,6 +1065,10 @@ class StrixDockerSandboxClient(DockerSandboxClient):
                 docker_errors.NotFound, docker_errors.APIError, RequestException
             ):
                 self.docker_client.containers.get(container_id).kill()
+        proof = self.recon_proof
+        if proof is not None and proof.container is not None:
+            with contextlib.suppress(Exception):
+                proof.container.remove(force=True)
         try:
             return await super().delete(session)
         finally:
@@ -944,10 +1084,13 @@ class StrixDockerSandboxClient(DockerSandboxClient):
             if stage_volume is not None:
                 with contextlib.suppress(Exception):
                     stage_volume.remove(force=True)
-            network = getattr(self, "recon_internal_network", None)
-            if network is not None:
-                with contextlib.suppress(Exception):
-                    network.remove()
+            for network in (
+                getattr(self, "recon_internal_network", None),
+                proof.network if proof is not None else None,
+            ):
+                if network is not None:
+                    with contextlib.suppress(Exception):
+                        network.remove()
 
 
 # The Recon wrapper and its tests use this name.

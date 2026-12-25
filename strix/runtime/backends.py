@@ -93,6 +93,10 @@ _REPORTER_TOKEN_MIN_BYTES = 32
 
 
 _GATEWAY_PROXY_PORT = 8888
+# The gateway's listener that alone takes a proof browser's signed actions (Recon's
+# capture_receipt.PROOF_PORT), and the gateway's name on the network it shares with that browser.
+_PROOF_PORT = 8911
+_PROOF_GATEWAY = "recon-proof-gateway"
 
 
 def _spec_changed() -> NoReturn:
@@ -322,7 +326,7 @@ def _created_before(attrs: dict[str, Any], key: str, now: float, window: int) ->
     return now - created.timestamp() > window
 
 
-def _owners_gone(containers: list[Any], net: Any, volumes: list[Any]) -> bool:
+def _owners_gone(containers: list[Any], nets: list[Any], volumes: list[Any]) -> bool:
     now = time.time()
     # A staging helper that names no engine heartbeat says nothing beside an owner that does. Alone
     # it may be a bring-up still running (one started before helpers carried the path), so it then
@@ -339,13 +343,12 @@ def _owners_gone(containers: list[Any], net: Any, volumes: list[Any]) -> bool:
     # starting the gateway would look orphaned. Only a boundary older than the staleness window, by
     # Docker's own creation time, is. A bring-up blocked for longer than that window is still
     # alive while the heartbeat its network names stays fresh.
-    if net is not None and _heartbeat_is_stale(net.attrs.get("Labels") or {}, now) is False:
+    if any(_heartbeat_is_stale(net.attrs.get("Labels") or {}, now) is False for net in nets):
         return False
     window = _heartbeat_stale_sec()
     return all(
         _created_before(res.attrs, key, now, window)
-        for res, key in [(net, "Created"), *((v, "CreatedAt") for v in volumes)]
-        if res is not None
+        for res, key in [*((n, "Created") for n in nets), *((v, "CreatedAt") for v in volumes)]
     )
 
 
@@ -356,6 +359,7 @@ def _reap_orphaned_boundary(
     engagement_id: str,
     net_name: str,
     gw_name: str,
+    proof_net_name: str = "",
 ) -> None:
     """Remove the sandbox boundary a crashed worker left behind for THIS engagement.
 
@@ -377,18 +381,20 @@ def _reap_orphaned_boundary(
     can_reap = bool(scan_id and engagement_id)
 
     # Docker's name filter is a substring match, so resolve exact names client-side.
-    networks = [n for n in dc.networks.list(names=[net_name]) if n.name == net_name]
-    if len(networks) > 1:
-        # Docker allows duplicate names. Which one belongs to a live attempt cannot be told from
-        # here, and removing the first would leave the retry failing on the rest: touch nothing.
-        logger.warning(
-            "Not reaping scan %s: %d networks are named %r", scan_id, len(networks), net_name
-        )
-        raise RuntimeError(
-            f"{len(networks)} networks are named {net_name!r}; refusing to touch any of them. "
-            "Remove the extras by hand"
-        )
-    net = networks[0] if networks else None
+    nets = []
+    for name in filter(None, (net_name, proof_net_name)):
+        networks = [n for n in dc.networks.list(names=[name]) if n.name == name]
+        if len(networks) > 1:
+            # Docker allows duplicate names. Which one belongs to a live attempt cannot be told from
+            # here, and removing the first would leave the retry failing on the rest: touch nothing.
+            logger.warning(
+                "Not reaping scan %s: %d networks are named %r", scan_id, len(networks), name
+            )
+            raise RuntimeError(
+                f"{len(networks)} networks are named {name!r}; refusing to touch any of them. "
+                "Remove the extras by hand"
+            )
+        nets += networks
     # CA volumes are named per attempt, so they are found by this engagement's exact labels.
     volumes = []
     if can_reap:
@@ -398,9 +404,11 @@ def _reap_orphaned_boundary(
             if _owned_by(v.attrs.get("Labels"), {**owner, "recon.role": "gateway-ca-volume"})
         ]
 
-    foreign: list[str] = []
-    if net is not None and not (can_reap and _owned_by(net.attrs.get("Labels"), owner)):
-        foreign.append(f"network {net_name!r}")
+    foreign = [
+        f"network {net.name!r}"
+        for net in nets
+        if not (can_reap and _owned_by(net.attrs.get("Labels"), owner))
+    ]
     containers = []
     if can_reap:
         containers = [
@@ -423,7 +431,7 @@ def _reap_orphaned_boundary(
             "refusing to touch them. Remove them by hand or retry under a new scan id"
         )
 
-    owners_gone = _owners_gone(containers, net, volumes)
+    owners_gone = _owners_gone(containers, nets, volumes)
     if not owners_gone:
         logger.warning(
             "Not reaping scan %s: an owning container has a fresh heartbeat or its liveness "
@@ -446,15 +454,15 @@ def _reap_orphaned_boundary(
         logger.warning("Reaping orphaned CA volume %s for scan %s", v.name, scan_id)
         with contextlib.suppress(docker.errors.NotFound):
             v.remove(force=True)
-    if net is not None:
-        logger.warning("Reaping orphaned sandbox network %s for scan %s", net_name, scan_id)
+    for net in nets:
+        logger.warning("Reaping orphaned sandbox network %s for scan %s", net.name, scan_id)
         try:
             net.remove()
         except docker.errors.NotFound:
             pass
         except docker.errors.APIError as exc:
             raise RuntimeError(
-                f"orphaned network {net_name!r} could not be removed (a container without this "
+                f"orphaned network {net.name!r} could not be removed (a container without this "
                 f"engagement's labels may still be attached): {exc}"
             ) from exc
 
@@ -595,7 +603,11 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClientOptions
 
-    from strix.runtime.docker_client import ReconDockerSandboxClient, _sandbox_ttl_sec
+    from strix.runtime.docker_client import (
+        ProofBrowser,
+        ReconDockerSandboxClient,
+        _sandbox_ttl_sec,
+    )
 
     # Validate gateway_spec_path before creating any Docker resources (fail-closed).
     _gsp = (gateway_spec_path or "").strip()
@@ -657,6 +669,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         "yes",
     )
     capture_token = ""
+    proof_env: dict[str, str] | None = None
     if capture_enabled:
         # The token helper lives with the Recon wrapper's Kubernetes backend,
         # which shares it; this path only runs inside the Recon engine.
@@ -671,6 +684,12 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
                 "RECON_GATEWAY_CAPTURE is enabled but the capture token key is missing; "
                 f"refusing to start the capture-enabled gateway: {exc}"
             ) from exc
+        # A browser proof counts only from a browser the agent cannot drive (Recon #4918), so that
+        # browser gets a container and a network of its own.
+        if os.environ.get("RECON_PROOF_BROWSER", "") == "1":
+            from recon_engine.proof_browser import environment as proof_browser_environment
+
+            proof_env = proof_browser_environment(f"http://{_PROOF_GATEWAY}:{_PROOF_PORT}")
 
     dc = docker.from_env()
     host_isolation.require_isolated_gateway_support(dc)
@@ -683,6 +702,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     report_net_name, report_net_subnet = report_network.settings()
     report_net = report_network.ensure_network(dc, report_net_name, report_net_subnet)
     net_name = "recon-net-" + (scan_id or "default")
+    proof_net_name = "recon-proof-net-" + (scan_id or "default")
     # Volumes have no ID and the daemon resolves them by name, so a name every attempt shares
     # would let a stale handle delete a retry's volume. One name per attempt is the identity.
     ca_name = f"recon-ca-{scan_id or 'default'}-{uuid.uuid4().hex[:8]}"
@@ -702,6 +722,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         scan_id=scan_id,
         engagement_id=engagement_id,
         net_name=net_name,
+        proof_net_name=proof_net_name,
         gw_name=gw_name,
     )
 
@@ -709,6 +730,25 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     internal_net = _create_internal_network(
         dc, net_name, {**boundary_labels, "recon.role": "agent-gateway-network"}, heartbeat_path
     )
+    proof_net: Any | None = None
+    if proof_env is not None:
+        try:
+            proof_net = _create_internal_network(
+                dc,
+                proof_net_name,
+                {**boundary_labels, "recon.role": "proof-gateway-network"},
+                heartbeat_path,
+            )
+        except BaseException:
+            with _Suppress():
+                internal_net.remove()
+            raise
+
+    def _remove_networks() -> None:
+        for net in (internal_net, proof_net):
+            if net is not None:
+                with _Suppress():
+                    net.remove()
 
     expected_ca_labels = {**boundary_labels, "recon.role": "gateway-ca-volume"}
     ca_created = False
@@ -716,8 +756,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         ca_volume = dc.volumes.create(name=ca_name, labels=expected_ca_labels)
         ca_created = True
     except docker.errors.APIError as exc:
-        with _Suppress():
-            internal_net.remove()
+        _remove_networks()
         raise RuntimeError(f"gateway CA volume {ca_name!r} could not be created: {exc}") from exc
     ca_volume.reload()
     if any(
@@ -726,8 +765,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         if ca_created:
             with _Suppress():
                 ca_volume.remove(force=True)
-        with _Suppress():
-            internal_net.remove()
+        _remove_networks()
         raise RuntimeError(
             f"gateway CA volume {ca_name!r} failed ownership checks; refusing to start gateway"
         )
@@ -743,8 +781,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
                 stage_volume.remove(force=True)
         with _Suppress():
             ca_volume.remove(force=True)
-        with _Suppress():
-            internal_net.remove()
+        _remove_networks()
 
     # 2. Gateway container: same recon.* labels as the agent so the independent reaper tears both
     #    down together; the signed spec is mounted read-only.
@@ -780,6 +817,9 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         gateway_env["RECON_CAPTURE_TOKEN"] = capture_token
         gateway_env["RECON_SCAN_ID"] = scan_id or ""
         gateway_env["RECON_CAPTURE_CONTROL_HOST"] = "127.0.0.1"
+    if proof_env is not None:
+        gateway_env["RECON_PROOF_LISTENER"] = "1"
+        gateway_env["RECON_PROOF_LISTEN_NAME"] = _PROOF_GATEWAY
     if stage_for_gateway:
         # The worker's files are closed to every other UID, so the gateway cannot read them in
         # place. Copy them into a per-launch volume owned by the gateway's UID (mode 0400). This
@@ -818,19 +858,26 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             gateway_env["RECON_BROWSER_AUTHORITY_TOKEN_FILE"] = (
                 f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_NAME}"
             )
+    gateway_kwargs: dict[str, Any] = {
+        "name": gw_name,
+        "detach": True,
+        "network": net_name,
+        "labels": labels,
+        "volumes": volumes,
+        "environment": gateway_env,
+        "extra_hosts": gw_extra_hosts or None,
+    }
+    gw = None
     try:
-        gw = dc.containers.run(
-            gw_image,
-            name=gw_name,
-            detach=True,
-            network=net_name,
-            labels=labels,
-            volumes=volumes,
-            environment=gateway_env,
-            extra_hosts=gw_extra_hosts or None,
-        )
+        if proof_net is None:
+            gw = dc.containers.run(gw_image, **gateway_kwargs)
+        else:
+            # On both private networks before it starts: it binds each listener to one of them.
+            gw = dc.containers.create(gw_image, **gateway_kwargs)
+            proof_net.connect(gw, aliases=[_PROOF_GATEWAY])
+            gw.start()
     except BaseException:
-        _cleanup_boundary()
+        _cleanup_boundary(gw)
         raise
 
     # 3. Readiness barrier happens before adding the outbound NIC. This makes
@@ -874,8 +921,10 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     # The gateway is still on the internal network alone: prove it cannot reach the host before
     # the outbound NIC goes on and before the agent exists.
     try:
-        internal_net.reload()
-        host_isolation.check_host_unreachable(gw, internal_net.attrs)
+        for net in (internal_net, proof_net):
+            if net is not None:
+                net.reload()
+                host_isolation.check_host_unreachable(gw, net.attrs)
     except BaseException:
         _cleanup_boundary(gw)
         raise
@@ -926,10 +975,11 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         if Path(_gsp).read_bytes() != _spec_bytes:
             _spec_changed()
         _spec = json.loads(_spec_bytes)
+        _scope = _spec.get("scope") if isinstance(_spec, dict) else None
         browser_policy = browser_scope.policy_json(
-            _spec.get("scope") if isinstance(_spec, dict) else None,
-            f"PROXY {_gateway_name(scan_id)}:{_GATEWAY_PROXY_PORT}",
+            _scope, f"PROXY {_gateway_name(scan_id)}:{_GATEWAY_PROXY_PORT}"
         )
+        proof_policy = browser_scope.policy_json(_scope, f"PROXY {_PROOF_GATEWAY}:{_PROOF_PORT}")
     except BaseException:
         _cleanup_boundary(gw)
         raise
@@ -947,6 +997,8 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     client.recon_gateway_ca_volume = ca_volume
     client.recon_gateway_stage_volume = stage_volume
     client.recon_browser_policy = browser_policy
+    if proof_net is not None and proof_env is not None:
+        client.recon_proof = ProofBrowser(proof_net, proof_env, proof_policy, image)
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = None
     try:
@@ -957,6 +1009,8 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             raise RuntimeError(  # noqa: TRY301  # The enclosing guard cleans up the boundary.
                 f"contained agent for {scan_id!r} did not publish its readiness marker"
             )
+        if proof_net is not None:
+            await asyncio.to_thread(client.start_proof_browser)
     except BaseException:
         if session is not None:
             try:
