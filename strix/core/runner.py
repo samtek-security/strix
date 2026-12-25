@@ -44,6 +44,7 @@ from strix.config.models import (
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import TIERS, AgentCoordinator, BudgetPolicy, parse_child_tier
 from strix.core.execution import (
+    record_rules,
     respawn_subagents,
     run_agent_loop,
 )
@@ -72,6 +73,7 @@ from strix.core.interception import (
 )
 from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
+from strix.core.run_rules import RUN_RULES_KEY, run_rules_from
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
 from strix.core.tiers import (
@@ -626,6 +628,7 @@ async def _run_scan(
     # Checked before the scan log opens or anything runs, so a malformed cap fails the scan
     # with nothing started.
     env_child_tier = parse_child_tier(os.environ.get("STRIX_CHILD_MODEL_TIER"))
+    run_rules = run_rules_from(scan_config)
 
     def report(phase: str) -> None:
         if status_sink is not None:
@@ -1024,6 +1027,7 @@ async def _run_scan(
             strict_tool_schemas=strict_tool_schemas,
             system_prompt_context=root_context,
             instructions_override=root_instructions,
+            run_rules=run_rules,
             supports_images=supports_images,
             finish_tool=root_finish_tool,
             report_tool=report_tool,
@@ -1052,6 +1056,7 @@ async def _run_scan(
             report_tool=report_tool,
             coverage_tools=coverage_tools,
             tier_runs=tier_runs,
+            run_rules=run_rules,
         )
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
@@ -1106,7 +1111,9 @@ async def _run_scan(
             # Recon's check before a subagent may finish; agent_finish refuses while it objects.
             FINISH_PRECHECK_KEY: finish_precheck,
             STOP_DESCENDANTS_ONLY_KEY: stop_descendants_only,
+            RUN_RULES_KEY: run_rules,
         }
+        record_rules(root_id, root_agent, context)
 
         root_session = open_agent_session(root_id, agents_db)
         sessions_to_close.append(root_session)

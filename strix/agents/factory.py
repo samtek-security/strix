@@ -23,6 +23,7 @@ from strix.agents.prompt import render_system_prompt
 from strix.config import load_settings
 from strix.config.tool_call_arguments import describe_malformed_arguments
 from strix.core import interception
+from strix.core.run_rules import with_rules
 from strix.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -962,6 +963,7 @@ def build_strix_agent(
     coverage_tools: bool = True,
     model: str | None = None,
     model_settings: ModelSettings | None = None,
+    run_rules: str | None = None,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -982,6 +984,7 @@ def build_strix_agent(
         model: The model this agent runs on when it is not the run-wide
             one (a tiered child). None leaves the run config's model.
         model_settings: That model's settings, set with ``model``.
+        run_rules: The run's signed rules, put at the end of the system prompt word for word.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -1000,6 +1003,9 @@ def build_strix_agent(
             coverage_tools=coverage_tools,
             root_finish_tool=finish_tool.name,
         )
+    if not instructions.strip():
+        raise RuntimeError(f"Agent {name!r} has an empty system prompt, so it was not started.")
+    instructions = with_rules(instructions, run_rules)
 
     agent_tools = [*_EXTRA_TOOLS, *(extra_tools or [])]
     if interactive:
@@ -1077,6 +1083,7 @@ def make_child_factory(
     report_tool: Tool = create_vulnerability_report,
     coverage_tools: bool = True,
     tier_runs: Mapping[str, TierRun | None] | None = None,
+    run_rules: str | None = None,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
@@ -1109,6 +1116,7 @@ def make_child_factory(
             coverage_tools=coverage_tools,
             model=run.model if run is not None else None,
             model_settings=run.model_settings if run is not None else None,
+            run_rules=run_rules,
         )
 
     return _factory
