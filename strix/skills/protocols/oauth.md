@@ -48,7 +48,7 @@ Extract: `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, su
 ### Redirect URI Manipulation
 
 **Open Redirect Chains**
-- Register or guess permissive redirect patterns: `https://app.com/callback`, path-prefix only, subdomain wildcards
+- Guess permissive redirect patterns: `https://app.com/callback`, path-prefix only, subdomain wildcards
 - Test: append paths, fragments, query injection, `@` tricks, encoded slashes, backslash variants
 
 ```
@@ -62,7 +62,7 @@ com.app://callback  (mobile custom scheme)
 - Trailing slash, case, port, scheme downgrade (`http` vs `https`)
 - Path normalization differentials between IdP validator and consuming app
 - `redirect_uri` parameter pollution (first vs last wins)
-- Wildcard subdomain acceptance: `*.app.com` → register `attacker.app.com` or find dangling subdomain
+- Wildcard subdomain acceptance: `*.app.com` → look for a dangling subdomain; register nothing
 
 ### Authorization Code Issues
 
@@ -144,7 +144,7 @@ Authorization servers must support PKCE, public clients must use it, and confide
 ## Validation
 
 1. Demonstrate stolen authorization code or token via redirect manipulation or Referer leak
-2. Show account takeover or access to victim resources with attacker's OAuth session
+2. Show account takeover or access to the second account's resources with attacker's OAuth session
 3. Prove CSRF: victim completes login into attacker's linked session without consent UI bypass where applicable
 4. Document exact validation gap (redirect binding, PKCE, state, audience)
 5. Provide full authorize → callback → token request chain with before/after evidence

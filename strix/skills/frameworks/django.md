@@ -111,7 +111,7 @@ Jinja2 backend without autoescape: `{{7*7}}`, RCE gadgets if sandbox misconfigur
 - CSRF cookie not set (`CSRF_USE_SESSIONS`, trusted origins misconfiguration)
 - `CSRF_TRUSTED_ORIGINS` too broad
 
-**Test:** Cross-origin POST with victim session cookie; JSON endpoints with session auth.
+**Test:** Cross-origin POST with the session cookie of the run's second account; JSON endpoints with session auth.
 
 ### IDOR and Mass Assignment
 
@@ -176,7 +176,7 @@ Jinja2 backend without autoescape: `{{7*7}}`, RCE gadgets if sandbox misconfigur
 ## Validation
 
 1. Side-by-side requests proving unauthorized access (IDOR, privilege escalation)
-2. CSRF PoC executing state change with victim session (for session-authenticated endpoints)
+2. CSRF PoC executing state change on the run's second account (for session-authenticated endpoints)
 3. SQLi/template injection with deterministic oracle (error, timing, or `7*7` equivalent)
 4. Document view/serializer/permission class where enforcement failed
 5. Show admin or staff capability gained from regular user context if applicable

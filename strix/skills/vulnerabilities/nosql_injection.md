@@ -119,8 +119,9 @@ redis.execute_command(f"SET {user_key} {value}")
 ```
 Inject newline characters (`\r\n`) to inject additional Redis commands (RESP protocol injection):
 ```
-key\r\nSET backdoor attacker_controlled\r\nSET dummy
+zq7\r\nPING\r\n
 ```
+A second reply shows the flaw. Send no command that writes.
 
 ### Elasticsearch Query String Injection
 
@@ -136,7 +137,8 @@ For Painless script injection via `_update`:
 ```json
 {"script": {"source": "ctx._source.role = params.r", "params": {"r": "admin"}}}
 ```
-If the `source` field is user-controlled, inject arbitrary Painless.
+If the `source` field is user-controlled, arbitrary Painless runs. `_update` writes, so send it only for a document
+this run created, and never with `_update_by_query`. Without one, file a lead that was not tested.
 
 ### DynamoDB FilterExpression Injection
 
@@ -172,6 +174,8 @@ POST /db/_find  { "selector": {"role": {"$regex": "^admin"}} }
 ```json
 {"views": {"x": {"map": "function(doc){ emit(doc._id, doc) }"}}}
 ```
+A design document stays, and it runs for everyone who queries the view. Never store one: report that the field
+reaches the view's code as a lead that was not tested.
 
 Also probe `_all_docs?include_docs=true` for unscoped enumeration and check for admin-party misconfigurations (`_users/_all_docs` reachable without auth) before payload work.
 

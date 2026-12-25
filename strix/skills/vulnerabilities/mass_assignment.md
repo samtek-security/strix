@@ -46,6 +46,8 @@ Mass assignment binds client-supplied fields directly into models/DTOs without f
 
 ## Key Vulnerabilities
 
+Test only on the run's own accounts and on objects it created, one field at a time, and set each field back afterwards.
+
 ### Privilege Escalation
 
 - Set role/isAdmin/permissions during signup/profile update
@@ -53,8 +55,8 @@ Mass assignment binds client-supplied fields directly into models/DTOs without f
 
 ### Ownership Takeover
 
-- Change ownerId/accountId/tenantId to seize resources
-- Move objects across users/tenants
+- Change ownerId/accountId/tenantId of an object the run created, from one of its accounts to the other
+- Move such an object between the run's own users/tenants
 
 ### Feature Gate Bypass
 
@@ -104,7 +106,7 @@ Mass assignment binds client-supplied fields directly into models/DTOs without f
 ### Batch Paths
 
 - Per-item checks skipped in bulk operations
-- Insert a single malicious object within a large batch
+- Put the forbidden field in one object of a small batch of the run's own
 
 ### Race and Reorder
 

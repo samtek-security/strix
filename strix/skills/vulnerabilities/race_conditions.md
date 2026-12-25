@@ -50,6 +50,9 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 
 ## Key Vulnerabilities
 
+Race only on the run's own accounts, objects, balances and coupons. Leave alone any stock, seat or coupon a customer's
+user needs, stop at the first extra success, and undo it.
+
 ### Request Synchronization
 
 - HTTP/2 multiplexing for tight concurrency; send many requests on warmed connections
@@ -128,8 +131,8 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 ## Chaining Attacks
 
 - Race + Business logic: violate invariants (double-refund, limit slicing)
-- Race + IDOR: modify or read others' resources before ownership checks complete
-- Race + CSRF: trigger parallel actions from a victim to amplify effects
+- Race + IDOR: modify or read the second account's resources before ownership checks complete
+- Race + CSRF: trigger parallel actions from the second account, as the victim, to amplify effects
 - Race + Caching: stale caches re-serve privileged states after concurrent changes
 
 ## Testing Methodology
