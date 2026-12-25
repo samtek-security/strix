@@ -7,6 +7,16 @@ description: Weak password detection, credential stuffing, and brute-force testi
 
 Weak or default credentials remain one of the most prevalent and high-impact vulnerabilities. This skill covers systematic detection of weak passwords through dictionary attacks, credential stuffing, system-generated password prediction, and brute-force tooling.
 
+## Limits on every run, signed rule or not
+
+Never run a password list, a breach-derived wordlist or a generated wordlist against a real
+account. Never add delay, rotate through a proxy, split a guess across requests, or otherwise
+adapt to get past a rate limit, a CAPTCHA or a lockout. Try at most a few passwords (2-3) per
+account, and only where the signed Rules of Engagement name password guessing or default/weak
+credential testing. Without that signed allowance, do not guess at all: report the account as a
+lead, not tested, with the reason. Every technique below is bounded by this, whether or not a
+denial-of-service or lockout rule is also signed.
+
 ## Attack Surface
 
 - Login portals (web, API, mobile, SSH, FTP, Telnet, RDP)
@@ -83,31 +93,34 @@ NIST SP 800-63B-4 recommends allowing a maximum of at least 64 characters and re
 
 ### Brute-Force Vulnerabilities
 
-- No rate limiting on login attempts
-- Absent or ineffective account lockout (client-side only, easily bypassed)
-- IP-based blocking without session/user correlation (rotate IPs via proxy)
+- No rate limiting on login attempts: a finding to report, not an invitation to send more
+- Absent or ineffective account lockout (client-side only, easily bypassed): report it; do not
+  prove it by bursting attempts past the per-account limit above
+- IP-based blocking without session/user correlation: a finding to report, never a reason to
+  rotate through a proxy
 - CAPTCHA bypassable or only triggered after excessive attempts
 - Parallel login attempts not tracked (race conditions on attempt counters)
 - Verbose error messages revealing valid usernames
 
 ## Advanced Techniques
 
+Everything in this section is still bounded by the per-account limit and the signed allowance
+above. Where a technique needs more than a few tries against a real account to carry out at all
+(a wordlist run, credential stuffing against breach data, password spraying across many users),
+it is out of scope without that signed allowance; report the surface as a lead instead.
+
 ### Targeted Password Lists
 
-- Generate custom wordlists from:
-  - Company name, product names, and domain components
-  - Geographic location, industry terms
-  - Season + year patterns: `Summer2025!`, `Winter2026@`
-  - Keyboard walks and leet speak variations
-  - Previously breached passwords for the target domain
-- Scrape the target site to build a content-derived wordlist (e.g. a small custom Python crawler that harvests unique words)
+Under the signed allowance only, and never past the per-account limit: the few passwords tried
+can come from vendor defaults or company-name patterns. Do not generate or download a wordlist,
+and do not scrape the site to build one; a list is for an exhaustive run, which this skill does
+not authorize by default.
 
 ### Credential Stuffing Workflows
 
-- Use breach databases filtered by target domain or related domains
-- Test email:password pairs where email matches target domain
-- Test username:password pairs with common username derivations
-- Validate successful logins without triggering MFA by checking session endpoints
+Credential stuffing needs many password attempts (and often many accounts) to show anything; it
+is almost never inside the signed per-account limit. Report the exposure (reused passwords,
+missing breach checks) as a lead and name why it was not run, rather than testing it.
 
 ### Multi-Step Authentication Bypass
 
@@ -118,46 +131,57 @@ NIST SP 800-63B-4 recommends allowing a maximum of at least 64 characters and re
 
 ### API and Mobile-Specific
 
-- GraphQL login mutations: batch brute-force via array inputs
-- Mobile APIs often lack rate limiting compared to web frontends
-- JWT password grant flows: brute-force against `/token` endpoint
-- OAuth2 password grant: test `grant_type=password` with weak credentials
+- GraphQL login mutations: a batched array input still counts every credential it carries against
+  the per-account limit; never use batching to get more tries past that limit or a rate limit
+- A mobile API that lacks the web frontend's rate limiting is a finding to report, not a wider
+  allowance for this skill's own limit
+- JWT password grant and OAuth2 `grant_type=password`: the same few tries, same signed allowance
 
 ### Service-Level Brute-Force
 
-- HTTP login endpoints: `ffuf` or custom scripts (see Tooling)
-- SSH/FTP/SMB/Telnet and other services: `nmap` NSE `*-brute` scripts, e.g. `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt target.com`
-- Databases (MySQL, PostgreSQL, MongoDB, Redis): weak/default credentials via the matching NSE brute script (`mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`) or a custom client script
-- Any protocol lacking a ready script: custom Python
+The tools below are built to run exhaustively; nothing here lifts the per-account limit. Each
+named service needs the signed allowance before even a few tries against it:
+
+- HTTP login endpoints: `ffuf` or custom scripts (see Tooling), capped at a few requests
+- SSH/FTP/SMB/Telnet and other services: an NSE `*-brute` script only with its `userdb`/`passdb`
+  trimmed to a handful of entries, never the script's defaults
+- Databases (MySQL, PostgreSQL, MongoDB, Redis): the matching NSE brute script
+  (`mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`), same limit
+- Any protocol lacking a ready script: custom Python, same limit
 
 ## Tooling
 
 ### ffuf (primary for web logins)
 
-- Login brute-force with multiple users and passwords:
-  `ffuf -w users.txt:USER -w passwords.txt:PASS -u https://target.com/login -X POST -d "username=USER&password=PASS" -fr "Invalid"`
+- Under the signed allowance, a handful of users and passwords at the signed rate, never
+  unbounded: `ffuf -w users.txt:USER -w passwords.txt:PASS -u https://target.com/login -X POST -d
+  "username=USER&password=PASS" -fr "Invalid" -rate <signed rate>`, with `users.txt` and
+  `passwords.txt` each holding only as many entries as the per-account limit allows
 - JSON body / custom headers via `-H` and a JSON `-d` payload
 - Filter by response size, status code, or regex to identify successes
+- A 429, a lockout message, or a ban stops the run; it is the finding, not something to adapt
+  the delay or the rate around
 
 ### nmap NSE (service brute-force)
 
-- `*-brute` scripts cover many non-HTTP services:
+- `*-brute` scripts cover many non-HTTP services, but run them only with `userdb`/`passdb`
+  trimmed to the per-account limit:
   `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt target.com`
 - Available scripts include `ssh-brute`, `ftp-brute`, `smb-brute`, `telnet-brute`, `mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`, `http-brute`, `http-form-brute`.
 
 ### Custom Python Scripts
 
-- Use `requests` with threading for high-speed API brute-force
-- Implement jitter and proxy rotation to evade rate limiting
-- Parse CSRF tokens dynamically between requests
+- `requests`, one attempt at a time, at the signed rate
+- Never jitter, delay-adapt or rotate through a proxy to get past a rate limit or a lockout; a
+  limit reached is the finding
+- Parse CSRF tokens dynamically between requests where the form needs one
 
 ### Wordlists
 
-No password wordlists ship in the sandbox by default — download what you need into `/home/pentester/tools/wordlists` at runtime:
-- Common passwords (e.g. `rockyou.txt`) from its upstream source
-- SecLists `Passwords/` and `Passwords/Default-Credentials/` (vendor defaults) from https://github.com/danielmiessler/SecLists
-- Custom lists from target-specific scraping
-- Breach compilation subsets filtered by target relevance
+Only under the signed allowance, and only as many entries as the per-account limit: no password
+wordlist ships in the sandbox by default, and none should be downloaded for a run that does not
+have the allowance. Where it is signed, trim to a handful of the most likely candidates (vendor
+defaults, company-name patterns) rather than fetching or scraping a full list.
 
 ## Validation
 
@@ -174,7 +198,7 @@ No password wordlists ship in the sandbox by default — download what you need 
 - Temporary lockouts that resolve quickly (distinguish from permanent bans)
 - Different error messages that don't actually indicate valid username enumeration
 - CAPTCHA or WAF blocking that appears as a failed login
-- Rate limiting that returns 429 instead of 401 (adjust timing)
+- Rate limiting that returns 429 instead of 401: read it as the limit, not as a signal to retry at a different rate
 
 ## Impact
 
@@ -186,17 +210,21 @@ No password wordlists ship in the sandbox by default — download what you need 
 
 ## Pro Tips
 
-1. Always start with default credentials and vendor-specific lists before broad brute-force
-2. Enumerate usernames first; password brute-force without valid users is inefficient
-3. Use small, targeted wordlists before massive lists like rockyou.txt
-4. Monitor for rate limiting and adapt delays; aggressive brute-force causes IP bans and alerts
-5. Test for password spraying (one password, many users) before targeted brute-force
+1. Within the signed allowance and the per-account limit, try default credentials and
+   vendor-specific guesses before anything more targeted
+2. Enumerate usernames first; a password guess against an unconfirmed username spends tries from
+   the same small budget for nothing
+3. Without the signed allowance for a wordlist run (massive or small), stop at reporting the
+   policy and report the account as not tested
+4. A 429, a lockout message or a ban is the limit, found; stop and report it, never adapt the
+   delay or the rate to get past it
+5. Password spraying needs many accounts to mean anything, which is outside the per-account
+   limit without a signed allowance that says so; report the exposure instead of running it
 6. Check for concurrent session limits; successful logins may kick out legitimate users
-7. GraphQL batching can test multiple credentials in a single request, bypassing per-request limits
-8. Document the password policy and recommend minimum standards (length appropriate to single-factor/MFA use, breach checking, and resistance to online guessing)
-9. For web logins prefer `ffuf`; for other services use `nmap` NSE `*-brute` scripts or custom scripts with equivalent logic
-10. Combine with MFA testing: weak passwords plus missing MFA is a critical finding
+7. Document the password policy and recommend minimum standards (length appropriate to single-factor/MFA use, breach checking, and resistance to online guessing)
+8. For web logins prefer `ffuf`; for other services use `nmap` NSE `*-brute` scripts or custom scripts with equivalent logic, all at the per-account limit
+9. Combine with MFA testing: weak passwords plus missing MFA is a critical finding
 
 ## Summary
 
-Weak password detection requires systematic enumeration of authentication surfaces, intelligent wordlist selection, and careful brute-force execution. The highest impact often comes from default credentials, password spraying, and credential stuffing rather than exhaustive brute-force. Always validate findings with confirmed logins and assess the full scope of account compromise.
+Weak password detection requires systematic enumeration of authentication surfaces, but only a few tries per account, and only under the signed allowance for password guessing or default-credential testing. Without that allowance, report the surface as a lead and move on; the highest-impact findings are usually a policy gap or an exposed default credential, not an exhaustive run. Always validate a finding with a confirmed login and assess the full scope of account compromise.
