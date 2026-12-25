@@ -19,14 +19,16 @@ from strix.tools.load_skill.tool import load_skill
 @pytest.fixture(autouse=True)
 def _host_dir(tmp_path: Path) -> Iterator[None]:
     """A host's own directory: one new skill, and one that replaces a packaged skill."""
-    before = list(skills_mod._EXTRA_SKILL_DIRS)
     for name in ("custom/widget", "vulnerabilities/rce"):
         path = tmp_path / f"{name}.md"
         path.parent.mkdir()
         path.write_text(f"---\nname: {path.stem}\n---\nhost body\n", encoding="utf-8")
-    register_skill_dir(tmp_path)
-    yield
-    skills_mod._EXTRA_SKILL_DIRS[:] = before
+    before = list(skills_mod._EXTRA_SKILL_DIRS)
+    try:
+        register_skill_dir(tmp_path)
+        yield
+    finally:
+        skills_mod._EXTRA_SKILL_DIRS[:] = before
 
 
 def _all_skills() -> list[str]:
