@@ -164,8 +164,8 @@ pop graphic-context
 - Report a writable `/proc/sys/kernel/core_pattern` or host mount from its permissions (`test -w`); never write to it
 
 **Kubernetes**
-- Steal service account token from `/var/run/secrets/kubernetes.io/serviceaccount`
-- Query API for pods/secrets; enumerate RBAC
+- Show that the service account token can be read, not its value: `test -r /var/run/secrets/kubernetes.io/serviceaccount/token`
+- `kubectl auth can-i --list` shows what it allows; read no secret
 - Talk to kubelet on 10250/10255; an exec only with one command that reads
 - Escalation via privileged pods, hostPath mounts, or daemonsets: show it with `kubectl auth can-i`, create none
 

@@ -51,7 +51,7 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 - `http%09://evil.com`, `http%0A://evil.com`, `trusted.com%09evil.com`
 
 **Fragment and Query**
-- `trusted.com#@evil.com`, `trusted.com?//@evil.com`, `?next=//evil.com#@trusted.com`
+- `trusted.com#@evil.com`, `trusted.com?//@evil.com`, `?next=//evil.com%23@trusted.com` (a plain `#` never reaches the server)
 
 **Unicode and IDNA**
 - Punycode/IDN: `truѕted.com` (Cyrillic), `trusted.com。evil.com` (full-width dot), trailing dot
@@ -112,7 +112,7 @@ exist, so no code and no person reaches it.
 
 1. Set redirect_uri to `https://trusted.example/out?url=https://zq7.invalid/cb`
 2. The IdP sends the code to trusted.example, which redirects to `zq7.invalid`
-3. The `Location` header with the code is the proof. Do not exchange it
+3. The `Location` header with the code is the proof. Do not exchange it, and mask the code in the finding
 
 ### Phishing Flow
 

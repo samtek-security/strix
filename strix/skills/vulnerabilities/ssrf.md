@@ -37,27 +37,28 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ### AWS
 
-- IMDSv1: `http://169.254.169.254/latest/meta-data/` → `/iam/security-credentials/{role}`, `/user-data`
-- IMDSv2: requires token via PUT `/latest/api/token` with header `X-aws-ec2-metadata-token-ttl-seconds`, then include `X-aws-ec2-metadata-token` on subsequent GETs
+- IMDSv1: `http://169.254.169.254/latest/meta-data/instance-id` proves the access. `/iam/security-credentials/` lists the role
+  name: stop there, since the address below it returns live keys
+- IMDSv2: requires a session token, which opens nothing else, via PUT `/latest/api/token` with header `X-aws-ec2-metadata-token-ttl-seconds`, then include `X-aws-ec2-metadata-token` on subsequent GETs
 - If sink cannot set headers or methods, seek intermediaries that can
-- ECS/EKS task credentials: `http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+- ECS tasks: `http://169.254.170.2/v2/metadata` names the task. Never ask the credentials address on the same host
 
 ### GCP
 
 - Endpoint: `http://metadata.google.internal/computeMetadata/v1/`
 - Required header: `Metadata-Flavor: Google`
-- Target: `/instance/service-accounts/default/token`
+- Target: `/instance/id`, then `/instance/service-accounts/default/email` for the account name. Never ask for its token
 
 ### Azure
 
-- Endpoint: `http://169.254.169.254/metadata/instance?api-version=2021-02-01`
+- Endpoint: `http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text`. The whole `/metadata/instance` answer can hold user data
 - Required header: `Metadata: true`
-- MSI OAuth: `/metadata/identity/oauth2/token`
+- A managed identity has its token address on the same host. Never ask it
 
 ### Kubernetes
 
 - Kubelet: 10250 (authenticated) and 10255 (deprecated read-only)
-- Probe `/pods`, `/metrics`, exec/attach endpoints
+- Probe `/healthz` and `/metrics`; from `/pods` report a count and one name, no environment value. Never call exec or attach: they run in a live container
 - API server: `https://kubernetes.default.svc/`
 - Authorization often needs service account token; SSRF that propagates headers/cookies may reuse them
 - Service discovery: attempt cluster DNS names (`svc.cluster.local`) and default services (kube-dns, metrics-server)
@@ -80,7 +81,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 - Use to craft multi-line payloads that read, such as Redis `INFO` or FastCGI `FCGI_GET_VALUES`. Never send a command that writes
 
 **File and Wrappers**
-- `file:///etc/passwd`, `file:///proc/self/environ` when libraries allow file handlers
+- `file:///etc/passwd`, `file:///proc/version` when libraries allow file handlers
 - `jar:`, `netdoc:`, `smb://` and language-specific wrappers (`php://`, `expect://`) where enabled
 
 ### Address Variants
@@ -91,7 +92,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ### URL Confusion
 
-- Userinfo and fragments: `http://internal@attacker/` or `http://attacker#@internal/`
+- Userinfo and fragments: `http://internal@attacker/` or `http://attacker#@internal/` (inside a parameter send `#` as `%23`)
 - Scheme-less/relative forms the server might complete internally: `//169.254.169.254/`
 - Trailing dots and mixed case: `internal.` vs `INTERNAL`, Unicode dot lookalikes
 
@@ -132,9 +133,9 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ## Chaining Attacks
 
-- SSRF → Metadata creds → cloud API access (list buckets, read secrets)
+- SSRF → metadata → the role or account name. Report what it would allow, and fetch no credentials
 - SSRF → Redis/FCGI/Docker → file write/command execution: show the reach by reading; start no container, job or shell
-- SSRF → Kubelet/API → pod list/logs → token/secret discovery → lateral movement
+- SSRF → Kubelet/API → pod list. Report the count and one name, and fetch no token or secret
 
 ## Testing Methodology
 
@@ -151,7 +152,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 1. Prove an outbound server-initiated request occurred (internal-only response differences)
 2. Show access to non-public resources (metadata, internal admin, service ports) from the vulnerable service
-3. Where possible, demonstrate minimal-impact credential access (short-lived token) or a harmless internal data read
+3. Show the role or account name and what it may do, or a harmless internal data read. Fetch no token
 4. Confirm reproducibility and document request parameters that control scheme/host/headers/method and redirect behavior
 
 ## False Positives
@@ -178,7 +179,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 5. Metadata endpoints require headers/methods; verify if your sink can set them or if intermediaries add them
 6. Use tiny payloads and tight timeouts to map ports with minimal noise
 7. When responses are masked, diff length/ETag/status and TLS error classes to infer reachability
-8. Chain quickly to durable impact (short-lived tokens, harmless internal reads) and stop there
+8. Stop at a harmless internal read or the role's name, and state the impact from there
 
 ## Summary
 

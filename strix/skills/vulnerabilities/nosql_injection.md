@@ -106,9 +106,8 @@ not read another person's password, token or key.
 If `$where` is enabled, inject server-side JavaScript. Inspect `security.javascriptEnabled` / `--noscripting`, managed-service restrictions, and the installed engine version. Verify operator availability, defaults, and supported functions against that build's documentation or controlled probes; deprecation alone does not mean execution is disabled ([MongoDB documentation](https://www.mongodb.com/docs/manual/reference/operator/query/where/)):
 ```json
 {"$where": "function(){return this.role == 'admin'}"}                          // direct filter — returns matching documents
-{"$where": "function(){return this.username == 'admin' && sleep(2000)}"}       // timing oracle only — sleep() returns undefined (falsy), so no documents are returned; observe latency
 ```
-`sleep()` is available in older MongoDB for blind extraction via response-time differential.
+Compare a true with a false condition. Send no `sleep()`: it runs once for each document and blocks the server.
 
 ### `$function` and `$accumulator` (MongoDB 4.4+)
 
@@ -265,7 +264,7 @@ Only on a request that reads, as above.
 4. **Attempt operator injection** — `$eq`, then `$ne`, `$gt`, `$regex`, on a search or lookup that only reads
 5. **Confirm boolean oracle** — response, status, redirect differs between true/false predicates
 6. **Show blind extraction** — a few characters by `$regex`, from a record this run created
-7. **Test `$where`** — if older MongoDB version detected, attempt JavaScript sleep-based timing
+7. **Test `$where`** — only on a request that reads, compare a true with a false condition
 8. **Probe aggregation endpoints** — inject operators into `filter`/`match`/`sort` fields
 9. **Test non-MongoDB stores** — Elasticsearch `query_string`, Redis command construction, DynamoDB PartiQL, CouchDB Mango selectors, Neo4j Cypher concatenation, Cassandra CQL
 10. **Test GraphQL resolvers** — submit operator objects via variables on an input type of a query, never of a mutation, that reaches a NoSQL filter; use `__schema` introspection to enumerate candidates
@@ -276,7 +275,7 @@ Only on a request that reads, as above.
 2. Read a few characters of a known value from a record this run created via `$regex`
 3. Show at least two distinct operator payloads working to rule out coincidence
 4. Provide before/after: the plain request and the one with the operator, with both answers
-5. For `$where`: show timing differential with/without `sleep()`
+5. For `$where`: show that a true and a false condition give different results
 
 ## False Positives
 

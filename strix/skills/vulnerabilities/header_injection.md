@@ -59,7 +59,7 @@ Header injection turns user input into protocol-level control: response splittin
 - `Server`, `Via`, `X-Powered-By`, `X-AspNet-Version`, `X-Served-By`, `CF-Ray`, `X-Amzn-RequestId` reveal the stack
 - `Vary`, `Age`, `X-Cache`, `CF-Cache-Status` reveal caching layer and key composition
 - Same payload over HTTP/1.1 vs HTTP/2 vs chunked — diff status, headers, body length to map parsing differences
-- Compare `Host` and `X-Forwarded-Host` precedence: send both with different values and observe which wins in redirects, links, log entries
+- Compare `Host` and `X-Forwarded-Host` precedence: leave `Host` as it is, send a different `X-Forwarded-Host`, and observe which wins in redirects, links, log entries
 
 ## Key Vulnerabilities
 
@@ -215,7 +215,7 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 
 ## Pro Tips
 
-1. The fastest win is usually Host / `X-Forwarded-Host` in a password-reset or OAuth flow of the run's own account — try first, costs one request
+1. The fastest win is usually `X-Forwarded-Host` in a password-reset or OAuth flow of the run's own account — try first, costs one request
 2. For cache poisoning, find the *unkeyed* input first (header that influences body but not cache key); the rest follows
 3. `X-HTTP-Method-Override` is high-yield against backends that route on it before checking method-based auth — most useful from server-side / non-browser callers (it triggers CORS preflight in a browser, so not a CSRF primitive)
 4. If a header test exposes message-boundary disagreement, switch to the dedicated request-smuggling workflow and identify the proxy → backend pair

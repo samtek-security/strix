@@ -61,10 +61,14 @@ any other object, show the edge with a tool that reads, and stop. Never relay or
 
 ### Kerberos Roasting
 
+Crack only when the signed rules name it: the result is a real person's or service's password. Otherwise the SPN, the RC4
+ticket type and the age of the password are the finding. Keep the hash and the password out of it.
+
 **Kerberoasting** — any authenticated user can request a service ticket (RC4/`$krb5tgs$23$`) for any account with an SPN and crack it offline. Human-set service-account passwords are the target; machine accounts are usually uncrackable.
 ```
+GetUserSPNs.py -dc-ip <DC_IP> <DOMAIN>/<USER>:<PASS>   # lists account, SPN and password age, asks for no ticket
+# Only when the signed rules name cracking, since each of these saves a hash:
 nxc ldap <DC> -u <USER> -p <PASS> --kerberoasting kerb.txt
-# or impacket
 GetUserSPNs.py -request -dc-ip <DC_IP> <DOMAIN>/<USER>:<PASS> -outputfile kerb.txt
 hashcat -m 13100 kerb.txt wordlist.txt
 ```
@@ -164,7 +168,7 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 
 1. **Foothold check** — Confirm creds work (`nxc ldap/smb`) and note privileges; note `MachineAccountQuota` and password policy.
 2. **BloodHound first** — Collect + graph before manual work; mark the foothold principal as owned and read the DA paths.
-3. **Low-noise credential harvest** — AS-REP roast (no auth), Kerberoast, readable LAPS/gMSA, GPP passwords in SYSVOL.
+3. **Exposed credentials** — list accounts open to AS-REP roasting or with an SPN, and who may read LAPS, gMSA or GPP passwords. Read no password.
 4. **AD CS sweep** — `certipy find -vulnerable`; it is often the shortest path and independent of the BloodHound graph.
 5. **DACL edges** — Walk each BloodHound edge from owned → high value; show the right with a tool that reads; reset nothing, add nothing.
 6. **Delegation** — Enumerate unconstrained/constrained/RBCD; say where coercion would complete the chain.
@@ -174,7 +178,7 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 ## Validation
 
 1. Show the exact misconfiguration (SPN, `userAccountControl` flag, template flags, ACE, missing patch) with the enumerating tool's raw output.
-2. Demonstrate the privilege gained — a cracked service-account password, a certificate issued for the run's own second account, or the access entry that gives the DCSync right.
+2. Demonstrate the privilege gained — an RC4 ticket for an SPN whose password is old, a certificate issued for the run's own second account, or the access entry that gives the DCSync right.
 3. Provide the full chain: owned principal → edge/misconfig → escalation step → resulting access, with commands and evidence at each hop.
 4. Tie the impact to a concrete identity (e.g. "user `svc-sql` → Domain Admins") rather than a generic "AD is misconfigured".
 5. For coercion/relay, show the missing signing/EPA and the reachable method; relay nothing.

@@ -103,8 +103,8 @@ JWT/OIDC failures often enable token forgery, token confusion, cross-service acc
 
 ## Chaining Attacks
 
-- XSS → token theft → replay across services with weak audience checks
-- SSRF → fetch private JWKS → sign tokens accepted by internal services
+- XSS → the token of the run's own session → replay across services with weak audience checks
+- SSRF → an internal key endpoint that answers: show that it can be reached, and fetch no private key
 - Host poisoning → OIDC redirect_uri poisoning, with `X-Forwarded-Host: zq7.invalid` and the run's own sign-in: the redirect with its code is the proof
 - IDOR in sessions/impersonation endpoints → mint a token for the run's second account
 

@@ -114,10 +114,10 @@ nslookup kubernetes.default
 
 **Test:**
 ```
-kubectl get secrets --all-namespaces -o json | jq '.items[].metadata.name'
-kubectl get secret <name> -o json | jq '.data | map_values(@base64d)'
-env | grep -iE 'password|key|token|secret|credential'
-cat /var/run/secrets/kubernetes.io/serviceaccount/token
+kubectl auth can-i get secrets --all-namespaces
+kubectl get secrets -n <namespace>   # name, type and count; no value. Never add -o
+awk 'BEGIN{for (name in ENVIRON) print name}' | grep -iE 'password|key|token|secret|credential'   # names only
+test -r /var/run/secrets/kubernetes.io/serviceaccount/token && echo readable
 ```
 
 ### Workload Misconfigurations
@@ -177,15 +177,15 @@ kubectl get pods -o json | jq '.items[].spec.containers[].image' | grep ':latest
 4. **Probe APIs** - Test API server, kubelet, etcd, and dashboard reachability from your context
 5. **Inspect workloads** - Check securityContext, hostPID/hostNetwork, volume mounts, and image tags
 6. **Test network reach** - From compromised pod, probe other pods, services, metadata endpoints, and external hosts
-7. **Extract secrets** - Enumerate secrets, env vars, mounted tokens, and Helm release values
+7. **Find exposed secrets** - List the names of secrets, env vars, mounted tokens and Helm releases; read no value
 8. **Escalate on paper** - SA token + permissive RBAC -> privileged pod -> node access -> cluster-admin: show each right with `kubectl auth can-i`, create no pod, role or binding
 9. **Benchmark** - Run `kube-bench` for CIS compliance, `kubesec` for workload hardening scores, `trivy` for image CVEs
 
 ## Validation
 
-1. Prove access to resources beyond intended scope (cross-namespace secret read, one command that reads in another team's pod)
+1. Prove access to resources beyond intended scope (the names of another namespace's secrets, one command that reads in another team's pod)
 2. Show the privilege escalation path, right by right, from initial access to elevated permissions (SA token -> cluster-admin)
-3. Show actual credential extraction (token, kubeconfig) and verify it grants claimed access level
+3. For an exposed credential, show the account name and what it may do (`kubectl auth can-i --list`). Fetch no token
 4. For container escapes, demonstrate host filesystem read or host process visibility without destructive actions
 5. Confirm NetworkPolicy gaps by showing successful cross-namespace or metadata endpoint connections
 

@@ -120,9 +120,9 @@ aws iam simulate-principal-policy --policy-source-arn <arn> --action-names iam:C
 **IMDSv1 (no token required)**
 ```
 curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
-curl http://169.254.169.254/latest/meta-data/iam/security-credentials/<role-name>
-curl http://169.254.169.254/latest/user-data
+curl http://169.254.169.254/latest/meta-data/instance-id
 ```
+The first names the role. Stop there: the address below it returns live keys, and the user data often holds secrets.
 
 **IMDSv2 bypass contexts**
 - SSRF with header injection if server forwards `X-aws-ec2-metadata-token`
@@ -175,14 +175,14 @@ curl http://169.254.169.254/latest/user-data
 2. **Identify principal** — `get-caller-identity`, map effective permissions
 3. **Enumerate resources** — S3, EC2, IAM, Lambda within policy bounds
 4. **Escalation paths** — Run escalation checklist against attached policies
-5. **Data exposure** — Public buckets, snapshots, secrets, user-data scripts
+5. **Data exposure** — Public buckets and snapshots; name secrets and user-data scripts, do not read them
 6. **Persistence** — Say which permission would allow it; create no key, role or trigger
 
 ## Validation
 
 1. Demonstrate unauthorized read of S3 objects or snapshots with evidence (object keys, ETags); a write only of one new object of the run's own, then deleted
 2. Show IAM escalation from low-priv to higher-priv with the policy, the simulator's answer and the API calls it would take
-3. Prove metadata credential theft path (SSRF or IMDS) with redacted temporary credentials scope
+3. Prove metadata access (SSRF or IMDS) with the instance id and the role's name. Name what the role allows only where the run may read its policy. Fetch no credentials
 4. Document resource ARN, policy statement, and misconfiguration root cause
 5. Confirm fix would block the specific principal/action/resource combination
 

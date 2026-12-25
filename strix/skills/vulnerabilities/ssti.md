@@ -63,6 +63,8 @@ The classic differential probe — most engines evaluate exactly one of these, i
 
 For Thymeleaf specifically, the `*{...}` selection-expression form also evaluates but only inside a `th:object` scope; `${...}` is the universal probe.
 
+In a query string send `%` as `%25`, `#` as `%23`, `+` as `%2B` and `&` as `%26`. Otherwise the engine gets another text, and a real flaw looks safe.
+
 Secondary signals: error message text (engine name in stack trace), comment-syntax differential (`{# #}` Jinja vs `<%# %>` ERB vs `{* *}` Smarty), filter syntax (`|` vs `:` vs space).
 
 ### Blind Probes
@@ -216,9 +218,9 @@ Handlebars itself is harder (default helpers are restricted), but custom helpers
 
 ## Post-Exploitation
 
-- Environment dump (`env`, `os.environ`, `System.getenv`) — credentials, cloud metadata tokens, internal URLs
-- Cloud metadata fetch (`http://169.254.169.254/latest/meta-data/`, `http://metadata.google.internal/`) — IAM tokens
-- Read filesystem secrets (`.env`, `.aws/credentials`, `~/.ssh/`, `/proc/self/environ`)
+- Environment (`env`, `os.environ`, `System.getenv`): list the names, never the values
+- Cloud metadata (`http://169.254.169.254/latest/meta-data/`, `http://metadata.google.internal/`): an instance id or the role name, never a token
+- Secret files (`.env`, `.aws/credentials`, `~/.ssh/`): show that they can be read (`test -r`), never what is in them
 - Lateral via internal HTTP — service mesh endpoints reachable from the rendering host
 - Persistence: never. Name the place that could be written, and leave it as it is
 
