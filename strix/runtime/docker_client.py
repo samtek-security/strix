@@ -942,6 +942,9 @@ class StrixDockerSandboxClient(DockerSandboxClient):
                 proof.replaced_refusals += await asyncio.wait_for(
                     asyncio.to_thread(_refusal_record, old), timeout=5
                 )
+            except asyncio.CancelledError:
+                proof.ready = True  # its record is still there, and unread
+                raise
             except Exception as exc:  # noqa: BLE001 - the old browser still has to go
                 logger.warning(
                     "the replaced proof browser's refusals are lost: %s", type(exc).__name__
