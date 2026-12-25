@@ -60,7 +60,7 @@ def _start(
     *,
     capture: str = "1",
     switch: str = "1",
-    listeners: tuple[int, bytes | None] = (0, b"10.1.0.2 10.2.0.2\n"),
+    listeners: tuple[int, bytes | None] = (0, b"10.1.0.2:8888 10.2.0.2:8911\n"),
 ) -> tuple[MagicMock, list[str], list[Any]]:
     """The backend up to the agent, on a fake daemon: the daemon, the events, the agent's client."""
     for name, body in (
@@ -206,10 +206,11 @@ def test_nothing_changes_until_it_is_switched_on_beside_capture(
         (1, None),  # an older image writes no report
         (0, b""),
         (0, None),
-        (0, b"10.2.0.2 10.1.0.2\n"),  # the agent reaches the proof listener
-        (0, b"10.1.0.2 10.1.0.2\n"),
-        (0, b"10.1.0.2\n"),
-        (0, b"10.1.0.3 10.2.0.2\n"),  # left by another gateway
+        (0, b"10.2.0.2:8888 10.1.0.2:8911\n"),  # the agent reaches the proof listener
+        (0, b"10.1.0.2:8888 10.1.0.2:8911\n"),
+        (0, b"10.1.0.2:8888\n"),
+        (0, b"10.1.0.3:8888 10.2.0.2:8911\n"),  # left by another gateway
+        (0, b"10.1.0.2:8888 10.2.0.2:8912\n"),
     ],
 )
 def test_no_agent_starts_unless_the_gateway_reports_the_proof_listener_apart(
@@ -220,6 +221,16 @@ def test_no_agent_starts_unless_the_gateway_reports_the_proof_listener_apart(
         _run(tmp_path)
     assert not clients
     assert {"remove gateway", f"remove {AGENT_NET}", f"remove {PROOF_NET}"} <= set(events)
+
+
+def test_no_agent_starts_when_the_daemon_names_no_address_on_the_proof_network(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    dc, _events, clients = _start(monkeypatch, tmp_path)
+    del dc.containers.create.return_value.attrs["NetworkSettings"]["Networks"][PROOF_NET]
+    with pytest.raises(RuntimeError, match="gateway image built from the same release"):
+        _run(tmp_path)
+    assert not clients
 
 
 def test_a_gateway_that_cannot_join_the_proof_network_never_starts(

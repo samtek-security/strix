@@ -573,7 +573,10 @@ def _require_proof_listener(gw: Any, internal_net: Any, proof_net: Any) -> None:
     the agent's proxy where only the proof browser does, and still turn ready."""
     gw.reload()
     joined = gw.attrs["NetworkSettings"]["Networks"]
-    expected = [joined[net.name]["IPAddress"] for net in (internal_net, proof_net)]
+    expected = [
+        f"{(joined.get(net.name) or {}).get('IPAddress')}:{port}"
+        for net, port in ((internal_net, _GATEWAY_PROXY_PORT), (proof_net, _PROOF_PORT))
+    ]
     code, report = gw.exec_run(["cat", _PROOF_LISTENER_REPORT])
     if code != 0 or (report or b"").decode("ascii", "replace").split() != expected:
         raise RuntimeError(
@@ -1003,7 +1006,10 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         browser_policy = browser_scope.policy_json(
             _scope, f"PROXY {_gateway_name(scan_id)}:{_GATEWAY_PROXY_PORT}"
         )
-        proof_policy = browser_scope.policy_json(_scope, f"PROXY {_PROOF_GATEWAY}:{_PROOF_PORT}")
+        proof_policy = ""
+        if proof_net is not None:
+            proof_route = f"PROXY {_PROOF_GATEWAY}:{_PROOF_PORT}"
+            proof_policy = browser_scope.policy_json(_scope, proof_route)
     except BaseException:
         _cleanup_boundary(gw)
         raise
