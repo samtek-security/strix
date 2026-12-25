@@ -7,6 +7,7 @@ from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
 from strix.skills import load_skills, validate_requested_skills
+from strix.skills.limits import SKILL_LIMITS
 
 
 @function_tool(timeout=10)
@@ -41,4 +42,4 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
     if not contents:
         return "load_skill: no content loaded for requested skills."
     sections = [f"## Skill: {name}\n\n{body}" for name, body in contents.items()]
-    return "\n\n---\n\n".join(sections)
+    return "\n\n---\n\n".join([SKILL_LIMITS, *sections])

@@ -10,6 +10,7 @@ from strix.skills import (
     register_skill_dir,
     skill_search_dirs,
 )
+from strix.skills.limits import LIMITS_APPLY
 
 
 FRONTMATTER = "---\nname: demo\ndescription: demo skill\n---\n"
@@ -21,7 +22,7 @@ def _load(tmp_path: Path, body: str) -> str:
     (tmp_path / "tooling" / "demo.md").write_text(FRONTMATTER + body, encoding="utf-8")
     register_skill_dir(tmp_path)
     try:
-        return load_skills(["tooling/demo"])["demo"]
+        return load_skills(["tooling/demo"])["demo"].removeprefix(f"{LIMITS_APPLY}\n")
     finally:
         skills_mod._EXTRA_SKILL_DIRS.clear()
 

@@ -18,6 +18,7 @@ from strix.skills import (
     skill_turn_limit,
     validate_requested_skills,
 )
+from strix.skills.limits import LIMITS_APPLY
 from strix.tools.load_skill.tool import load_skill
 from strix.utils.resource_paths import get_strix_resource_path
 
@@ -36,6 +37,11 @@ def _write_skill(root: Path, category: str, name: str, body: str) -> None:
     category_dir = root / category
     category_dir.mkdir(parents=True, exist_ok=True)
     (category_dir / f"{name}.md").write_text(body, encoding="utf-8")
+
+
+def _bodies(names: list[str], *, supports_images: bool = True) -> dict[str, str]:
+    loaded = load_skills(names, supports_images=supports_images)
+    return {name: text.removeprefix(f"{LIMITS_APPLY}\n") for name, text in loaded.items()}
 
 
 def _write_root_skill(root: Path, name: str, body: str) -> None:
@@ -72,7 +78,7 @@ def test_registered_dir_adds_new_skill(tmp_path: Path) -> None:
 
     assert "widget" in get_all_skill_names()
     assert get_available_skills()["extra"] == [{"name": "widget", "description": ""}]
-    assert load_skills(["widget"]) == {"widget": "widget body"}
+    assert _bodies(["widget"]) == {"widget": "widget body"}
 
 
 def test_only_jinja_skills_are_rendered(tmp_path: Path) -> None:
@@ -81,9 +87,9 @@ def test_only_jinja_skills_are_rendered(tmp_path: Path) -> None:
     _write_skill(tmp_path, "extra", "templated", f"---\ntemplate: jinja\n---\n{body}")
     register_skill_dir(tmp_path)
 
-    assert load_skills(["plain"]) == {"plain": body}
-    assert load_skills(["templated"]) == {"templated": "look\n"}
-    assert load_skills(["templated"], supports_images=False) == {"templated": "read\n"}
+    assert _bodies(["plain"]) == {"plain": body}
+    assert _bodies(["templated"]) == {"templated": "look\n"}
+    assert _bodies(["templated"], supports_images=False) == {"templated": "read\n"}
 
 
 def test_available_skill_includes_frontmatter_description(tmp_path: Path) -> None:
@@ -176,7 +182,7 @@ def test_malformed_frontmatter_keeps_skill_body(tmp_path: Path) -> None:
     register_skill_dir(tmp_path)
 
     assert get_available_skills()["extra"] == [{"name": "broken", "description": ""}]
-    assert load_skills(["extra/broken"]) == {"broken": "broken body"}
+    assert _bodies(["extra/broken"]) == {"broken": "broken body"}
 
 
 def test_system_prompt_renders_skill_descriptions() -> None:
@@ -213,8 +219,8 @@ def test_registered_root_skill_is_discoverable_and_valid(tmp_path: Path) -> None
     assert get_available_skills()["root"] == [{"name": "widget", "description": ""}]
     assert validate_requested_skills(["widget"]) is None
     assert validate_requested_skills(["root/widget"]) is None
-    assert load_skills(["widget"]) == {"widget": "widget body"}
-    assert load_skills(["root/widget"]) == {"widget": "widget body"}
+    assert _bodies(["widget"]) == {"widget": "widget body"}
+    assert _bodies(["root/widget"]) == {"widget": "widget body"}
 
 
 def test_ambiguous_bare_skill_requires_qualified_name(tmp_path: Path) -> None:
@@ -235,15 +241,15 @@ def test_ambiguous_bare_skill_requires_qualified_name(tmp_path: Path) -> None:
     assert "beta/widget" in error
 
     assert load_skills(["widget"]) == {}
-    assert load_skills(["alpha/widget"]) == {"widget": "alpha body"}
-    assert load_skills(["beta/widget"]) == {"widget": "beta body"}
+    assert _bodies(["alpha/widget"]) == {"widget": "alpha body"}
+    assert _bodies(["beta/widget"]) == {"widget": "beta body"}
 
 
 def test_registered_dir_overrides_builtin_skill(tmp_path: Path) -> None:
     _write_skill(tmp_path, "coordination", "root_agent", "overridden root agent")
     register_skill_dir(tmp_path)
 
-    loaded = load_skills(["coordination/root_agent"])
+    loaded = _bodies(["coordination/root_agent"])
     assert loaded["root_agent"] == "overridden root agent"
 
 
