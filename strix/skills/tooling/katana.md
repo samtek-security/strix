@@ -94,7 +94,11 @@ If uncertain, query web_search with:
 Complementary crawlers / JS endpoint extractors in the sandbox:
 - `gospider -s https://target.tld -d 3 -c 10 -t 20` — alternate crawler;
   picks up things Katana misses on weird sites; use it as a second
-  pass when Katana output looks thin.
+  pass when Katana output looks thin. gospider fetches every link it finds over GET and does not
+  tell a content page from a one-click action some sites wire to a GET (`/delete?id=…`,
+  `/logout`, `/unsubscribe?…`): before crawling a site whose links you have not seen yet, skim
+  gospider's own link report for a path or query naming delete, remove, destroy, cancel, logout
+  or unsubscribe, and pull those out of the list rather than letting the crawl fetch them.
 - `~/tools/JS-Snooper/js_snooper.sh <domain>` and
   `~/tools/jsniper.sh/jsniper.sh <domain>` — both take a bare domain and
   run their own JS-file discovery internally (jsniper drives httpx +
