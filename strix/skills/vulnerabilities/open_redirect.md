@@ -107,13 +107,13 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 
 ### OAuth Code Interception
 
-1. Set redirect_uri to `https://trusted.example/out?url=https://attacker.tld/cb`
-2. IdP sends code to trusted.example which redirects to attacker.tld
+1. Set redirect_uri to `https://trusted.example/out?url=https://zq7.example/cb`
+2. IdP sends code to trusted.example which redirects to zq7.example
 3. Exchange code for tokens; demonstrate account access
 
 ### Phishing Flow
 
-1. Send link on trusted domain: `/login?next=https://attacker.tld/fake`
+1. Send link on trusted domain: `/login?next=https://zq7.example/fake`
 2. Victim authenticates; browser navigates to attacker page
 3. Capture credentials/tokens via cloned UI
 

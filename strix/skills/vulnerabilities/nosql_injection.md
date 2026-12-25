@@ -132,8 +132,8 @@ Inject newline characters (`\r\n`) to inject additional Redis commands (RESP pro
 ```
 zq7\r\nPING\r\n
 ```
-A second reply shows the flaw. Send no command that writes. Where the command around it writes, as this one does, use a
-field of the run's own record: read its value first, and set it back.
+A second reply shows the flaw. The command you inject only reads, like `PING`. The application's own command around it may
+write, as this one does: use a field of the run's own record, read its value first, and set it back.
 
 ### Elasticsearch Query String Injection
 

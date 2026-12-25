@@ -146,8 +146,8 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 ### Open Redirect via Headers
 
 - `Location` is the obvious one
-- `Refresh: 0; url=https://attacker.tld` — bypasses some `Location`-only filters
-- `Link: <https://attacker.tld>; rel="canonical"` — usually informational but consumed by SEO tooling and some clients
+- `Refresh: 0; url=https://zq7.example` — bypasses some `Location`-only filters
+- `Link: <https://zq7.example>; rel="canonical"` — usually informational but consumed by SEO tooling and some clients
 - `X-Accel-Redirect: /internal/file` (Nginx) — if user input reaches this, internal-only files become accessible
 
 ### HTTP/2 Pseudo-Header and Frame Confusion

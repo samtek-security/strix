@@ -26,8 +26,9 @@ tested. Undocumented-but-implied siblings are worth probing too (e.g. if
 `GET /users/{id}` exists, try `PUT`/`DELETE`/`PATCH` on the same path even when
 the spec omits them — specs routinely under-document write operations). Send a
 write only to a record this run created or one of the run's own accounts owns,
-never to a foreign id found in a response. Without one, record the operation as
-not tested.
+never to a foreign id found in a response. Read the record first, set it back
+afterwards, and delete what the run created. Without such a record, record the
+operation as not tested.
 
 **3. Prioritize by risk.** Object-scoped reads/writes, exports, admin/staff
 operations, and anything touching billing, auth, or PII first.
