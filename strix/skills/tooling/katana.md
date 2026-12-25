@@ -36,12 +36,9 @@ High-signal flags:
 - `-mrs, -max-response-size <bytes>` cap per-response bytes read (default 4194304)
 - `-ef, -extension-filter <list>` extension exclusions
 - `-tlsi, -tls-impersonate` experimental JA3/TLS impersonation
-- `-hl, -headless` enable hybrid headless crawling
-- `-sc, -system-chrome` use local Chrome for headless mode
-- `-ho, -headless-options <csv>` extra Chrome options (for example proxy-server)
-- `-nos, -no-sandbox` run Chrome headless with no-sandbox
-- `-noi, -no-incognito` disable incognito in headless mode
-- `-cdd, -chrome-data-dir <dir>` persist browser profile/session
+- `-hl, -headless` enable hybrid headless crawling — REFUSED in this sandbox (see below)
+- `-sc, -system-chrome`, `-ho, -headless-options <csv>`, `-nos, -no-sandbox`, `-noi,
+  -no-incognito`, `-cdd, -chrome-data-dir <dir>` — all mean nothing without `-hl`
 - `-xhr, -xhr-extraction` include XHR endpoints in JSONL output
 - `-silent`, `-j, -jsonl`, `-o <file>` output controls
 
@@ -55,16 +52,15 @@ Common patterns:
   `katana -u https://target.tld -d 5 -ct 15m -jc -jsl -kf all -c 10 -p 10 -rl 50 -o katana_urls.txt`
 - Multi-target run with JSONL output:
   `katana -list urls.txt -d 3 -jc -silent -j -o katana.jsonl`
-- Headless crawl with local Chrome:
-  `katana -u https://target.tld -hl -sc -nos -xhr -j -o crawl/katana_headless.jsonl`
-- Headless crawl through proxy:
-  `katana -u https://target.tld -hl -sc -ho proxy-server=http://127.0.0.1:48080 -j -o crawl/katana_proxy.jsonl`
+
+`-hl`/`-headless` is refused in this sandbox: it drives a real browser that clicks buttons and
+submits forms the way a person would, and katana cannot tell a click that reads from one that
+writes. Plain katana still crawls and parses JS for more links, GET only — use `-jc`/`-jsl`
+above for what headless mode would otherwise have found.
 
 Critical correctness rules:
 - `-kf` must be followed by one of `all`, `robotstxt`, or `sitemapxml`.
-- Use documented `-hl` for headless mode.
 - `-proxy` expects a single proxy URL string (for example `http://127.0.0.1:8080`).
-- `-ho` expects comma-separated Chrome options (example: `-ho --disable-gpu,proxy-server=http://127.0.0.1:8080`).
 - For `-kf`, keep depth at least `-d 3` so known files are fully covered.
 - If writing to a file, ensure parent directory exists before `-o`.
 
@@ -85,7 +81,6 @@ Usage rules:
 Failure recovery:
 - If crawl runs too long, lower `-d` and optionally add `-ct`.
 - If memory spikes, disable `-jsl` and lower `-c/-p`.
-- If headless fails with Chrome errors, drop `-sc` or install system Chrome.
 - If output is noisy, tighten scope and add `-ef` filters.
 
 If uncertain, query web_search with:
