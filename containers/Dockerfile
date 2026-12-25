@@ -171,7 +171,6 @@ RUN --mount=type=bind,source=containers/wordlists.sha256,target=/mnt/wordlists.s
 
 RUN pipx install dirsearch && \
     pipx inject dirsearch 'setuptools<81' && \
-    pipx install wafw00f && \
     rm -rf /home/pentester/.cache/pip /home/pentester/.cache/uv
 
 ENV NPM_CONFIG_PREFIX=/home/pentester/.npm-global
@@ -475,8 +474,9 @@ RUN if command -v wapiti || dpkg-query -W wapiti 2>/dev/null || python3 -c "impo
         echo "wapiti must not be in this image" >&2; exit 1; fi
 
 # gospider requests a link in the same step as it finds it, a delete link too. arjun guesses names such
-# as disable=security. naabu cannot use a proxy, so in a contained run it finds nothing (recon#5174).
-RUN for tool in naabu arjun gospider; do \
+# as disable=security. naabu cannot use a proxy, so in a contained run it finds nothing. wafw00f sends
+# attack text that cannot be turned off (recon#5174).
+RUN for tool in naabu arjun gospider wafw00f; do \
         if command -v "$tool"; then echo "$tool must not be in this image" >&2; exit 1; fi; done
 
 # The contained image fails its build if anything of Caido is left in it: a file or directory with its

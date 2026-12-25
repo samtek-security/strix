@@ -89,11 +89,10 @@ check httpx httpx -version
 check katana katana -version
 if command -v vulnx >/dev/null 2>&1; then echo "FAIL  vulnx: must not be installed, its search reaches a public API"; fail=1; else echo "ok    vulnx absent"; fi
 if command -v interactsh-client >/dev/null 2>&1; then echo "FAIL  interactsh-client: must not be installed (recon#3451)"; fail=1; else echo "ok    interactsh-client absent"; fi
-for tool in naabu arjun gospider; do
+for tool in naabu arjun gospider wafw00f; do
     if command -v "$tool" >/dev/null 2>&1; then echo "FAIL  $tool: must not be installed (recon#5174)"; fail=1; else echo "ok    $tool absent"; fi
 done
 check dirsearch dirsearch --version
-check wafw00f wafw00f --version
 check retire retire --version
 check eslint eslint --version
 check js-beautify js-beautify --version

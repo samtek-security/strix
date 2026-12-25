@@ -44,11 +44,11 @@ def test_tools_without_a_limit_are_not_offered_and_stop_the_build():
         *sorted((ROOT / "docs").rglob("*.mdx")),
     ]
     assert len(offered) > 60
-    for tool in ("naabu", "arjun", "gospider"):
+    for tool in ("naabu", "arjun", "gospider", "wafw00f"):
         assert not [p for p in offered if tool in p.read_text(encoding="utf-8").lower()], tool
         assert not re.search(rf"install[^&]*\b{tool}\b", DOCKERFILE), tool
     for stop in (DOCKERFILE, smoke):
-        assert re.search(r"for tool in naabu arjun gospider; do.*\n +if command -v", stop)
+        assert re.search(r"for tool in naabu arjun gospider wafw00f; do.*\n +if command -v", stop)
 
 
 def test_every_scanner_the_prompt_offers_has_a_named_limit():
