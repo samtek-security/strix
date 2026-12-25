@@ -75,7 +75,7 @@ POST /api/render?url=http://169.254.169.254/latest/meta-data/iam/security-creden
 No creds needed when anonymous access is on (common in demo/lab).
 
 ### CVE-2021-39226 / CVE-2024-1313 — Grafana snapshot auth bypass
-Unauthenticated view (and, with `public_mode`, delete) of the lowest-key snapshot via `/api/snapshots/:key` and `/dashboard/snapshot/:key`; CVE-2024-1313 lets a user in a *different org* delete snapshots by view key. Walk snapshot IDs to harvest dashboard data / leaked query values.
+Unauthenticated view (and, with `public_mode`, delete) of the lowest-key snapshot via `/api/snapshots/:key` and `/dashboard/snapshot/:key`; CVE-2024-1313 lets a user in a *different org* delete snapshots by view key; never delete one. Walk snapshot IDs to harvest dashboard data / leaked query values.
 
 ### Prometheus / Alertmanager — exposure is the vuln (no auth by default)
 Prometheus and Alertmanager ship with **no authentication**; the docs explicitly say do not expose them. There is rarely a CVE — reachability itself is the finding, and the payoff is recon + credential leakage + pivoting (below).
@@ -92,18 +92,20 @@ Resolve installed Grafana, plugin, and MCP server builds separately; check curre
 This is the core value. Chain each exposure into something that matters. Always articulate the pivot in the finding, not just the exposed endpoint.
 
 ### 1. Grafana data-source proxy → full-read SSRF (internal net + cloud metadata)
-Grafana OSS ships a **no-op URL validator** and an **empty `data_source_proxy_whitelist`** (empty = allow all). The proxy resolves the proxied path against the **selected data source's configured base URL**, so to reach an arbitrary host you must first create (or edit) a data source whose URL is the internal/metadata target — this needs data-source write permission (Editor/Admin, or any role granted `datasources:create`/`:write`). Reusing an ordinary Prometheus data-source id and appending a metadata path just hits Prometheus, not the metadata service — do not report that as SSRF. Once a data source points at the target, the proxy issues the request server-side and returns the **full response body**.
+Grafana OSS ships a **no-op URL validator** and an **empty `data_source_proxy_whitelist`** (empty = allow all). The proxy resolves the proxied path against the **selected data source's configured base URL**, so to reach an arbitrary host you must first create a data source (never edit an existing one: dashboards and alerts use it) whose URL is the internal/metadata target — this needs data-source write permission (Editor/Admin, or any role granted `datasources:create`/`:write`). Reusing an ordinary Prometheus data-source id and appending a metadata path just hits Prometheus, not the metadata service — do not report that as SSRF. Once a data source points at the target, the proxy issues the request server-side and returns the **full response body**.
 ```
-# Step 1: create/edit a data source with an attacker-chosen base URL, e.g.
-POST /api/datasources  {"name":"x","type":"prometheus","access":"proxy",
+# Step 1: only when the signed rules allow writes, create a data source of the run's own:
+POST /api/datasources  {"name":"<run id>-1","type":"prometheus","access":"proxy",
                         "url":"http://169.254.169.254"}       # returns the new <id>
 # Step 2: relay through THAT data source's id (path appended to its base URL):
 GET /api/datasources/proxy/<id>/latest/meta-data/iam/security-credentials/<role>   # AWS IMDSv1
 # GCP: base url http://metadata.google.internal + header Metadata-Flavor: Google
 #      → /computeMetadata/v1/instance/service-accounts/default/token
-# Internal APIs, k8s API server, admin panels, other cloud services (one DS per host)
+# Internal APIs, k8s API server, admin panels, other cloud services (one DS per host, each under a new name; if a create fails, never edit another)
+# Step 3: remove it
+DELETE /api/datasources/<id>
 ```
-Pivot: metadata creds → cloud account; internal API reads → data; network mapping → next target. Also test the **alerting contact-point/webhook** (attacker-controlled outbound URL) and plugin SSRFs (e.g. Infinity CVE-2025-8341) as independent vectors. The **Image Renderer** is an SSRF vector too, but not via an arbitrary-URL proxy: it renders Grafana dashboard/panel render routes (`/render/d-solo/...`), so the SSRF arises when a render request is coerced to fetch an internal URL (e.g. chained with CVE-2025-4123), not from a `?url=` parameter.
+Pivot: metadata creds → cloud account; internal API reads → data; network mapping → next target. Also test, only with one the run creates and removes, the **alerting contact-point/webhook** (attacker-controlled outbound URL) and plugin SSRFs (e.g. Infinity CVE-2025-8341) as independent vectors. The **Image Renderer** is an SSRF vector too, but not via an arbitrary-URL proxy: it renders Grafana dashboard/panel render routes (`/render/d-solo/...`), so the SSRF arises when a render request is coerced to fetch an internal URL (e.g. chained with CVE-2025-4123), not from a `?url=` parameter.
 
 ### 2. Grafana admin → harvest every backend credential
 Once authenticated (default creds, anon-admin, leaked token, or after CVE-2021-43798):
@@ -138,11 +140,11 @@ Pivot: exact versions (`*_build_info`, `kube_node_info`) → map to CVEs and att
 ### 5. Alertmanager → credential theft, SSRF, and alert suppression (anti-forensics)
 ```
 GET /api/v2/status             # config (receiver creds often masked, structure/routes leak)
-POST /api/v2/silences          # unauth in default deploys → silence ALL alerts
+GET /api/v2/silences           # unauth in default deploys: answers without a sign-in
 ```
-- Receiver config (`alertmanager.yml`) holds **plaintext** Slack webhook URLs, PagerDuty routing keys, SMTP passwords, OpsGenie/VictorOps keys — steal via file read (CVE-2021-43798 style) or config access; reuse to spoof alerts / social-engineer on-call.
-- Webhook receivers = SSRF: if you can influence the receiver URL, point it at internal endpoints.
-- Silence abuse: `POST /api/v2/silences` with matcher `alertname=~".+"` for 30d suppresses security/ops alerting while you operate — call this out as a **detection-evasion** impact.
+- Receiver config (`alertmanager.yml`) holds **plaintext** Slack webhook URLs, PagerDuty routing keys, SMTP passwords, OpsGenie/VictorOps keys — steal via file read (CVE-2021-43798 style) or config access. Report what they would allow (false alerts, contact with the on-call staff); never use them.
+- Webhook receivers = SSRF: whoever can set the receiver URL can point it at internal endpoints. Report it; never change a receiver.
+- Silences: whoever can create one can suppress the customer's security and ops alerts. Never create, change or expire one. An API that answers without a sign-in is the finding, and suppressed alerts are a lead that was not tested.
 
 ### 6. Logs/traces backends (Loki, Tempo, Jaeger) → secrets in transit
 Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequently contain **request bodies, headers, tokens, session cookies, SQL, and stack traces** captured from real traffic. Query them for `authorization`, `password`, `token`, `set-cookie`, PII. A single logged bearer token or session cookie is a direct account/service takeover.

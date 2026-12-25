@@ -2,6 +2,7 @@
 name: gcp
 description: GCP cloud security testing covering IAM misconfigurations, public storage buckets, metadata abuse, and service account privilege escalation
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Google Cloud Platform (GCP)
 
@@ -80,7 +81,7 @@ curl -I https://storage.googleapis.com/BUCKET/sensitive.sql
 
 ### IAM Privilege Escalation
 
-Common escalation paths (verify with `gcloud iam` / policy simulator):
+Common escalation paths. Verify with `gcloud iam` / policy simulator and never carry one out: each changes the customer's project.
 
 | Permission | Escalation |
 |------------|------------|
@@ -162,7 +163,7 @@ curl -H "Metadata-Flavor: Google" \
 ## Validation
 
 1. Demonstrate unauthorized GCS object read/list with bucket URL and object key
-2. Show IAM escalation path with exact role/member binding and resulting access
+2. Show IAM escalation path with exact role/member binding and the access it would give
 3. Prove metadata token theft from compute context with redacted token scope
 4. Document project ID, resource name, and IAM binding root cause
 5. Confirm fix blocks the specific principal/permission/resource combination

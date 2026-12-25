@@ -69,9 +69,9 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 
 - Exception messages expose canonicalized paths or `include()` warnings with real filesystem locations
 
-### OAST
+### Remote Fetch
 
-- For RFI or URL-capable resource loaders, a correlated callback confirms server-side resolution/fetch. It does not by itself prove inclusion or execution; use a separate response or side-effect oracle for that claim.
+- Send a callback only if the signed rules name a receiver, and only to it. Never use a public callback service. For RFI or URL-capable resource loaders, a correlated callback confirms server-side resolution/fetch. It does not by itself prove inclusion or execution; use a separate response or side-effect oracle for that claim.
 
 ### Side Effects
 
@@ -110,7 +110,8 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - `expect://` (if enabled)
 
 **Log/Session Poisoning**
-- Inject PHP/templating payloads into access/error logs or session files then include them
+- Include only the run's own session file, with a harmless marker. For a shared log, show that it can be read: a
+  payload in it stays there and runs for whoever includes it next
 
 **Upload Temp Names**
 - Include temporary upload files before relocation; race with scanners
@@ -138,22 +139,23 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - http, https, ftp; language-specific stream handlers
 
 **Exploitation**
-- Host a minimal payload that proves code execution
-- Prefer OAST beacons or deterministic output over heavy shells
-- Chain with upload or log poisoning when remote includes are disabled
+- Include a file from a host in scope that prints a marker; without one, name the include in the source
+- Prefer deterministic output over heavy shells
+- Chain with the run's own upload when remote includes are disabled
 
 ### Archive Extraction (Zip Slip)
 
 - Files within archives containing `../` or absolute paths escape target extract directory
 - Test multiple formats: zip/tar/tgz/7z
 - Verify symlink handling and path canonicalization prior to write
-- Impact: overwrite config/templates or drop webshells into served directories
+- Impact to state, never to carry out: overwritten config/templates, webshells in served directories
 
 **Python extraction filters:** Determine the effective `filter` and `TarFile.extraction_filter` from the installed Python runtime, caller configuration, and matching documentation; verify patch/backport status against current advisories ([documentation](https://docs.python.org/3/library/tarfile.html#extraction-filters)). Filters do not eliminate link-handling bugs: test archive link ordering and post-extraction reads for outside-file disclosure or permission/timestamp changes, separately from content overwrite ([security advisory](https://mail.python.org/archives/list/security-announce@python.org/thread/EFJWGAZJA56AKSBR2WHMHQZO7RRLZPRH/)).
 
 ### File Write to Execution
 
-Characterize the write primitive before choosing a payload:
+Write only when the signed rules allow it: one new file, named for this run, with harmless text, never over an existing one, and removed afterwards. Learn the rest from the code
+and the permissions. Characterize the write primitive first:
 
 - create vs overwrite vs append; atomic replace vs streamed write
 - absolute vs relative path; controllable directory, filename, extension, and bytes
@@ -172,7 +174,7 @@ Then inventory generic execution and influence surfaces:
 
 Do not require the malicious file to be directly web-accessible. An HTTP extension allowlist can block `/path/payload.ext` while an internal view engine, autoloader, or interpreter still opens and executes that file through a clean route. Trace public request filtering and internal file resolution as separate security boundaries.
 
-Test search order with candidate marker files or filesystem traces. Trigger the normal route/action that causes internal resolution. Record whether the framework creates, compiles, caches, or executes the artifact and what reload condition is required.
+Test search order with such marker files, never in a place that every request loads, or filesystem traces. Trigger the normal route/action that causes internal resolution. Record whether the framework creates, compiles, caches, or executes the artifact and what reload condition is required.
 
 ## Testing Methodology
 
@@ -182,15 +184,15 @@ Test search order with candidate marker files or filesystem traces. Trigger the 
 4. **Compare behaviors** - Web server vs application behavior
 5. **Characterize writes** - Determine create/overwrite/append, path and byte control, permissions, and reload/trigger conditions
 6. **Map resolvers** - Test template/view search paths, autoloaders, plugins, configs, jobs, and other internal consumers separately from direct file serving
-7. **Escalate** - From disclosure (read) to influence (write/extract/include), then to execution through a proven resolver or interpreter
+7. **Escalate** - From disclosure (read) to influence (write/extract/include), then state the execution that a proven resolver or interpreter would allow
 
 ## Validation
 
 1. Show a minimal traversal read proving out-of-root access (e.g., `/etc/hosts`) with a same-endpoint in-root control
 2. For LFI, demonstrate inclusion of a benign local file or harmless wrapper output (`php://filter` base64 of index.php)
-3. For RFI, prove remote fetch by OAST or controlled output; avoid destructive payloads
-4. For Zip Slip, create an archive with `../` entries and show write outside target (e.g., marker file read back)
-5. For file-write chains, first prove a canary is created at the intended path, then prove the normal resolver loads it; document cache/reload requirements
+3. For RFI, prove remote fetch by controlled output; avoid destructive payloads
+4. For Zip Slip, create an archive with `../` entries and show write outside target (a new marker file, read back and removed)
+5. For file-write chains, first prove a harmless canary is created at the intended path, then prove the normal resolver loads it, and remove it; document cache/reload requirements
 6. Provide before/after file paths, exact requests, and content hashes/lengths for reproducibility
 
 ## False Positives

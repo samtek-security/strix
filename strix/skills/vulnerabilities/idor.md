@@ -68,7 +68,8 @@ Object-level authorization failures (BOLA/IDOR) lead to cross-account data expos
 ## Key Vulnerabilities
 
 **Reads** may use an ID in scope, as few as the proof needs. **Writes, cancels and deletes** go only to objects of the
-run's own accounts, where a second account plays the other user; delete only what the run created. Without two accounts, record the write as not tested.
+run's own accounts, where a second account plays the other user; delete only what the run created. Read an object before you change it, and
+set it back afterwards. Without two accounts, record the write as not tested.
 
 ### Horizontal & Vertical Access
 

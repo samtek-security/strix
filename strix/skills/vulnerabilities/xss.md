@@ -179,10 +179,10 @@ Keep a compact set tuned per context:
 
 ## Post-Exploitation
 
-- Session/token exfiltration: prefer fetch/XHR over image beacons for reliability
-- Real-time control: WebSocket C2 with strict command set
-- Persistence: service worker registration; localStorage/script gadget re-injection
-- Impact: role hijack, CSRF chaining, internal port scan via fetch, credential phishing overlays
+- Store a payload only where the run's own accounts see it, only a harmless marker, and delete it. Where others would
+  see it, file a lead that was not tested
+- Read a token only from the run's own session. No remote control, and no service worker that stays
+- Impact to state: role hijack, CSRF chaining, internal port scan via fetch, credential phishing overlays
 
 ## Testing Methodology
 
@@ -200,7 +200,7 @@ Keep a compact set tuned per context:
 3. Demonstrate cross-browser execution where relevant or explain parser-specific behavior
 4. Show bypass of stated defenses (sanitizer settings, CSP/Trusted Types) with proof
 5. Separate HTML injection from XSS and state the proven capability
-6. Quantify impact beyond alert: data accessed, action performed, persistence achieved
+6. Quantify impact beyond alert: data accessed, action performed, and who would see a stored payload
 
 ## False Positives
 
@@ -225,7 +225,7 @@ Keep a compact set tuned per context:
 2. Use DOM instrumentation to log sink usage; it reveals unexpected flows
 3. Keep a small, curated payload set per context and iterate with encodings
 4. Validate defenses by configuration inspection and negative tests
-5. Prefer impact-driven PoCs (exfiltration, CSRF chain) over alert boxes
+5. Prefer PoCs that show impact on the run's own session over alert boxes
 6. Treat SVG/MathML as first-class active content; test separately
 7. Re-run tests under different transports and render paths (SSR vs CSR vs hydration)
 8. Test CSP/Trusted Types as features: attempt to violate policy and record the violation reports

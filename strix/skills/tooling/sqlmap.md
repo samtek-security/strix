@@ -74,6 +74,8 @@ Failure recovery:
 - If the output says `WAF/IPS identified`, or its end counts refusals such as `403 (Forbidden)`, `406`, `429`
   or `503`, something blocked the tests. Then "not injectable" is no result: record the parameter as not
   tested, and name the block. Never rewrite a test to get past it.
+- Also not tested: the scan ends with `unable to connect`, which means that something closed the connection. Or one
+  `AND` sent by hand returns a block page, even with status 200.
 - If results conflict with manual testing, rerun with `--flush-session`.
 - If initial detection misses a likely injection, raise `--level`, or give it `--string` or `--code`.
 - An injection that only a union, a comment or a delay shows is not found here. Test it by hand on an

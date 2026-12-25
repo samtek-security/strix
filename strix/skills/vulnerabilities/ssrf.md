@@ -68,7 +68,8 @@ Server-Side Request Forgery enables the server to reach networks and services th
 - Redis/Memcached: `dict://localhost:11211/stat`, gopher payloads to Redis on 6379
 - Elasticsearch/OpenSearch: `http://localhost:9200/_cat/indices`
 - Message brokers/admin UIs: RabbitMQ, Kafka REST, Celery/Flower, Jenkins crumb APIs
-- FastCGI/PHP-FPM: `gopher://localhost:9000/` (craft records for file write/exec when app routes to FPM)
+- FastCGI/PHP-FPM: `gopher://localhost:9000/`: a reply to `FCGI_GET_VALUES` proves the reach. Never send a record that runs
+  a script: the PHP settings it needs can stay in the worker and reach other sites
 
 ## Key Vulnerabilities
 
@@ -76,7 +77,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 **Gopher**
 - Speak raw text protocols (Redis/SMTP/IMAP/HTTP/FCGI)
-- Use to craft multi-line payloads, schedule cron via Redis, or build FastCGI requests
+- Use to craft multi-line payloads that read, such as Redis `INFO` or FastCGI `FCGI_GET_VALUES`. Never send a command that writes
 
 **File and Wrappers**
 - `file:///etc/passwd`, `file:///proc/self/environ` when libraries allow file handlers
@@ -124,24 +125,21 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ## Blind SSRF
 
-- Use OAST (DNS/HTTP) to confirm egress. `interactsh-client -v` (running
-  in the sandbox) gives you a unique `*.oast.fun` domain; embed it in
-  the URL parameter and watch the interactsh stdout for the inbound
-  DNS/HTTP hit. Each invocation yields a fresh domain — restart between
-  payloads if you need to correlate hits to a specific request.
+- Send a callback only if the signed rules name a receiver, and only to it. Never use a public callback service.
+- Without a receiver, compare an internal address that answers with one that does not
 - Derive internal reachability from timing, response size, TLS errors, and ETag differences
 - Build a port map by binary searching timeouts (short connect/read timeouts yield cleaner diffs)
 
 ## Chaining Attacks
 
 - SSRF → Metadata creds → cloud API access (list buckets, read secrets)
-- SSRF → Redis/FCGI/Docker → file write/command execution → shell
+- SSRF → Redis/FCGI/Docker → file write/command execution: show the reach by reading; start no container, job or shell
 - SSRF → Kubelet/API → pod list/logs → token/secret discovery → lateral movement
 
 ## Testing Methodology
 
 1. **Identify surfaces** - Every user-influenced URL/host/path across web/mobile/API and background jobs
-2. **Establish oracle** - Quiet OAST DNS/HTTP callbacks first
+2. **Establish oracle** - The response first, then error text, size and timing of an address that answers against one that does not
 3. **Internal addressing** - Pivot to loopback, RFC1918, link-local, IPv6, hostnames
 4. **Protocol variations** - Test gopher, file, dict where supported
 5. **Parser differentials** - Test across frameworks, CDNs, and language libraries
@@ -151,7 +149,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ## Validation
 
-1. Prove an outbound server-initiated request occurred (OAST interaction or internal-only response differences)
+1. Prove an outbound server-initiated request occurred (internal-only response differences)
 2. Show access to non-public resources (metadata, internal admin, service ports) from the vulnerable service
 3. Where possible, demonstrate minimal-impact credential access (short-lived token) or a harmless internal data read
 4. Confirm reproducibility and document request parameters that control scheme/host/headers/method and redirect behavior
@@ -162,7 +160,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 - Strict allowlists with DNS pinning and no redirect following
 - SSRF simulators/mocks returning canned responses without real egress
 - Blocked egress confirmed by uniform errors across all targets and protocols
-- OAST callbacks where the source IP matches the tester's machine, not the server — the browser or a client-side fetch made the request, not the backend
+- Requests that come from the tester's machine, not the server — the browser or a client-side fetch made the request, not the backend
 
 ## Impact
 
@@ -173,7 +171,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 
 ## Pro Tips
 
-1. Prefer OAST callbacks first; then iterate on internal addressing and protocols
+1. Start with an internal address that answers, then iterate on internal addressing and protocols
 2. Test IPv6 and mixed-notation addresses; filters often ignore them
 3. Observe library/client differences (curl, Java HttpClient, Node, Go); behavior changes across services and jobs
 4. Redirects are leverage: control both the initial allowlisted host and the next hop

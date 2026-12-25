@@ -209,8 +209,8 @@ Handlebars itself is harder (default helpers are restricted), but custom helpers
 - PHP: `system`, `passthru`, `exec`, `shell_exec`, backticks, `popen`
 
 **Indirect / second-stage**
-- File write to webroot → trigger via subsequent HTTP request (when shell exec is blocked but file write isn't)
-- Define a function / macro inline that runs on next render
+- File write reachable while shell exec is blocked: report it, and write nothing into the webroot
+- Define a function / macro inline, only in a template this run created
 - Unsafe deserialization gadget invoked through template (Java `ObjectInputStream`, Python `pickle`, PHP `unserialize`)
 - DNS / HTTP exfiltration when shell exec produces no observable output
 
@@ -220,7 +220,7 @@ Handlebars itself is harder (default helpers are restricted), but custom helpers
 - Cloud metadata fetch (`http://169.254.169.254/latest/meta-data/`, `http://metadata.google.internal/`) — IAM tokens
 - Read filesystem secrets (`.env`, `.aws/credentials`, `~/.ssh/`, `/proc/self/environ`)
 - Lateral via internal HTTP — service mesh endpoints reachable from the rendering host
-- Persistence: cron, scheduled task, systemd unit, `~/.ssh/authorized_keys`, web shell in webroot
+- Persistence: never. Name the place that could be written, and leave it as it is
 
 ## Testing Methodology
 

@@ -68,7 +68,7 @@ Test each attack surface methodically. Spawn focused subagents for different are
 
 **Business Logic**
 - Multi-step process bypass (skip steps, reorder)
-- Race conditions on state-changing operations
+- Race conditions on state-changing operations, on the run's own objects
 - Boundary conditions: negative values, zero, extremes
 - Transaction replay and manipulation
 
@@ -89,9 +89,9 @@ Test each attack surface methodically. Spawn focused subagents for different are
 
 ## Chaining
 
-Always ask: "If I can do X, what does that enable next?" Keep pivoting until reaching maximum privilege or data exposure.
+Always ask: "If I can do X, what does that enable next?" Keep pivoting until the maximum privilege is shown. A step that writes goes only to the run's own objects; state the rest.
 
-Prefer complete end-to-end paths (entry point → pivot → privileged action/data) over isolated findings. Use the application as a real user would—exploit must survive actual workflow and state transitions.
+Prefer complete end-to-end paths (entry point → pivot → privileged data) over isolated findings. Use the application as a real user would—exploit must survive actual workflow and state transitions.
 
 When you discover a useful pivot (info leak, weak boundary, partial access), immediately pursue the next step rather than stopping at the first win.
 

@@ -48,22 +48,25 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 
 ## Key Vulnerabilities
 
+Claiming a name, a zone or a domain takes something real, may cost money, and can receive a customer's traffic. Do it
+only when the signed rules name that host and allow the claim: serve one line of text, read no visitor data, and release
+it afterwards. Otherwise prove claimability from DNS and the provider's answer, and file a lead that was not tested.
+
 ### Claim Third-Party Resource
 
-- Create the resource with the exact required name:
+- What a claim would create, with the exact required name:
   - Storage/hosting: S3 bucket "sub.example.com" (website endpoint)
   - Pages hosting: create repo/site and add the custom domain
   - Serverless/app hosting: create app/site matching the target hostname
 
 ### CDN Alternate Domains
 
-- Add the victim subdomain as an alternate domain on your CDN distribution if the provider does not enforce domain ownership checks
-- Upload a TLS cert or use managed cert issuance
+- Whether the provider accepts the subdomain as an alternate domain without a domain ownership check
 
 ### NS Delegation Takeover
 
-- If a child zone is delegated to nameservers under an expired domain, register that domain and host authoritative NS
-- Publish records to control all hosts under the delegated subzone
+- If a child zone is delegated to nameservers under an expired domain, show from the registry that it can be registered; register nothing
+- Its owner would control all hosts under the delegated subzone
 
 ### Mail Surface
 
@@ -74,12 +77,12 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 ### Blind and Cache Channels
 
 - CDN edge behavior: 404/421 vs 403 differentials reveal whether an alt name is partially configured
-- Cache poisoning: once taken over, exploit cache keys to persist malicious responses
+- Cache poisoning: a takeover could persist responses in a cache; never do it
 
 ### CT and TLS
 
 - Use CT logs to detect unexpected certificate issuance for your subdomain
-- For PoC, issue a DV cert post-takeover (within scope) to produce verifiable evidence
+- Request no certificate as proof: its public log entry cannot be removed
 
 ### OAuth and Trust Chains
 
@@ -88,7 +91,7 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 ### Verification Gaps
 
 - Look for providers that accept domain binding prior to TXT verification
-- Race windows: re-claim resource names immediately after victim deletion
+- Race windows: names that are free immediately after deletion; claim none
 
 ### Wildcards and Fallbacks
 
@@ -123,15 +126,15 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 2. **Resolve DNS** - All RR types: A/AAAA, CNAME, NS, MX, TXT; keep CNAME chains
 3. **HTTP/TLS probe** - Capture status, body, error text, Server headers, certificate SANs
 4. **Fingerprint providers** - Map known "unclaimed/missing resource" signatures
-5. **Attempt claim** (with authorization) - Create missing resource with exact required name
-6. **Validate control** - Serve minimal unique payload; confirm over HTTPS
+5. **Attempt claim** (only as above) - Create missing resource with exact required name
+6. **Validate control** - Serve minimal unique payload; confirm over plain HTTP
 
 ## Validation
 
 1. Before: record DNS chain, HTTP response (status/body length/fingerprint), and TLS details
-2. After claim: serve unique content and verify over HTTPS at the target subdomain
-3. Optional: issue a DV certificate (legal scope) and reference CT entry as evidence
-4. Demonstrate impact chains (CSP/script-src trust, OAuth redirect acceptance, cookie Domain scoping)
+2. After claim: serve unique content and verify over plain HTTP at the target subdomain. Many providers issue a certificate by themselves once HTTPS is turned on, so leave it off; if the claim cannot be made without one, do not claim and report the dangling record
+3. Release the claim, and show the name is as it was
+4. State impact chains (CSP/script-src trust, OAuth redirect acceptance, cookie Domain scoping)
 
 ## Severity
 
@@ -157,11 +160,11 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 
 1. Build a pipeline: list the in-scope hosts → resolve (dig) → probe (httpx) → fingerprint (nuclei/custom) → verify claims
 2. Maintain a current fingerprint corpus; provider messages change frequently
-3. Prefer minimal PoCs: static "ownership proof" page and, where allowed, DV cert issuance
+3. Prefer minimal PoCs: a static "ownership proof" page, where the signed rules allow the claim, and no certificate
 4. Monitor CT for unexpected certs on your subdomains
 5. Eliminate dangling DNS in decommission workflows first
 6. For NS delegations, treat any expired nameserver domain as critical
-7. Use CAA to limit certificate issuance while you triage
+7. Recommend CAA to limit certificate issuance; publish no DNS record
 
 ## Summary
 
