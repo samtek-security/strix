@@ -21,6 +21,9 @@ has the account, and every other agent leaves it alone. Without that signed allo
 at all: report the account as a lead, not tested, with the reason. Every technique below is bounded
 by this, whether or not a denial-of-service or lockout rule is also signed.
 
+A user-enumeration check is the one exception: one wrong password for a known account and one for a
+name that does not exist, to compare the two answers, and nothing more.
+
 ## Attack Surface
 
 - Login portals (web, API, mobile, SSH, FTP, Telnet, RDP)
