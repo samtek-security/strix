@@ -8,9 +8,10 @@ from urllib.parse import parse_qsl, urlsplit
 
 REFUSED = """
 [!] sqlmap in this image only sends GET and HEAD, without a body: its tests can change or delete
-every row of a table. For an address that writes, send a few requests by hand, on a record this run
-created: a condition that only narrows (AND), or an error. No OR, no comment, no delay. Without such
-a record, file it as a lead that was not tested.
+every row of a table. Test an address that writes by hand: one field, on a record this run created,
+one quote inside a word (zq7'zq7) against two (zq7''zq7). No quote at the end, no AND, no OR, no
+comment, no delay. A difference is a lead, not a proof. For anything else file a lead that was not
+tested, with the reason.
 Refused: {why}
 """
 

@@ -44,10 +44,15 @@ Use it only on an address that reads:
   a form or a body into the address to have it scanned.
 
 An address that writes (POST, PUT, PATCH, DELETE, or a GET that saves):
-- Test it by hand with a few requests, on a record this run created or its own signed account owns.
-- Use a condition that can only narrow the rows (`AND`), or a value that causes an error. No `OR`, no
-  comment (`--`, `#`, `/*`), no delay. A comment cuts off the rest of the statement, its `WHERE` included.
-- Without such a record it stays a lead. Say that it was not tested, and why.
+- Test it by hand, one field at a time, and only on a record this run created itself.
+- Send one quote inside a word, then two: `zq7'zq7` and `zq7''zq7`. The single quote breaks the statement,
+  so nothing is written. Keep the digit before each quote.
+- Never put the quote at the end of the value: it can swallow the text up to the next field, and if that
+  field starts a comment, the `WHERE` is gone.
+- No `AND` either: `IN (5 AND 1=1)` becomes `IN (1)` and hits another row. No `OR`, comment or delay.
+- An error for one quote and none for two is a lead, not a proof. Put the old value back or delete the record.
+- For anything else, and without such a record, file a lead that was not tested, and say why.
+- Measured on SQLite, MySQL, MariaDB and PostgreSQL. Not on SQL Server or Oracle: do not test those this way.
 
 Usage rules:
 - Keep authenticated context (`--cookie`/`--headers`) aligned with manual validation state.

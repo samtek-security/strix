@@ -7,7 +7,7 @@ import os
 
 USAGE = """sqlmap -u "https://target/item?id=1" -p id [options]
 Only GET requests. The boolean and error techniques, risk 1 and --batch are fixed. An address that
-writes is tested by hand, on a record this run created, with a condition that only narrows."""
+writes is tested by hand, on a record this run created: zq7'zq7 against zq7''zq7, nothing else."""
 FIXED = ["--batch", "--technique=BE", "--risk=1", "--answers=extending=N"]
 FLAGS = (
     "--random-agent",
