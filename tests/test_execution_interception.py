@@ -424,23 +424,24 @@ async def test_the_agent_reads_why_a_denied_call_could_not_be_approved() -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.parametrize("answer", [RuntimeError("canary"), None, b"canary", object()])
 async def test_a_channel_that_gives_no_hint_leaves_the_call_refused(
-    fails: bool, caplog: pytest.LogCaptureFixture
+    answer: object, caplog: pytest.LogCaptureFixture
 ) -> None:
     class Gateway(_ScriptedGateway):
-        def refusal_hint(self, key: str) -> None:
-            if fails:
-                raise RuntimeError(f"canary {key}")
+        def refusal_hint(self, _key: str) -> object:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
     context = {INTERCEPTION_RULES_KEY: [_ask_rule()], APPROVAL_GATEWAY_KEY: Gateway(["denied"])}
     state = await _resolve_interruptions(
         _FakeInterruptedStream([_item()]), context=context, report=None
     )
     [(_, message)] = state.rejected
-    assert (message or "").startswith("Denied by interception rule 'ask-1' (denied).")
-    assert "None" not in (message or "") and "canary" not in (message or "") + caplog.text
-    assert ("RuntimeError" in caplog.text) is fails
+    assert message == "Denied by interception rule 'ask-1' (denied). risky"
+    assert "canary" not in caplog.text
+    assert ("RuntimeError" in caplog.text) is isinstance(answer, Exception)
 
 
 @pytest.mark.asyncio
