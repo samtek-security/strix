@@ -223,19 +223,16 @@ With `$input` reaching a filter that only reads, send:
 A mutation writes, so send it no operator.
 Use introspection (`__schema`, `__type`) to enumerate which input types accept arbitrary objects — those are the operator-injection candidates.
 
-### Server-Side JavaScript Detection and DoS
+### Server-Side JavaScript Detection
 
 Fingerprint SSJS state before investing in `$where` / `$function` payloads:
 ```javascript
 db.adminCommand({getParameter: 1, javascriptEnabled: 1})
 ```
 
-DoS surface. Send none of these: each can block the database for every user, and closing the connection does not stop
-it. Show that the operator is accepted with a value that costs nothing, and file the rest as a lead that was not tested:
-- **ReDoS**: `{"field": {"$regex": "^(a+)+$"}}` against long values triggers catastrophic backtracking
-- **Large `$in` arrays**: thousands of values force linear scans on unindexed fields
-- **Infinite `$where` loops**: `{"$where": "while(true){}"}` if SSJS is enabled without query timeouts
-- **Heavy aggregations**: chained `$lookup` across large unindexed collections
+A slow regular expression, a loop in `$where`, thousands of `$in` values and a chained `$lookup` each hold the
+database for every user, also after the connection closes: send none. To show that an operator is accepted, send
+a value that costs nothing.
 
 ## Bypass Techniques
 

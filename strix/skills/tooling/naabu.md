@@ -33,17 +33,19 @@ High-signal flags:
 - `-o <file>` output file
 
 Agent-safe baseline for automation:
-`naabu -list hosts.txt -top-ports 100 -scan-type c -Pn -rate 300 -c 25 -timeout 1000 -retries 1 -verify -silent -j -o naabu.jsonl`
+`naabu -list hosts.txt -top-ports 100 -scan-type c -Pn -rate 5 -c 5 -timeout 1000 -retries 1 -verify -silent -j -o naabu.jsonl`
 
 Common patterns:
 - Top ports with controlled rate:
-  `naabu -list hosts.txt -top-ports 100 -scan-type c -rate 300 -c 25 -timeout 1000 -retries 1 -verify -silent -o naabu.txt`
+  `naabu -list hosts.txt -top-ports 100 -scan-type c -rate 5 -c 5 -timeout 1000 -retries 1 -verify -silent -o naabu.txt`
 - Focused web-ports sweep:
-  `naabu -list hosts.txt -p 80,443,8080,8443 -scan-type c -rate 300 -c 25 -timeout 1000 -retries 1 -verify -silent`
+  `naabu -list hosts.txt -p 80,443,8080,8443 -scan-type c -rate 5 -c 5 -timeout 1000 -retries 1 -verify -silent`
 - Single-host quick check:
-  `naabu -host target.tld -p 22,80,443 -scan-type c -rate 300 -c 25 -timeout 1000 -retries 1 -verify`
+  `naabu -host target.tld -p 22,80,443 -scan-type c -rate 5 -c 5 -timeout 1000 -retries 1 -verify`
 
 Critical correctness rules:
+- A sandbox whose only way out is an HTTP proxy cannot scan ports. Report them as not scanned, never as closed.
+- Keep the rate at 5 a second.
 - Use `-scan-type connect`: the sandbox has no root and no raw sockets, so SYN mode always fails.
 - Always set `-timeout` explicitly; it is in milliseconds.
 - Set `-rate` explicitly to avoid unstable or noisy scans.
@@ -60,7 +62,7 @@ Usage rules:
 
 Failure recovery:
 - If privileged socket errors occur, switch to `-scan-type c`.
-- If scans are slow or lossy, lower `-rate`, lower `-c`, and tighten `-p`/`-top-ports`.
+- If scans are slow or lossy, lower `-c` and tighten `-p`/`-top-ports`.
 - If many hosts appear down, compare runs with and without `-Pn`.
 
 If uncertain, query web_search with:

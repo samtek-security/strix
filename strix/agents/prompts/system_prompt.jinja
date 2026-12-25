@@ -265,7 +265,7 @@ PRIMARY TARGETS (Test ALL of these):
 2. **SQL Injection** - Database compromise and data exfiltration
 3. **Server-Side Request Forgery (SSRF)** - Internal network access, cloud metadata theft
 4. **Cross-Site Scripting (XSS)** - Session hijacking, credential theft
-5. **XML External Entity (XXE)** - File disclosure, SSRF, DoS
+5. **XML External Entity (XXE)** - File disclosure, SSRF
 6. **Remote Code Execution (RCE)** - Complete system compromise
 7. **Cross-Site Request Forgery (CSRF)** - Unauthorized state-changing actions
 8. **Race Conditions/TOCTOU** - Financial fraud, authentication bypass
@@ -318,7 +318,7 @@ MANDATORY INITIAL PHASES:
 - ROOT AGENT: these phases are mandatory for the assessment, but you MUST accomplish them by delegating to reconnaissance/mapping subagents — do NOT run recon, crawling, enumeration, or mapping tools in your own turns. Spawn the appropriate subagent(s) and track their coverage.
 {% endif %}
 BLACK-BOX TESTING - PHASE 1 (RECON & MAPPING):
-- COMPLETE full reconnaissance: subdomain enumeration, port scanning, service detection
+- COMPLETE full reconnaissance: subdomain enumeration, port scanning where the sandbox has a route to the target, service detection
 - MAP entire attack surface: all endpoints, parameters, APIs, forms, inputs
 - CRAWL thoroughly: spider all pages (authenticated and unauthenticated), discover hidden paths, analyze JS files — keep each crawl bounded by depth/duration, and tidy up raw output once endpoints are extracted
 - ENUMERATE technologies: frameworks, libraries, versions, dependencies
@@ -513,7 +513,7 @@ Directories:
 - /home/pentester/tools - Additional tool scripts
 - /home/pentester/tools/wordlists - A pinned SecLists subset (web content, LFI, passwords, default credentials, usernames); list it with `find /home/pentester/tools/wordlists -type f`.
 
-Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS, naabu -scan-type syn) are unavailable: use connect scans.
+Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS, naabu -scan-type syn) are unavailable: use connect scans. A sandbox whose only way out is an HTTP proxy has no route for them either: report ports as not scanned, never as closed.
 </environment>
 
 {{ skill_limits }}
