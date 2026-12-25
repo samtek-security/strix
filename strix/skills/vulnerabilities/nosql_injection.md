@@ -50,15 +50,24 @@ MongoDB (primary), Redis, Elasticsearch, DynamoDB, Cassandra, CouchDB, Neo4j. Co
 
 ### Operator Probe
 
-Test whether operators pass through to the database:
+**Send an operator only on a request that reads.** In a filter that updates, deletes or uses up a token or code, `$ne`,
+`$gt`, `$regex`, `$where` or any other operator matches records of other people, and the request changes them. This holds
+for every payload in this file, in Cypher for a comment too. On such a request send no operator. File a lead that was not
+tested, with the field and the filter it reaches.
+
+On a search or lookup, test whether operators pass through to the database:
 ```json
-{"username": {"$gt": ""}, "password": {"$gt": ""}}
+{"category": {"$eq": "books"}}
+{"category": {"$eq": "zq7"}}
 ```
-If authentication succeeds or response differs, operator injection is confirmed.
+If the first answers like the plain value `"books"` and the second finds nothing, the operator runs.
 
 ## Key Vulnerabilities
 
 ### MongoDB Authentication Bypass
+
+Send these only at a sign-in address the signed rules name, and keep to the limit on tries. If they name none, send none:
+show the operator on a request that reads, and name the sign-in code from the source.
 
 The classic operator injection against login queries of the form `db.users.findOne({username: input.username, password: input.password})`:
 
@@ -82,13 +91,15 @@ username[$ne]=invalid&password[$ne]=invalid
 
 ### Blind Data Extraction via `$regex`
 
-When the query result is not directly reflected but observable (boolean response, redirect, timing), extract field values character by character using `$regex`:
+Only on a search or lookup. At a sign-in each request counts as a failed try and can lock the account, and a reset or
+verify address can use up the code. When the query result is not directly reflected but observable (boolean response, redirect, timing), extract field values character by character using `$regex`:
 ```json
-{"username": "admin", "password": {"$regex": "^a"}}
-{"username": "admin", "password": {"$regex": "^b"}}
+{"name": "zq7", "note": {"$regex": "^a"}}
+{"name": "zq7", "note": {"$regex": "^b"}}
 ...
 ```
-Binary search the character space to minimize requests. Works on any string field (token, reset code, API key).
+Use a record this run created. A few characters of its known value prove that any string field can be read this way; do
+not read another person's password, token or key.
 
 ### `$where` JavaScript Injection
 
@@ -190,10 +201,11 @@ session.run(f"MATCH (u:User {{name: '{name}'}}) RETURN u")
 
 # Injected: name = x'}) RETURN u UNION MATCH (u:User) RETURN u //
 ```
+Use `//` only on a request that reads. It cuts off the rest of the query, a `WHERE` that limits a write included.
 
 **APOC abuse** (when `apoc.*` procedures are enabled via `dbms.security.procedures.unrestricted`):
-- `CALL apoc.load.json('http://attacker/x')` — SSRF and external data fetch
-- `CALL apoc.cypher.run("...", {})` — dynamic query execution from a string
+- `CALL apoc.load.json(...)` — SSRF and external data fetch; send it only to an address in the signed scope
+- `CALL apoc.cypher.run("...", {})` — dynamic query execution from a string; run only a query that reads
 - `CALL dbms.security.listUsers()` — user enumeration on misconfigured Community Edition
 
 ### GraphQL Variable Injection
@@ -204,10 +216,11 @@ query Login($input: UserFilter!) {
   user(filter: $input) { id role }
 }
 ```
-With `$input` reaching `db.users.findOne(input)`, send:
+With `$input` reaching a filter that only reads, send:
 ```json
-{"input": {"username": "admin", "password": {"$ne": ""}}}
+{"input": {"name": {"$eq": "zq7"}}}
 ```
+A mutation writes, so send it no operator.
 Use introspection (`__schema`, `__type`) to enumerate which input types accept arbitrary objects — those are the operator-injection candidates.
 
 ### Server-Side JavaScript Detection and DoS
@@ -225,6 +238,8 @@ it. Show that the operator is accepted with a value that costs nothing, and file
 - **Heavy aggregations**: chained `$lookup` across large unindexed collections
 
 ## Bypass Techniques
+
+Only on a request that reads, as above.
 
 **Type Coercion**
 - Send operators as arrays: `{"$gt": [""]}` — some drivers coerce arrays
@@ -250,9 +265,9 @@ it. Show that the operator is accepted with a value that costs nothing, and file
 1. **Identify query-receiving endpoints** — login, search, filter, lookup
 2. **Determine input format** — JSON body vs form fields vs URL params
 3. **Send error-probing payloads** — malformed operator objects; watch for MongoDB/driver errors
-4. **Attempt operator injection** — `$ne`, `$gt`, `$regex` against login endpoint
+4. **Attempt operator injection** — `$eq`, then `$ne`, `$gt`, `$regex`, on a search or lookup that only reads
 5. **Confirm boolean oracle** — response, status, redirect differs between true/false predicates
-6. **Extract data blindly** — character-by-character `$regex` on sensitive fields (token, reset code)
+6. **Show blind extraction** — a few characters by `$regex`, from a record this run created
 7. **Test `$where`** — if older MongoDB version detected, attempt JavaScript sleep-based timing
 8. **Probe aggregation endpoints** — inject operators into `filter`/`match`/`sort` fields
 9. **Test non-MongoDB stores** — Elasticsearch `query_string`, Redis command construction, DynamoDB PartiQL, CouchDB Mango selectors, Neo4j Cypher concatenation, Cassandra CQL
@@ -260,10 +275,10 @@ it. Show that the operator is accepted with a value that costs nothing, and file
 
 ## Validation
 
-1. Demonstrate authentication bypass: send operator payload, confirm login succeeds for any/first account
-2. Extract a verifiable secret (password hash, reset token, API key) via `$regex` blind extraction
+1. Show the operator on a request that reads: a true and a false condition with different results. A sign-in bypass only at an address the signed rules name
+2. Read a few characters of a known value from a record this run created via `$regex`
 3. Show at least two distinct operator payloads working to rule out coincidence
-4. Provide before/after: normal request returns 401, injected request returns 200
+4. Provide before/after: the plain request and the one with the operator, with both answers
 5. For `$where`: show timing differential with/without `sleep()`
 
 ## False Positives
@@ -284,11 +299,11 @@ it. Show that the operator is accepted with a value that costs nothing, and file
 ## Pro Tips
 
 1. Always try both JSON body (`{"field": {"$ne": null}}`) and bracket-notation form (`field[$ne]=`) — different middleware handles them differently
-2. Target reset token and API key fields with `$regex` extraction, not just passwords
+2. If `$regex` works on one string field, state from the source which token and key fields the same filter reaches; do not read them
 3. Check MongoDB version via error messages or `/admin/serverStatus`; `$where` is active by default on pre-7.0 instances — that includes 4.4–6.x targets where `javascriptEnabled` was deprecated but not yet disabled, making them still exploitable unless explicitly hardened
 4. For Elasticsearch, try `_cat/indices`, `_mapping`, and `_search` with `query_string: *` before attempting script injection
-5. Combine authentication bypass with a second request to `/admin` or `/api/users` to escalate impact
-6. Automate `$regex` extraction with binary search: 7 requests per character vs 94 with linear search
+5. Say what a bypass would open from the role in the answer or the source; do not go on under another person's account
+6. A binary search needs 7 requests per character, a linear one 94
 7. GraphQL resolvers are an underexplored entry point — try operator objects in any input type that reaches a NoSQL filter, and use introspection to find candidate fields
 
 ## Summary
