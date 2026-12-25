@@ -424,6 +424,26 @@ async def test_the_agent_reads_why_a_denied_call_could_not_be_approved() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [True, False])
+async def test_a_channel_that_gives_no_hint_leaves_the_call_refused(
+    fails: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Gateway(_ScriptedGateway):
+        def refusal_hint(self, key: str) -> None:
+            if fails:
+                raise RuntimeError(f"canary {key}")
+
+    context = {INTERCEPTION_RULES_KEY: [_ask_rule()], APPROVAL_GATEWAY_KEY: Gateway(["denied"])}
+    state = await _resolve_interruptions(
+        _FakeInterruptedStream([_item()]), context=context, report=None
+    )
+    [(_, message)] = state.rejected
+    assert (message or "").startswith("Denied by interception rule 'ask-1' (denied).")
+    assert "None" not in (message or "") and "canary" not in (message or "") + caplog.text
+    assert ("RuntimeError" in caplog.text) is fails
+
+
+@pytest.mark.asyncio
 async def test_the_agent_reads_why_a_deferred_replay_could_not_be_approved() -> None:
     class Client:
         _is_gateway_capture = True
