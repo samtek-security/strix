@@ -385,6 +385,46 @@ def test_benchmark_network_uses_signed_engagement_and_refuses_invalid_identity(
         backends._benchmark_targets_network(str(spec), "e1")
 
 
+def _network_for(tmp_path: Any, host: str) -> str:
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "engagement_id": "e1",
+                "benchmark_target_host": host,
+                "scope": {"allow_hosts": [host]},
+            }
+        )
+    )
+    return backends._benchmark_targets_network(str(spec), "e1")
+
+
+def test_a_benchmark_host_that_names_nothing_joins_its_engagement_network(tmp_path: Any) -> None:
+    host = "0f1e2d3c4b5a69788796a5b4c3d2e1f0.target.test"
+    assert _network_for(tmp_path, host) == "recon-bench-8b5cc4df7eec7d32a7814eca4af047ae"
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        ".target.test",
+        "target.test",
+        "app.target.test",
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f.target.test",
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f00.target.test",
+        "0F1E2D3C4B5A69788796A5B4C3D2E1F0.target.test",
+        "a.0f1e2d3c4b5a69788796a5b4c3d2e1f0.target.test",
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f0.target.test.example.com",
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f0.target.test\n",
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f0.xbow.test",
+        "xben-005-24-runid00001.target.test",
+    ],
+)
+def test_any_other_benchmark_host_is_refused(tmp_path: Any, host: str) -> None:
+    with pytest.raises(ValueError, match="invalid benchmark target"):
+        _network_for(tmp_path, host)
+
+
 def test_benchmark_network_is_joined_before_agent_creation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
