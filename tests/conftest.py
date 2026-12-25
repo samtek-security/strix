@@ -149,6 +149,8 @@ def _isolate_mcp_config(
     """
     missing = tmp_path_factory.mktemp("mcp-isolation") / "no-servers.json"
     monkeypatch.setenv("STRIX_MCP_CONFIG", str(missing))
+    # Inside a Recon checkout the engine refuses that variable unless the class says it is a test.
+    monkeypatch.setenv("RECON_ENV_CLASS", "test")
     monkeypatch.delenv("STRIX_MCP_ONLY", raising=False)
     monkeypatch.delenv("STRIX_MCP_EXCLUDE", raising=False)
 
