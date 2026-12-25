@@ -950,7 +950,9 @@ class StrixDockerSandboxClient(DockerSandboxClient):
         """A new proof browser in place of one whose render crashed or ran out of time.
 
         A target that broke out could otherwise wait there for the next render. The old container is
-        gone before the new one starts, and a failure raises, so the caller renders in neither.
+        gone before the new one starts, and a failure raises, so the caller renders in neither. The
+        caller waits for one to end before it asks for another or for the teardown, also when it is
+        cancelled itself: two at once would leave a container that nobody knows of.
         """
         del session  # one client holds one session; the Kubernetes client is asked the same way
         proof = self.recon_proof
