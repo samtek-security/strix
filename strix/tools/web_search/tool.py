@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """Security-focused web research tools (Exa or Perplexity)."""
 
 from __future__ import annotations
