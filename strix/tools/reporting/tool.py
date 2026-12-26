@@ -23,6 +23,7 @@ from strix.report.proof import is_validated, lead_count
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy.tools import existing_request_ids
 from strix.tools.reporting.proof_signal import (
+    UNNAMED_WARNING,
     normalize_auth_role,
     normalize_proof_signal,
     observed_proof_signal,
@@ -2042,10 +2043,11 @@ async def create_vulnerability_report(
             black-box findings.
         proof_signal: ``auth_role`` and ``authz_bypass`` are kept only
             with it, and all three only when the report files as proven. What in the response to the
-            proving request shows the vulnerability, so a later retest can tell whether it is
-            still there. Give it for any finding proven by one HTTP
-            request. An object with one or more of these checks, all of
-            which must hold for the finding to reproduce:
+            proving request shows the EFFECT. Without it a proven finding stays a lead, and a later
+            retest cannot tell whether it is still there. Give it for any finding proven by one HTTP
+            request: something the target had to work out or look up, that the request itself does
+            not carry. A reflection alone shows no effect. An object with one or more of these
+            checks, all of which must hold for the finding to reproduce:
             ``{"body_marker": "text in the response body"}``,
             ``{"reflection": "payload echoed back unescaped"}``,
             ``{"header": {"name": "X-Debug", "contains": "stack"}}``
@@ -2107,6 +2109,7 @@ async def create_vulnerability_report(
         proof_signal, authz_bypass, signal_warning = await observed_proof_signal(
             ctx, proof_signal, proving, authz_bypass
         )
+        signal_warning = signal_warning or (None if proof_signal else UNNAMED_WARNING)
 
     agent_id, agent_name = _caller_identity(ctx)
 
