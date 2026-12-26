@@ -11,7 +11,7 @@ from agents.tool_context import ToolContext
 
 from strix.core.agents import AgentCoordinator
 from strix.core.pacing import ELAPSED_BUDGET_KEY
-from strix.report.input_pages import pages_without_result
+from strix.report.input_pages import list_note, pages_without_result
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.coverage.tools import _record_impl, hydrate_coverage_from_disk
 from strix.tools.exploitation import tool as exploitation
@@ -184,6 +184,37 @@ async def test_a_long_list_is_cut_where_the_agent_and_the_reader_see_it(state: R
     assert methodology.count("- `GET ") == 50
     assert methodology.endswith("may be incomplete.")
     assert len(_gaps(state)) == 60
+
+
+@pytest.mark.parametrize(
+    ("requests", "told"),
+    [
+        (False, "no request with input that it accepted was seen"),
+        (True, "forms that scripts draw are not"),
+    ],
+)
+async def test_an_application_drawn_by_scripts_is_named_and_never_holds(
+    state: ReportState, *, requests: bool, told: str
+) -> None:
+    proxy = _Proxy()
+    proxy.answer["script_drawn"] = [{"origin": BASE, "requests": requests}]
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    assert "untested_input_pages" not in done
+    assert state.scan_results is not None
+    methodology = state.scan_results["methodology"]
+    assert methodology.count(BASE) == 1
+    assert told in methodology
+    gaps = json.loads((state.get_run_dir() / "coverage.json").read_text())["gaps"]
+    assert [gap["kind"] for gap in gaps] == ["input_pages_not_listed"]
+
+
+def test_many_hosts_drawn_by_scripts_are_one_note_each_kind() -> None:
+    hosts = [{"origin": f"https://h{n}.example", "requests": n >= 25} for n in range(27)]
+    first, second = list_note({"pages": [], "script_drawn": hosts}).split("\n\n")
+    assert "h19.example and 5 more: runs scripts" in first
+    assert "h20.example" not in first
+    assert second.startswith("https://h25.example, https://h26.example: runs scripts")
 
 
 async def test_a_proxy_that_cannot_answer_is_no_empty_list(state: ReportState) -> None:
