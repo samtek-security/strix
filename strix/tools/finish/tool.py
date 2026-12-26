@@ -13,7 +13,7 @@ from agents import RunContextWrapper, function_tool
 from strix.core.agents import coordinator_from_context
 from strix.core.hooks import ROOT_WIND_DOWN_FRACTION
 from strix.core.pacing import describe, early_in_scan, scan_progress
-from strix.report.input_pages import RECORD_KEY, input_page_limitations
+from strix.report.input_pages import RUN_RECORD_KEY, input_page_limitations
 from strix.tools.coverage.discovery import DISCOVERY_COMPLETE
 
 
@@ -242,7 +242,7 @@ def _do_finish(
             "message": "Scan completed successfully",
             "vulnerabilities_found": vuln_count,
         }
-        if untested := (report_state.run_record.get(RECORD_KEY) or {}).get("untested"):
+        if untested := (report_state.run_record.get(RUN_RECORD_KEY) or {}).get("untested"):
             result["untested_input_pages"] = len(untested)
         result.update(coverage_summary)
         return result
@@ -352,12 +352,12 @@ def _settle_input_pages(
     report_state = get_global_report_state()
     if fetched is None or report_state is None:
         return None, {}
-    previous = report_state.run_record.get(RECORD_KEY)
+    previous = report_state.run_record.get(RUN_RECORD_KEY)
     holds = previous.get("holds", 0) if isinstance(previous, dict) else 0
     if fetched.get("pages") is None:
         note = "The pages that take input could not be listed, so untested ones are not named."
         record: dict[str, Any] = {"holds": holds, "untested": [], "note": note}
-        report_state.run_record[RECORD_KEY] = record
+        report_state.run_record[RUN_RECORD_KEY] = record
         return None, record
 
     untested = pages_without_result(
@@ -369,7 +369,7 @@ def _settle_input_pages(
     open_pages = [page for page in untested if not page.get("excluded")]
     progress = early_in_scan(inner)
     if open_pages and progress is not None and holds < _INPUT_PAGE_HOLDS:
-        report_state.run_record[RECORD_KEY] = {
+        report_state.run_record[RUN_RECORD_KEY] = {
             "holds": holds + 1,
             "untested": with_reasons(untested, _why_untested(inner, holds + 1)),
         }
@@ -392,7 +392,7 @@ def _settle_input_pages(
     record = {"holds": holds, "untested": with_reasons(untested, _why_untested(inner, holds))}
     if fetched.get("partial"):
         record["note"] = "The list of pages that take input may be incomplete."
-    report_state.run_record[RECORD_KEY] = record
+    report_state.run_record[RUN_RECORD_KEY] = record
     return None, record
 
 

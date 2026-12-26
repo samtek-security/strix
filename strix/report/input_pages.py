@@ -17,7 +17,7 @@ from strix.tools.coverage.discovery import is_discovery_entry
 
 
 #: Where ``finish_scan`` keeps its last answer in the run record.
-RECORD_KEY = "input_pages"
+RUN_RECORD_KEY = "input_pages"
 #: How many pages the report's prose names; ``coverage.json`` names every one.
 _NAMED_IN_REPORT = 50
 
@@ -76,7 +76,7 @@ def with_reasons(pages: list[dict[str, Any]], reason: str) -> list[dict[str, Any
 
 def input_page_gaps(run_record: dict[str, Any]) -> list[dict[str, Any]]:
     """The coverage record's gaps for the pages ``finish_scan`` found without a result."""
-    record = run_record.get(RECORD_KEY)
+    record = run_record.get(RUN_RECORD_KEY)
     if not isinstance(record, dict):
         return []
     gaps = [
