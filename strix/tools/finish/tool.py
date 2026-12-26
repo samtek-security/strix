@@ -12,7 +12,8 @@ from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
 from strix.core.hooks import ROOT_WIND_DOWN_FRACTION
-from strix.core.pacing import describe, early_in_scan
+from strix.core.pacing import describe, early_in_scan, scan_progress
+from strix.report.input_pages import RECORD_KEY, input_page_limitations
 from strix.tools.coverage.discovery import DISCOVERY_COMPLETE
 
 
@@ -184,7 +185,7 @@ def _do_finish(
     technical_analysis: str,
     recommendations: str,
     agent_graph: dict[str, Any],
-    discovery_limitations: str = "",
+    limitations: str = "",
 ) -> dict[str, Any]:
     if parent_id is not None:
         return {
@@ -220,7 +221,7 @@ def _do_finish(
             executive_summary=executive_summary.strip(),
             # Appended after validation, so the limitations can never stand in for
             # a methodology the agent did not write.
-            methodology=methodology.strip() + discovery_limitations,
+            methodology=methodology.strip() + limitations,
             technical_analysis=technical_analysis.strip(),
             recommendations=recommendations.strip(),
         )
@@ -241,6 +242,8 @@ def _do_finish(
             "message": "Scan completed successfully",
             "vulnerabilities_found": vuln_count,
         }
+        if untested := (report_state.run_record.get(RECORD_KEY) or {}).get("untested"):
+            result["untested_input_pages"] = len(untested)
         result.update(coverage_summary)
         return result
 
@@ -302,6 +305,104 @@ def _early_finish_refusal(inner: dict[str, Any]) -> dict[str, Any] | None:
         "skipped_classes": skipped,
         "scan_progress": {name: round(used, 3) for name, used in progress.items()},
     }
+
+
+#: How often a run is held for pages without a result, and how many it is told of at a time.
+_INPUT_PAGE_HOLDS = 2
+_INPUT_PAGES_NAMED = 20
+
+
+async def _fetched_input_pages(ctx: RunContextWrapper) -> dict[str, Any] | None:
+    """The proxy's list of fetched pages that take input. None when this proxy keeps none.
+
+    ``pages`` is None when it keeps one and could not be asked, which is not an empty list.
+    """
+    from strix.tools.proxy.tools import resolve_proxy_client
+
+    client = await resolve_proxy_client(ctx)
+    ask = getattr(client, "input_pages", None)
+    if ask is None:
+        return None
+    try:
+        found: dict[str, Any] = await ask()
+    except Exception:
+        logger.exception("finish_scan: the proxy did not list the pages that take input")
+        return {"pages": None}
+    return found
+
+
+def _why_untested(inner: dict[str, Any], holds: int) -> str:
+    progress = scan_progress(inner)
+    spent = {name: used for name, used in progress.items() if used >= ROOT_WIND_DOWN_FRACTION}
+    if spent:
+        return f"no result was recorded, and the scan had used {describe(spent)}"
+    asked = f", although the scan was held {holds} time(s) for it" if holds else ""
+    return f"no result and no reason was recorded{asked}"
+
+
+def _settle_input_pages(
+    inner: dict[str, Any], fetched: dict[str, Any] | None
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Why the root may not finish yet, if so, and otherwise what the report says of these pages."""
+    from strix.report.input_pages import describe_page, pages_without_result, with_reasons
+    from strix.report.state import get_global_report_state
+    from strix.tools.coverage.tools import assessed_entries
+    from strix.tools.exploitation.tool import queued_candidates
+
+    report_state = get_global_report_state()
+    if fetched is None or report_state is None:
+        return None, {}
+    previous = report_state.run_record.get(RECORD_KEY)
+    holds = previous.get("holds", 0) if isinstance(previous, dict) else 0
+    if fetched.get("pages") is None:
+        note = "The pages that take input could not be listed, so untested ones are not named."
+        record: dict[str, Any] = {"holds": holds, "untested": [], "note": note}
+        report_state.run_record[RECORD_KEY] = record
+        return None, record
+
+    untested = pages_without_result(
+        fetched["pages"],
+        assessed_entries(),
+        report_state.get_existing_vulnerabilities(),
+        queued_candidates(),
+    )
+    open_pages = [page for page in untested if not page.get("excluded")]
+    progress = early_in_scan(inner)
+    if open_pages and progress is not None and holds < _INPUT_PAGE_HOLDS:
+        report_state.run_record[RECORD_KEY] = {
+            "holds": holds + 1,
+            "untested": with_reasons(untested, _why_untested(inner, holds + 1)),
+        }
+        report_state.save_run_data()
+        named = [describe_page(page) for page in open_pages[:_INPUT_PAGES_NAMED]]
+        return {
+            "success": False,
+            "scan_completed": False,
+            "error": (
+                f"Cannot finish yet: {len(open_pages)} fetched page(s) take input and have no "
+                "coverage entry, finding or queued candidate naming their route, and the scan "
+                f"has used only {describe(progress)}. Give each to an agent, or call "
+                "record_coverage with its path in surface and the reason it was not tested in "
+                f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
+                "still open is reported as not tested."
+            ),
+            "untested_pages": named,
+            "untested_pages_not_shown": len(open_pages) - len(named),
+        }, {}
+    record = {"holds": holds, "untested": with_reasons(untested, _why_untested(inner, holds))}
+    if fetched.get("partial"):
+        record["note"] = "The list of pages that take input may be incomplete."
+    report_state.run_record[RECORD_KEY] = record
+    return None, record
+
+
+async def _open_work(
+    ctx: RunContextWrapper, inner: dict[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """The refusal over classes or pages still open, if any, and the record of the pages."""
+    if (early := _early_finish_refusal(inner)) is not None:
+        return early, {}
+    return await asyncio.to_thread(_settle_input_pages, inner, await _fetched_input_pages(ctx))
 
 
 def _coverage_summary(
@@ -631,9 +732,9 @@ async def finish_scan(
             ensure_ascii=False,
             default=str,
         )
-    early = _early_finish_refusal(inner) if parent_id is None else None
-    if early is not None:
-        return json.dumps(early, ensure_ascii=False, default=str)
+    refusal, input_pages = await _open_work(ctx, inner) if parent_id is None else (None, {})
+    if refusal is not None:
+        return json.dumps(refusal, ensure_ascii=False, default=str)
 
     discovery = (
         await asyncio.to_thread(
@@ -656,7 +757,7 @@ async def finish_scan(
         technical_analysis=technical_analysis,
         recommendations=recommendations,
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
-        discovery_limitations=_discovery_limitations(discovery),
+        limitations=_discovery_limitations(discovery) + input_page_limitations(input_pages),
     )
     if discovery is not None:
         result["discovery"] = discovery
