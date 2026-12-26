@@ -16,7 +16,10 @@ from strix.tools.exploitation import tool as ex
 from strix.tools.proxy import tools as proxy_tools
 from strix.tools.reporting import tool as reporting_tool
 from strix.tools.reporting.proof_signal import (
+    CONTROL_WARNING,
     DENIED_BYPASS_WARNING,
+    ECHOED_WARNING,
+    UNNAMED_WARNING,
     UNOBSERVED_WARNING,
     UNTIMED_WARNING,
     normalize_auth_role,
@@ -88,6 +91,66 @@ async def _create(**extra: Any) -> dict[str, Any]:
 
 
 _RESPONSE = b"HTTP/1.1 200 OK\r\nX-Debug: full stack\r\n\r\nroot:x:0:0:root:/root"
+
+
+def _exchanges(monkeypatch: pytest.MonkeyPatch, **exchanges: tuple[bytes, bytes] | None) -> None:
+    """Each id's (request, response); None for one that cannot be read."""
+
+    class Client:
+        async def view(self, cited: str) -> Any:
+            found = exchanges.get(cited)
+            if found is None:
+                return None
+            return SimpleNamespace(
+                request=SimpleNamespace(raw=found[0]),
+                response=SimpleNamespace(raw=found[1], roundtrip_time=0),
+            )
+
+    async def client(_ctx: Any) -> Client:
+        return Client()
+
+    async def call(c: Client, fn: Any) -> Any:
+        return await fn(c)
+
+    async def get(c: Client, cited: str, *, part: str) -> Any:  # noqa: ARG001
+        return await c.view(cited)
+
+    monkeypatch.setattr(proxy_tools, "resolve_proxy_client", client)
+    monkeypatch.setattr(proxy_tools, "_call", call)
+    monkeypatch.setattr(proxy_tools.caido_api, "get_request_with_client", get)
+
+
+_ATTACK = b"GET /item?id=7*191 HTTP/1.1\r\n\r\n"
+_SHOWN = b"HTTP/1.1 200 OK\r\n\r\nfound 1337"
+_PLAIN = b"HTTP/1.1 200 OK\r\n\r\nfound 7"
+
+
+@pytest.mark.parametrize(
+    ("trigger", "control", "marker", "warning"),
+    [
+        ((_ATTACK, _SHOWN), (_ATTACK, _PLAIN), "1337", None),
+        ((_ATTACK, _SHOWN), None, "found", CONTROL_WARNING),
+        ((_ATTACK, _SHOWN), (_ATTACK, _PLAIN), "found", CONTROL_WARNING),
+        ((b"GET /?q=1337 HTTP/1.1\r\n\r\n", _SHOWN), (_ATTACK, _PLAIN), "1337", ECHOED_WARNING),
+        (
+            (b"GET /?q=found%201337 HTTP/1.1\r\n\r\n", _SHOWN),
+            (_ATTACK, _PLAIN),
+            "found 1337",
+            ECHOED_WARNING,
+        ),
+    ],
+)
+async def test_a_sign_has_to_set_the_proving_answer_apart(
+    monkeypatch: pytest.MonkeyPatch,
+    trigger: tuple[bytes, bytes],
+    control: tuple[bytes, bytes] | None,
+    marker: str,
+    warning: str | None,
+) -> None:
+    _exchanges(monkeypatch, attack=trigger, control=control)
+    signal = {"body_marker": marker}
+    result = await observed_proof_signal(cast("Any", None), signal, "attack", None, "control")
+    assert result == ((signal if warning is None else None), None, warning)
 
 
 def _capture(monkeypatch: pytest.MonkeyPatch, raw: bytes = _RESPONSE, roundtrip: int = 0) -> None:
@@ -478,6 +541,20 @@ async def test_promotion_carries_the_signal_onto_the_report(
         "member",
         True,
     )
+
+
+async def test_a_promotion_that_names_no_sign_says_so_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def verified(*_args: Any, **_kwargs: Any) -> tuple[Any, ...]:
+        return ["1"], "exploited", None, "caido", None, None
+
+    monkeypatch.setattr(ex, "assess_proof_with_integrity", verified)
+    _capture(monkeypatch)
+    out, rs = await _promote(_exploited(caido_request_id="1"), {}, tmp_path, monkeypatch)
+    assert out["success"], out
+    assert UNNAMED_WARNING in out["warning"]
+    assert "proof_signal" not in rs.vulnerability_reports[0]
 
 
 async def test_promotion_with_a_secret_signal_leaves_the_item_queued(

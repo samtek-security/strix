@@ -1,9 +1,10 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """The signal that proved a finding, in the shape a live retest can compare against.
 
-A retest replays the proof request and looks for this signal instead of trusting the status
-code alone. It is stored in the report and sent back to the target, so every literal must be
-bounded and survive secret redaction unchanged.
+It decides whether a proven finding counts as confirmed: the recorded answer has to show what the
+agent says the effect is. A retest also replays the proof request and looks for it instead of
+trusting the status code alone. It is stored in the report and sent back to the target, so every
+literal must be bounded and survive secret redaction unchanged.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import logging
 import math
 import re
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote_plus
 
 
 if TYPE_CHECKING:
@@ -33,6 +35,21 @@ UNOBSERVED_WARNING = (
 UNTIMED_WARNING = (
     "proof_signal was not stored: this capture records no response time, so timing cannot be "
     "checked on it. Use a body, reflection or header check if the response shows one."
+)
+ECHOED_WARNING = (
+    "proof_signal was not stored: the request itself carries that body_marker, so an answer that "
+    "only repeats the request would show it too. Name something the target had to work out or look "
+    "up, such as the result of a calculation or data it holds, and set it with "
+    "update_vulnerability_report."
+)
+CONTROL_WARNING = (
+    "proof_signal was not stored: the comparison exchange shows it too, or could not be read, so "
+    "it does not set the effect apart. Name what only the proving response shows and set it with "
+    "update_vulnerability_report."
+)
+UNNAMED_WARNING = (
+    "no proof_signal was named, so this finding stays a lead: the exchange is proven and its "
+    "effect is not. Name what in the proving response shows the effect, with update_vulnerability_report."
 )
 _CHECKS = ("body_marker", "reflection", "header", "timing")
 _MAX_LITERAL = 512
@@ -151,15 +168,31 @@ def _response_shows(signal: dict[str, Any], raw: str, roundtrip_ms: float | None
     return True
 
 
+def _echoes(signal: dict[str, Any], request: str) -> bool:
+    marker = signal.get("body_marker")
+    return bool(marker) and (marker in request or marker in unquote_plus(request))
+
+
+def _text(raw: Any) -> str:
+    if isinstance(raw, bytes | bytearray):
+        return bytes(raw).decode("utf-8", errors="replace")
+    return raw if isinstance(raw, str) else ""
+
+
 def _is_denial(raw: str) -> bool:
     status_line = raw.split("\n", 1)[0].split()
     return len(status_line) > 1 and status_line[1] in ("401", "403")
 
 
 async def observed_proof_signal(
-    ctx: RunContextWrapper, raw: Any, exchange_id: str | None, authz_bypass: bool | None = None
+    ctx: RunContextWrapper,
+    raw: Any,
+    exchange_id: str | None,
+    authz_bypass: bool | None = None,
+    control_id: str | None = None,
 ) -> tuple[Any, bool | None, str | None]:
-    """Keep a signal only when the captured proving response shows it.
+    """Keep a signal only when the captured proving response shows it, and neither the request
+    nor the comparison exchange ``control_id`` does.
 
     A retest can clear a finding when the stored value is absent from the replayed response, so
     a mistyped or remembered value could clear a live one. With no signal stored, the retest
@@ -176,18 +209,29 @@ async def observed_proof_signal(
     try:
         client = await resolve_proxy_client(ctx) if exchange_id else None
         if client is not None:
-            result = await _call(
-                client,
-                lambda c: caido_api.get_request_with_client(c, str(exchange_id), part="response"),
-            )
+
+            async def exchange(cited: str) -> Any:
+                return await _call(
+                    client,
+                    lambda c: caido_api.get_request_with_client(c, cited, part="response"),
+                )
+
+            result = await exchange(str(exchange_id))
             response = getattr(result, "response", None)
-            captured = getattr(response, "raw", None)
-            if isinstance(captured, bytes | bytearray):
-                captured = bytes(captured).decode("utf-8", errors="replace")
+            captured = _text(getattr(response, "raw", None))
             roundtrip = getattr(response, "roundtrip_time", None)
             if captured and "timing" in signal and not roundtrip:
                 return None, None, UNTIMED_WARNING
             if captured and _response_shows(signal, captured, roundtrip):
+                if _echoes(signal, _text(getattr(getattr(result, "request", None), "raw", None))):
+                    return None, None, ECHOED_WARNING
+                if control_id and control_id != exchange_id:
+                    control = getattr(await exchange(str(control_id)), "response", None)
+                    baseline = _text(getattr(control, "raw", None))
+                    if not baseline or _response_shows(
+                        signal, baseline, getattr(control, "roundtrip_time", None)
+                    ):
+                        return None, None, CONTROL_WARNING
                 if authz_bypass and _is_denial(captured):
                     return signal, False, DENIED_BYPASS_WARNING
                 return signal, authz_bypass, None
