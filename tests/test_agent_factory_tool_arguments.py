@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
-from typing import Any, cast
+from typing import Any, Literal, TypedDict, cast
 
 import pytest
-from agents.tool import FunctionTool
+from agents.tool import FunctionTool, function_tool
+from agents.tool_context import ToolContext
 
 from strix.agents import factory
 from strix.tools.notes.tools import list_notes
-from strix.tools.reporting.tool import list_reports
+from strix.tools.reporting.tool import create_vulnerability_report, list_reports
 
 
 def _capturing_tool(
@@ -253,3 +255,78 @@ def test_real_tool_schemas_declare_optional_filters_as_nullable() -> None:
         schema = tool.params_json_schema
         for param in params:
             assert factory._is_nullable(param, schema["properties"][param], schema)
+
+
+class _Place(TypedDict):
+    file: str
+    line: int
+
+
+_ran: list[str] = []
+
+
+@function_tool(strict_mode=False)
+async def _made_up_tool(
+    title: str,
+    mode: Literal["quick", "deep"],
+    places: list[_Place] | None = None,
+    parts: dict[str, str] | None = None,
+    count: int = 1,
+) -> str:
+    """A tool with every kind of field."""
+    _ran.append(f"{title}{mode}{places}{parts}{count}")
+    return "ran"
+
+
+async def _call(tool: FunctionTool, payload: dict[str, Any]) -> str:
+    arguments = json.dumps(payload)
+    ctx = ToolContext(context={}, tool_name=tool.name, tool_call_id="c1", tool_arguments=arguments)
+    wrapped = factory._with_coerced_arguments(dataclasses.replace(tool))
+    return cast("str", await wrapped.on_invoke_tool(ctx, arguments))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("details_logged", [True, False])
+async def test_a_refused_call_names_every_field_and_no_value(
+    monkeypatch: pytest.MonkeyPatch, details_logged: bool
+) -> None:
+    monkeypatch.setattr("agents._debug.DONT_LOG_TOOL_DATA", not details_logged)
+    _ran.clear()
+    result = await _call(
+        _made_up_tool,
+        {
+            "mode": "made-up-mode",
+            "places": [{"file": "a.py", "line": 3}, {"line": "made-up-line"}],
+            "parts": {"made-up-key": ["made-up-part"]},
+            "count": None,
+        },
+    )
+    for fault in (
+        "title is missing (string)",
+        'mode must be one of "quick", "deep"',
+        "places[1].file is missing (string)",
+        "places[1].line must be integer",
+        "each value in parts must be string",
+        "count must be integer",
+    ):
+        assert fault in result, fault
+    assert "places[0]" not in result
+    assert "made-up" not in result
+    assert _ran == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_tool_takes_is_not_judged_by_the_schema() -> None:
+    _ran.clear()
+    # The library takes a number written as text, which the schema alone would refuse.
+    assert await _call(_made_up_tool, {"title": "t", "mode": "deep", "count": "2"}) == "ran"
+    assert _ran == ["tdeepNoneNone2"]
+
+
+@pytest.mark.asyncio
+async def test_a_report_without_its_severity_parts_is_told_so() -> None:
+    schema = create_vulnerability_report.params_json_schema
+    payload = {key: "x" for key in schema["required"] if key != "cvss_breakdown"}
+    result = await _call(create_vulnerability_report, payload)
+    assert "cvss_breakdown is missing (object)" in result
+    assert result.count(" is missing") == 1

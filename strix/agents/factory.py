@@ -9,19 +9,20 @@ import inspect
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from agents.agent import ToolsToFinalOutputResult
+from agents.exceptions import ModelBehaviorError
 from agents.sandbox import SandboxAgent
 from agents.sandbox.capabilities import Filesystem, Shell
 from agents.sandbox.errors import InvalidManifestPathError
 from agents.sandbox.session.pty_types import PTY_YIELD_TIME_MS_MAX
-from agents.tool import CustomTool, FunctionTool, Tool
+from agents.tool import CustomTool, FunctionTool, Tool, default_tool_error_function
 from pydantic import ValidationError
 
 from strix.agents.prompt import render_system_prompt
 from strix.config import load_settings
-from strix.config.tool_call_arguments import describe_malformed_arguments
+from strix.config.tool_call_arguments import describe_malformed_arguments, describe_schema_faults
 from strix.core import interception
 from strix.tools.agents_graph.tools import (
     agent_finish,
@@ -280,13 +281,21 @@ def _with_coerced_arguments(tool: FunctionTool) -> FunctionTool:
     invoke_tool = tool.on_invoke_tool
     schema = tool.params_json_schema
     nullish = tool.name.startswith(_QUERY_TOOL_PREFIXES)
+    refusal = default_tool_error_function(
+        cast("Any", None), ModelBehaviorError(f"Invalid JSON input for tool {tool.name}")
+    )
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
         malformed = describe_malformed_arguments(tool.name, raw_input)
         if malformed is not None:
             logger.debug("Tool %s got malformed arguments; asking the model to re-issue", tool.name)
             return malformed
-        return await invoke_tool(ctx, _coerce_arguments(raw_input, schema, nullish=nullish))
+        arguments = _coerce_arguments(raw_input, schema, nullish=nullish)
+        result = await invoke_tool(ctx, arguments)
+        if isinstance(result, str) and result.startswith(refusal):
+            # The SDK keeps the reason to itself, because its own text would quote the arguments.
+            return describe_schema_faults(tool.name, arguments, schema) or refusal
+        return result
 
     tool.on_invoke_tool = invoke
     tool._strix_coerced = True  # type: ignore[attr-defined]
