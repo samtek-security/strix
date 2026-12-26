@@ -194,6 +194,11 @@ async def test_a_replayed_refusal_gets_only_the_turns_left(
 async def test_a_parked_refusal_resumed_by_its_parent_gets_only_the_turns_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+
+    async def kept(*_args: Any, **_kwargs: Any) -> bool:
+        return False  # the refused content is still in the session, so the child parks
+
+    monkeypatch.setattr(execution, "_drop_persisted_refusal", kept)
     coordinator = await _graph()
     session = await _session(tmp_path, coordinator)
     _no_compaction(monkeypatch)
