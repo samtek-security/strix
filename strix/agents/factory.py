@@ -294,7 +294,7 @@ def _with_coerced_arguments(tool: FunctionTool) -> FunctionTool:
         result = await invoke_tool(ctx, arguments)
         if isinstance(result, str) and result.startswith(refusal):
             # The SDK keeps the reason to itself, because its own text would quote the arguments.
-            return describe_schema_faults(tool.name, arguments, schema) or refusal
+            return describe_schema_faults(tool.name, arguments, schema) or result
         return result
 
     tool.on_invoke_tool = invoke

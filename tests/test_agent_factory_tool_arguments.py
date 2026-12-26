@@ -324,6 +324,21 @@ async def test_a_call_the_tool_takes_is_not_judged_by_the_schema() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_result_that_quotes_the_refusal_is_kept() -> None:
+    quoted = (
+        "An error occurred while running the tool. Please try again. "
+        "Error: Invalid JSON input for tool probe: from the page"
+    )
+
+    @function_tool(name_override="probe")
+    async def probe(x: str) -> str:
+        """Return a page."""
+        return quoted + x
+
+    assert await _call(probe, {"x": "!"}) == quoted + "!"
+
+
+@pytest.mark.asyncio
 async def test_a_report_without_its_severity_parts_is_told_so() -> None:
     schema = create_vulnerability_report.params_json_schema
     payload = {key: "x" for key in schema["required"] if key != "cvss_breakdown"}
