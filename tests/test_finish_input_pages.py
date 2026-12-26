@@ -193,6 +193,8 @@ async def test_a_proxy_that_cannot_answer_is_no_empty_list(state: ReportState) -
     assert done["scan_completed"] is True, done
     assert state.scan_results is not None
     assert "could not be listed" in state.scan_results["methodology"]
+    gaps = json.loads((state.get_run_dir() / "coverage.json").read_text())["gaps"]
+    assert [gap["kind"] for gap in gaps] == ["input_pages_not_listed"]
 
 
 @pytest.mark.parametrize("proxy", [None, object()])

@@ -77,15 +77,19 @@ def with_reasons(pages: list[dict[str, Any]], reason: str) -> list[dict[str, Any
 def input_page_gaps(run_record: dict[str, Any]) -> list[dict[str, Any]]:
     """The coverage record's gaps for the pages ``finish_scan`` found without a result."""
     record = run_record.get(RECORD_KEY)
-    untested = record.get("untested") if isinstance(record, dict) else None
-    return [
+    if not isinstance(record, dict):
+        return []
+    gaps = [
         {
             "kind": "untested_input_page",
             "surface": describe_page(page),
             "detail": f"{describe_page(page)} takes input and was not tested: {page['reason']}.",
         }
-        for page in untested or []
+        for page in record.get("untested") or []
     ]
+    if note := record.get("note"):
+        gaps.append({"kind": "input_pages_not_listed", "detail": note})
+    return gaps
 
 
 def input_page_limitations(record: dict[str, Any]) -> str:
