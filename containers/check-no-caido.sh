@@ -125,8 +125,9 @@ docs="$( { [ ! -d usr/share/doc ] || find usr/share/doc \( -type f -o -type l \)
                 # Text whatever its encoding: UTF-8, or Latin-1, which old copyright files use.
                 # grep -a reads bytes, so an accented Latin-1 notice naming Caido is found. A file
                 # with a NUL byte is binary and skipped. A read error is an audit failure.
-                awk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null
-                ask=$?
+                # dash keeps set -e inside $( ), so a plain awk that exits 9 would end the search.
+                ask=0
+                awk '{ if (index($0, "\000") > 0) bad = 1 } END { exit bad ? 9 : 0 }' "$p" 2>/dev/null || ask=$?
                 if [ "$ask" -eq 0 ]; then
                     if grep -aiq caido "$p" 2>/dev/null; then printf '%s\n' "$p"
                     elif [ $? -eq 1 ]; then printf '%s\n' ""

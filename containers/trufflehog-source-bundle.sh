@@ -298,7 +298,8 @@ rebuild() (
         go build -ldflags "$(ldflags)" -o "$work/trufflehog" .) || die "the offline build failed"
     reported="$("$work/trufflehog" --version 2>&1)" || die "the rebuilt binary does not run"
     [ "$reported" = "trufflehog $version" ] || die "the rebuilt binary reports '$reported', not 'trufflehog $version'"
-    mv -nT "$work/trufflehog" "$out" || die "cannot write $out"
+    # Some versions of mv exit 1 when -n keeps an existing file, others exit 0.
+    mv -nT "$work/trufflehog" "$out" || die "cannot write $out: the move failed, or it appeared during the build"
     [ ! -e "$work/trufflehog" ] || die "$out appeared during the build; nothing was written"
     echo "rebuilt $tag: $out reports '$reported'"
 )
