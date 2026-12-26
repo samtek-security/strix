@@ -150,10 +150,14 @@ async def test_poc_text_without_an_exchange_id_is_a_lead(report_state: ReportSta
 
 
 @pytest.mark.asyncio
-async def test_a_cited_resolvable_exchange_still_validates_with_no_warning(
+async def test_a_cited_exchange_that_shows_its_effect_validates_with_no_warning(
     report_state: ReportState,
 ) -> None:
-    result = await _file(_Capture({_GOOD}), http_exchange_ids=[_GOOD])
+    result = await _file(
+        _Capture({_GOOD}),
+        http_exchange_ids=[_GOOD],
+        proof_signal={"body_marker": "SQL syntax error"},
+    )
     report = _filed(report_state)
     assert report["proof_status"] == "exploited"
     assert report["http_exchange_ids"] == [_GOOD]
