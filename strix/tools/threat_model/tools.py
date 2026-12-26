@@ -68,7 +68,7 @@ def _git(repo: Path, args: list[str]) -> str | None:
             timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.debug("git %s failed in %s", args, repo, exc_info=True)
+        logger.debug("git %s failed", args[0], exc_info=True)
         return None
     if result.returncode != 0:
         return None

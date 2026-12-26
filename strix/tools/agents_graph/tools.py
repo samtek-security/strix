@@ -911,7 +911,7 @@ async def create_agent(  # noqa: PLR0911, PLR0917
             **({VALIDATES_TAG: candidate} if candidate else {}),
         )
     except Exception as e:
-        logger.exception("create_agent: scan runner failed to spawn child '%s'", name)
+        logger.exception("create_agent: scan runner failed to spawn a child")
         return json.dumps(
             {"success": False, "error": f"child spawn failed: {e!s}"},
             ensure_ascii=False,
@@ -920,9 +920,8 @@ async def create_agent(  # noqa: PLR0911, PLR0917
 
     if result.get("success"):
         logger.info(
-            "create_agent: spawned %s (%s) parent=%s skills=%d task_len=%d",
+            "create_agent: spawned %s parent=%s skills=%d task_len=%d",
             result.get("agent_id"),
-            name,
             parent_id or "-",
             len(skill_list),
             len(task or ""),
@@ -1348,10 +1347,10 @@ async def stop_agent(
         evidence.append(entry)
 
     logger.info(
-        "stop_agent: target=%s cascade=%s reason=%r",
+        "stop_agent: target=%s cascade=%s reason_len=%d",
         target_agent_id,
         cascade,
-        reason,
+        len(reason),
     )
     note = "Cancellation is graceful — current turn completes first. "
     note += (

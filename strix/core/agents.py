@@ -418,7 +418,7 @@ class AgentCoordinator:
             if class_key:
                 self.metadata[agent_id]["class_key"] = class_key
             self.runtimes.setdefault(agent_id, AgentRuntime())
-        logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
+        logger.info("agent.register %s parent=%s", agent_id, parent_id or "-")
         await self._maybe_snapshot()
 
     def _occupied_locked(self, agent_id: str) -> bool:

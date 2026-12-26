@@ -9,8 +9,9 @@ closes all three:
   ``_log_line_sink``, a provider failure logged with ``logger.exception`` in
   the agent run loop, a sink that raised - can carry an exception message or a
   full traceback that echoes a key. :class:`RedactingFilter`, attached to every
-  scan/console handler, scrubs the final formatted record (merged args and
-  folded traceback) whatever logger produced it.
+  scan/console handler, names each exception by its type instead of quoting it and
+  scrubs the final formatted record (merged args and folded traceback) whatever
+  logger produced it.
 * **The structured request-log event.** The run.json timing sink and any
   deployment sink receive an :class:`~strix.llm.request_log.LlmRequestEvent`.
   :func:`enclave_safe`, applied once at :func:`strix.llm.request_log.emit`,
@@ -40,7 +41,9 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+import sys
+import traceback
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -650,20 +653,65 @@ def enclave_safe(event: LlmRequestEvent) -> LlmRequestEvent:
         )
 
 
+def _chain(exc: BaseException | None) -> Iterator[BaseException]:
+    """The exception and every other one behind it or in it."""
+    waiting, seen = [exc], set()
+    while waiting:
+        if (one := waiting.pop(0)) is None or id(one) in seen:
+            continue
+        seen.add(id(one))
+        yield one
+        waiting += [one.__cause__, one.__context__, *getattr(one, "exceptions", ())]
+
+
+def _type_name(exc: BaseException) -> str:
+    """The exception's type and the numbers it carries, never its text."""
+    kind = type(exc)
+    said = [
+        f"{field}={value}"
+        for field in ("status_code", "status", "code", "errno")
+        if type(value := getattr(exc, field, None)) is int
+    ]
+    name = f"{kind.__module__}.{kind.__qualname__}"
+    return f"{name}({', '.join(said)})" if said else name
+
+
+def _without_exception_text(record: logging.LogRecord) -> str:
+    """The record's line and traceback with each exception named instead of quoted: its message
+    can carry agent text, tool arguments or a value only the egress gateway knows."""
+    logged = record.exc_info[1] if isinstance(record.exc_info, tuple) else None
+    args = record.args.values() if isinstance(record.args, Mapping) else record.args or ()
+    # The line itself can quote an exception it was given, or the one being handled.
+    quoted = [logged, sys.exc_info()[1], *(a for a in args if isinstance(a, BaseException))]
+    names = {
+        text: _type_name(exc)
+        for source in quoted
+        for exc in _chain(source)
+        for text in (str(exc), repr(exc))
+        if len(text) > 3
+    }
+    message = record.getMessage()
+    for text in sorted(names, key=len, reverse=True):
+        message = message.replace(text, names[text])
+    places = [
+        "".join([_type_name(exc), "\n", *traceback.format_tb(exc.__traceback__)]).rstrip("\n")
+        for exc in _chain(logged)
+    ]
+    return "\n".join([message, *places])
+
+
 class RedactingFilter(logging.Filter):
     """Scrub secrets from every record a handler writes, whatever its source.
 
-    Merges args into the message, folds any traceback/stack into it, scrubs the
-    result, and clears ``exc_info`` so the handler cannot re-append the raw
-    traceback. Fails closed: a redaction error drops the record's text rather
-    than writing it raw.
+    Merges args into the message, names each exception instead of quoting it, folds
+    any traceback/stack into it, scrubs the result, and clears ``exc_info`` so the
+    handler cannot re-append the raw traceback. Fails closed: a redaction error drops
+    the record's text rather than writing it raw.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            message = record.getMessage()
-            if record.exc_info:
-                message = f"{message}\n{logging.Formatter().formatException(record.exc_info)}"
+            message = _without_exception_text(record)
             if record.stack_info:
                 message = f"{message}\n{record.stack_info}"
             record.msg = redact_text(message)

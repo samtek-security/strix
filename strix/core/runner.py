@@ -1244,10 +1244,9 @@ async def _run_scan(
                 logger.error(
                     "Scan %s ended without calling finish_scan. The agent "
                     "emitted a text-only turn instead of a lifecycle tool call, "
-                    "so no executive report was written. Final output (first "
-                    "300 chars): %r",
+                    "so no executive report was written. output_len=%d",
                     scan_id,
-                    str(final)[:300],
+                    len(str(final or "")),
                 )
         return result  # noqa: TRY300
     except BudgetExceededError as exc:

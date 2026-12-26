@@ -425,10 +425,10 @@ async def check_duplicate(
         _validate_duplicate_reference(result, existing_reports)
 
         logger.info(
-            "Deduplication check: is_duplicate=%s, confidence=%.2f, reason=%s",
+            "Deduplication check: is_duplicate=%s, confidence=%.2f, reason_len=%d",
             result["is_duplicate"],
             result["confidence"],
-            result["reason"][:100],
+            len(result["reason"]),
         )
 
     except Exception as e:

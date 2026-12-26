@@ -602,7 +602,7 @@ class ReportState:
             with self._report_data_lock:
                 self.vulnerability_reports.append(report)
                 self._publish_reports()
-        logger.info(f"Added vulnerability report: {report_id} - {title}")
+        logger.info("Added vulnerability report: %s", report_id)
         posthog.finding(severity, cwe=cwe, is_cve=bool(cve))
         scarf.finding(severity, cwe=cwe, is_cve=bool(cve))
 
@@ -1073,7 +1073,7 @@ class ReportState:
             logger.exception("could not remove %s", md_path)
 
         self.proof_captures.pop(report_id, None)
-        logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
+        logger.info("Deleted vulnerability report %s", report_id)
         return report
 
     def _publish_reports(self) -> None:
