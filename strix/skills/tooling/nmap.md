@@ -51,7 +51,7 @@ Critical correctness rules:
 - Keep discovery scans tight: use explicit important ports or a small `--top-ports` profile unless broader coverage is explicitly required.
 - In sandboxed runs, avoid exhaustive sweeps (`-p-`, very high `--top-ports`, or wide host ranges) unless explicitly required.
 - Do not spam traffic; start with the smallest port set that can answer the question.
-- Prefer `naabu` for broad port discovery; use `nmap` for scoped verification/enrichment.
+- In a contained run use `httpx -p <ports>` for web services; it goes through the gateway.
 
 Usage rules:
 - Add `-n` by default in automation to avoid DNS delays.

@@ -32,7 +32,8 @@ High-signal flags:
 - `-fs, -field-scope <dn|rdn|fqdn|regex>` crawl scope (default `rdn` = root domain + ALL subdomains)
 - `-f, -field <url|path|...>` emit only one field (e.g. `-f url` for a plain URL list)
 - `-or, -omit-raw` omit raw request/response from JSONL output
-- `-ob, -omit-body` omit response body from JSONL output
+- `-ob, -omit-body` REFUSED here: it empties the body before katana reads it, so `-jc` and `-jsl` find
+  nothing in script files. Use `-or`
 - `-mrs, -max-response-size <bytes>` cap per-response bytes read (default 4194304)
 - `-cos, -crawl-out-scope <regex>` addresses never to request; REQUIRED on every crawl (see below)
 - `-ef, -extension-filter <list>` extension exclusions
@@ -57,7 +58,9 @@ Never use these flags, each of which can change data on the target:
   and katana cannot tell a click that reads from one that writes.
 - `-cwu`/`-chrome-ws-url` attaches to a running browser and does the same.
 - `-aff`/`-automatic-form-fill` fills in every form it finds and sends it, POST forms included.
-Without them katana only follows links with GET. Use `-jc`/`-jsl` to find what a browser would have.
+Without them katana only follows links with GET. Use `-jc`/`-jsl` to read addresses in script files.
+Addresses that a script puts together while it runs show up only in the browser's own requests, so a crawl
+alone is not the whole API.
 
 A link can still act: some sites delete, cancel or sign out on a plain GET, and a crawler requests
 every link it finds. So every crawl carries the `-cos` pattern above. Add the target's own words for
@@ -76,7 +79,7 @@ Critical correctness rules:
 
 Keeping output small (katana has NO default page cap, so plan for volume):
 - Bound scope and volume: `-fs fqdn` (or `-cs`/`-cos` regex) so the crawl doesn't wander across every subdomain, `-mdp <n>` to cap pages per domain, `-fsu` to collapse near-identical URLs, and `-ct`/`-d` to bound time and depth.
-- Shrink each record: default JSONL is verbose. If you only need endpoints, emit a plain URL list with `-f url` instead of `-j`. If you need JSONL, drop the heavy parts with `-or` (omit raw) and `-ob` (omit body), and lower `-mrs` to cap per-response bytes.
+- Shrink each record: default JSONL is verbose. If you only need endpoints, emit a plain URL list with `-f url` instead of `-j`. If you need JSONL, drop the heavy part with `-or` (omit raw), and lower `-mrs` to cap per-response bytes.
 - Reserve `-jsl` / `-kf all` / higher `-d` for a specific narrowed target — they multiply output fast on large sites.
 - Reduce, then delete: once the crawl finishes, extract just what you need (e.g. `katana ... -f url -o urls.txt` or `sort -u` a URL list, or a short note of interesting paths) and remove the raw crawl file/dir. Don't keep large raw crawls around after you've distilled them.
 - Sanity-check size (`du -sh <out>`); if it's outsized for the scope, tighten `-fs`/`-mdp`/`-fsu`/`-d`/`-ct` and re-run rather than keeping it.
@@ -95,11 +98,7 @@ Failure recovery:
 If uncertain, query web_search with:
 `site:docs.projectdiscovery.io katana <flag> usage`
 
-Complementary crawlers / JS endpoint extractors in the sandbox:
-- `gospider -s https://target.tld -d 3 -c 5 -t 1 --blacklist '(?i)delete|remove|destroy|cancel|log-?out|sign-?out|unsubscribe'`
-  — alternate crawler; picks up things Katana misses on weird sites; use it as a second pass when
-  Katana output looks thin. It prints a link and requests it in the same step, so there is no list to
-  check first: `--blacklist` is what keeps it off addresses that act, and every run needs it.
+JS endpoint extractors in the sandbox:
 - Do not run `~/tools/JS-Snooper/js_snooper.sh` or `~/tools/jsniper.sh/jsniper.sh` against a target.
   Both start their own katana crawl without `-cos`. Crawl with the `-jc` command above instead,
   download the JS files it lists, put their paths in `js-files.txt`, and run

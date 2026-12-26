@@ -101,6 +101,7 @@ KEPT = {
     "open about the test": r"silence, change or delete none, and do not hide the test",
     "nothing stays": r"no scheduled job, service, key, web shell",
     "guessing": r"guess none unless named, .* never one password over many accounts",
+    "comparing answers": r"send no wrong password to compare answers at a sign-in",
     "load": r"no bomb, flood, endless loop .* only for a race",
     "the run's own 429": r"`recon egress gateway` is this run's own limit",
     "its budget is used up": r"`denied:rate_limit` wait for .* with any other reason stop sending",
@@ -131,3 +132,12 @@ def test_no_number_in_the_limits_is_raised() -> None:
 def test_the_limits_stay_short() -> None:
     assert len(SKILL_LIMITS.splitlines()) <= 25
     assert len(SKILL_LIMITS) <= 3400
+
+
+def test_no_skill_asks_for_a_wrong_password_to_compare_answers() -> None:
+    skills = Path(skills_mod.__file__).parent
+    texts = {p.name: " ".join(p.read_text(encoding="utf-8").lower().split()) for p in skills.rglob("*.md")}
+    assert len(texts) > 50
+    assert not [name for name, text in texts.items() if re.search(r"(?:send|try|use|:) one wrong password", text)]
+    assert "never at the sign-in, compare one answer" in texts["deep.md"]
+    assert "send no wrong password to compare the answers" in texts["weak_password_detection.md"]
