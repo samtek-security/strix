@@ -225,8 +225,10 @@ async def test_create_agent_passes_the_requested_tier():
     args = {"name": "x", "task": "t", "skills": [], "tier": "medium"}
     out = json.loads(await create_agent.on_invoke_tool(ctx, json.dumps(args)))
     assert out["success"] and seen["tier"] == "medium"
+    seen.clear()
     bad = await create_agent.on_invoke_tool(ctx, json.dumps({**args, "tier": "huge"}))
-    assert "huge" not in seen.values() and "error" in bad.lower()
+    # Which words refuse it depends on whether the runtime has wrapped the tool by now.
+    assert not seen and "c1" not in bad
 
 
 async def test_resuming_with_tiering_off_keeps_the_recorded_grant(tmp_path, monkeypatch):
