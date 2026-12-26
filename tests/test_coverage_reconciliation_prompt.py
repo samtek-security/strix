@@ -87,3 +87,11 @@ def test_the_http_prompt_forbids_a_route_space_exhaustion_claim(is_root: bool) -
     assert _NO_EXHAUSTION in http
     assert http.index(_DISCOVERY) < http.index(_NO_EXHAUSTION)
     assert "Never write that the route space is exhausted" in http
+
+
+@pytest.mark.parametrize("is_root", [True, False])
+def test_the_agent_is_told_to_think_where_it_plans(is_root: bool) -> None:
+    prompt = render_system_prompt(is_root=is_root)
+    assert "Use think for non-trivial planning" in prompt
+    assert "DELIBERATE" not in prompt
+    assert "One test at a time" not in prompt
