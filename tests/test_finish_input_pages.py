@@ -1,0 +1,260 @@
+"""A page that takes input ends the scan with a result, a reason, or a line in the report."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from agents.tool_context import ToolContext
+
+from strix.core.agents import AgentCoordinator
+from strix.core.pacing import ELAPSED_BUDGET_KEY
+from strix.report.input_pages import pages_without_result
+from strix.report.state import ReportState, set_global_report_state
+from strix.tools.coverage.tools import _record_impl, hydrate_coverage_from_disk
+from strix.tools.exploitation import tool as exploitation
+from strix.tools.finish.tool import finish_scan
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+
+BASE = "https://app.example"
+_ARGS = json.dumps(
+    {
+        "executive_summary": "Summary.",
+        "methodology": "Method.",
+        "technical_analysis": "Analysis.",
+        "recommendations": "Fix.",
+    }
+)
+
+
+def _page(path: str, *, excluded: bool = False) -> dict[str, Any]:
+    return {"method": "GET", "url": BASE + path, "input": "form", "excluded": excluded}
+
+
+class _Proxy:
+    def __init__(self, *paths: str, partial: bool = False) -> None:
+        self.answer: Any = {"pages": [_page(path) for path in paths], "partial": partial}
+
+    async def input_pages(self) -> dict[str, Any]:
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        found: dict[str, Any] = self.answer
+        return found
+
+
+@pytest.fixture
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ReportState]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STRIX_TELEMETRY", "0")
+    hydrate_coverage_from_disk(tmp_path)
+    exploitation.hydrate_queue_from_disk(tmp_path)
+    report_state = ReportState("finish-input-pages")
+    set_global_report_state(report_state)
+    monkeypatch.setattr(report_state, "get_total_llm_cost", lambda: 4.0)
+    yield report_state
+    set_global_report_state(None)
+
+
+async def _finish(
+    proxy: Any, *, cap: float | None = 40.0, elapsed_s: float | None = 600.0
+) -> dict[str, Any]:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.attach_runtime("root", resumable=False)
+    coordinator.set_budget_limit_reader(lambda: cap)
+    context: dict[str, Any] = {
+        "coordinator": coordinator,
+        "agent_id": "root",
+        "parent_id": None,
+        "caido_client": proxy,
+    }
+    if elapsed_s is not None:
+        context[ELAPSED_BUDGET_KEY] = {"started_at": time.time() - elapsed_s, "seconds": 14400.0}
+    ctx = ToolContext(
+        context=context, tool_name="finish_scan", tool_call_id="call-1", tool_arguments=_ARGS
+    )
+    result: dict[str, Any] = json.loads(await finish_scan.on_invoke_tool(ctx, _ARGS))
+    return result
+
+
+def _record(surface: str, outcome: str = "ruled_out") -> None:
+    _record_impl(
+        surface=surface,
+        risk_area="sqli: input handling",
+        outcome=outcome,
+        evidence="Each parameter was sent three malformed values and answered alike.",
+        agent_id="child",
+        agent_name="Specialist",
+    )
+
+
+def _gaps(state: ReportState) -> list[dict[str, Any]]:
+    document = json.loads((state.get_run_dir() / "coverage.json").read_text())
+    return [gap for gap in document["gaps"] if gap["kind"] == "untested_input_page"]
+
+
+async def test_the_scan_is_held_twice_and_then_reports_what_is_open(state: ReportState) -> None:
+    proxy = _Proxy("/contact", "/orders")
+    _record("POST /orders (quantity)")
+
+    for _ in range(2):
+        held = await _finish(proxy)
+        assert held["scan_completed"] is False
+        assert held["untested_pages"] == [f"GET {BASE}/contact"]
+        assert held["untested_pages_not_shown"] == 0
+        assert state.scan_results is None
+        assert [gap["surface"] for gap in _gaps(state)] == [f"GET {BASE}/contact"]
+
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    assert done["untested_input_pages"] == 1
+    assert state.scan_results is not None
+    methodology = state.scan_results["methodology"]
+    assert methodology.startswith("Method.\n\n## Pages not tested\n\n1 page(s)")
+    assert f"`GET {BASE}/contact` - no result and no reason was recorded" in methodology
+    assert "held 2 time(s)" in _gaps(state)[0]["detail"]
+
+
+@pytest.mark.usefixtures("state")
+async def test_the_holds_of_a_run_survive_its_resume() -> None:
+    proxy = _Proxy("/contact")
+    for _ in range(2):
+        assert (await _finish(proxy))["scan_completed"] is False
+    resumed = ReportState("finish-input-pages")
+    resumed.hydrate_from_run_dir()
+    set_global_report_state(resumed)
+    assert (await _finish(proxy, cap=None))["scan_completed"] is True
+    assert resumed.run_record["input_pages"]["holds"] == 2
+
+
+async def test_a_reason_on_the_page_settles_it(state: ReportState) -> None:
+    _record("/contact", "needs_follow_up")
+    done = await _finish(_Proxy("/contact"))
+    assert done["scan_completed"] is True, done
+    assert "untested_input_pages" not in done
+    assert state.scan_results is not None
+    assert state.scan_results["methodology"] == "Method."
+    assert _gaps(state) == []
+
+
+async def test_a_page_the_rules_forbid_never_holds_the_scan(state: ReportState) -> None:
+    proxy = _Proxy()
+    proxy.answer["pages"] = [_page("/account/delete", excluded=True)]
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    assert "signed rules of engagement forbid" in _gaps(state)[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("cap", "elapsed_s", "reason"),
+    [
+        (None, 600.0, "no result and no reason was recorded."),
+        (40.0, None, "no result and no reason was recorded."),
+        (None, None, "no result and no reason was recorded."),
+        (4.2, 600.0, "the scan had used 95% of the spend cap."),
+        (40.0, 14000.0, "the scan had used 97% of the elapsed budget."),
+    ],
+)
+async def test_without_measured_room_the_scan_only_reports(
+    state: ReportState, cap: float | None, elapsed_s: float | None, reason: str
+) -> None:
+    done = await _finish(_Proxy("/contact"), cap=cap, elapsed_s=elapsed_s)
+    assert done["scan_completed"] is True, done
+    assert _gaps(state)[0]["detail"].endswith(reason)
+
+
+async def test_a_long_list_is_cut_where_the_agent_and_the_reader_see_it(state: ReportState) -> None:
+    proxy = _Proxy(*(f"/form-{n}" for n in range(60)), partial=True)
+    held = await _finish(proxy)
+    assert len(held["untested_pages"]) == 20
+    assert held["untested_pages_not_shown"] == 40
+    await _finish(proxy)
+    assert (await _finish(proxy))["untested_input_pages"] == 60
+    assert state.scan_results is not None
+    methodology = state.scan_results["methodology"]
+    assert "60 page(s)" in methodology
+    assert "- 10 more, listed in the coverage record" in methodology
+    assert methodology.count("- `GET ") == 50
+    assert methodology.endswith("may be incomplete.")
+    assert len(_gaps(state)) == 60
+
+
+async def test_a_proxy_that_cannot_answer_is_no_empty_list(state: ReportState) -> None:
+    proxy = _Proxy()
+    proxy.answer = RuntimeError("no answer")
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    assert state.scan_results is not None
+    assert "could not be listed" in state.scan_results["methodology"]
+    gaps = json.loads((state.get_run_dir() / "coverage.json").read_text())["gaps"]
+    assert [gap["kind"] for gap in gaps] == ["input_pages_not_listed"]
+
+
+@pytest.mark.parametrize("proxy", [None, object()])
+async def test_a_proxy_without_the_list_changes_nothing(state: ReportState, proxy: Any) -> None:
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    assert "input_pages" not in state.run_record
+    assert state.scan_results is not None
+    assert state.scan_results["methodology"] == "Method."
+
+
+async def test_a_finding_or_a_queued_candidate_settles_a_page(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        state,
+        "get_existing_vulnerabilities",
+        lambda: [{"title": "Weakness", "endpoint": "/orders?id=", "severity": "high"}],
+    )
+    monkeypatch.setitem(
+        exploitation._queue, "q-0001", {"title": "Echo in /search", "endpoint": None}
+    )
+    held = await _finish(_Proxy("/orders", "/search", "/contact"))
+    assert held["untested_pages"] == [f"GET {BASE}/contact"]
+
+
+@pytest.mark.parametrize(
+    ("path", "surface", "named"),
+    [
+        ("/orders", "GET /orders", True),
+        ("/orders", "/orders/ (all fields)", True),
+        ("/orders", "`/Orders?id=1`.", True),
+        ("/orders", "https://other.example:8443/orders", True),
+        ("/orders", "app.example/orders", True),
+        ("/orders", "path:/orders, body", True),
+        ("/orders", "See /orders.", True),
+        ("/orders", "/orders/new", False),
+        ("/orders", "/orders-old", False),
+        ("/orders", "/orders.json", False),
+        ("/orders", "/api/orders", False),
+        ("/orders", "api/orders", False),
+        ("/orders", "the orders page", False),
+        ("/item/{id}/rate", "POST /item/7/rate", True),
+        ("/item/{id}/rate", "POST /item/{id}/rate", True),
+        ("/item/{id}/rate", "POST /item/rate", False),
+        ("/a.b", "/axb", False),
+        ("/", "GET / (search box)", True),
+        ("/", "https://app.example/", True),
+        ("/", "GET /orders", False),
+        ("/", "https://app.example/orders", False),
+    ],
+)
+def test_a_text_names_a_page_by_its_whole_route(path: str, surface: str, *, named: bool) -> None:
+    left = pages_without_result([_page(path)], [{"surface": surface}], [], [])
+    assert (left == []) is named
+
+
+def test_route_discovery_is_no_test_of_a_page() -> None:
+    entry = {
+        "surface": "route-space discovery: https://app.example/",
+        "risk_area": "discovery completeness",
+    }
+    assert len(pages_without_result([_page("/")], [entry], [], [])) == 1

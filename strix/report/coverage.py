@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from strix.core.sealed_state import read_snapshot
 from strix.report.class_attribution import CLASS_CATALOG, catalog_class_key, classes_for_row
+from strix.report.input_pages import input_page_gaps
 from strix.report.writer import atomic_write_text
 from strix.skills import get_available_skills
 from strix.tools.coverage.discovery import (
@@ -611,6 +612,7 @@ def build_coverage_document(
         *_discovery_gaps(discovery),
         *skill_coverage_gaps(reviewed, agents, vulnerability_reports),
         *_silent_agent_gaps(reviewed, agents),
+        *input_page_gaps(run_record),
     ]
 
     return {
