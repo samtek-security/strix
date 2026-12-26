@@ -23,9 +23,9 @@ identifier you know for it, and each try made. Without that signed allowance, do
 report the account as a lead, not tested, with the reason. Every technique below is bounded by this,
 whether or not a denial-of-service or lockout rule is also signed.
 
-A user-enumeration check is the one exception: one wrong password for the run's own account and one
-for a name that does not exist, to compare the two answers, and nothing more. The one for the run's own
-account needs the same claim and counts as one of its 2 tries.
+A user-enumeration check is no exception: send no wrong password to compare the answers of a sign-in.
+Compare one answer for the run's own account with one for a name that does not exist at sign-up or
+password reset, or read it from the source.
 
 ## Attack Surface
 
@@ -58,7 +58,7 @@ account needs the same claim and counts as one of its 2 tries.
 
 ### Enumerate Valid Usernames
 
-- Error message differentiation: "Invalid username" vs "Invalid password"
+- Error message differentiation in the source, such as "Invalid username" vs "Invalid password". Never send a wrong password to see it
 - Registration page username availability checks
 - Password reset flow: response timing or message leakage
 - Public profiles, API responses, or metadata exposing usernames

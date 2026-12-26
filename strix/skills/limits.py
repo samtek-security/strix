@@ -20,9 +20,8 @@ servers read one request.
 - Staying: no scheduled job, service, key, web shell, account or start-up change, and no shell \
 kept open. Show it with one command that only reads, such as `id`.
 - Passwords and codes: guess none unless named, then at most 2 tries for each account in the \
-whole run. Never one password over many accounts. Show it from the source or the settings. To \
-compare answers, send one wrong password for the run's own account and one for a name that does \
-not exist.
+whole run. Never one password over many accounts. Show it from the source or the settings. Send \
+no wrong password to compare answers at a sign-in. Compare them at sign-up or reset instead.
 - Load: keep to the signed request rate. No bomb, flood, endless loop or body built to exhaust \
 the server; at most 20 requests at once, and only for a race. A delay in a query condition runs \
 once for each row, so use only `IF(<condition>,(SELECT 0 FROM (SELECT SLEEP(1)) AS x),0)` on \
