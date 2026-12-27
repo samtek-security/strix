@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 import types
@@ -245,6 +246,7 @@ async def _promote(
     exchange_id: str | None,
     *,
     control_id: str | None = None,
+    reports: int = 1,
 ) -> dict[str, Any]:
     monkeypatch.chdir(tmp_path)
     state = ReportState(run_name="parity-promote")
@@ -272,8 +274,8 @@ async def _promote(
     ctx = _ctx(client, "promote_finding")
     try:
         await exploitation.promote_finding.on_invoke_tool(ctx, json.dumps(args))
-        assert len(state.vulnerability_reports) == 1
-        return state.vulnerability_reports[0]
+        assert len(state.vulnerability_reports) == reports
+        return state.vulnerability_reports[-1]
     finally:
         set_global_report_state(None)
 
@@ -405,6 +407,18 @@ async def test_a_promotion_keeps_only_its_control_exchange(
     assert list(states[0].proof_captures[report["id"]]) == [_OTHER]
 
 
+def _states_nothing(_endpoint: str) -> None:
+    """A host that adds the query from the capture but has no key to state digests with."""
+
+
+def _digests(endpoint: str) -> dict[str, str]:
+    path, _, query = endpoint.partition("?")
+    return {
+        "path": hashlib.sha256(path.encode()).hexdigest(),
+        "query": hashlib.sha256(query.encode()).hexdigest(),
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("control_id", "queued_as", "kept"),
@@ -433,6 +447,8 @@ async def test_a_promotion_merged_into_a_lead_keeps_what_the_lead_cannot_export(
 
     monkeypatch.setattr("strix.report.dedupe.check_duplicate", duplicate)
     monkeypatch.setattr(f"{__name__}.ReportState", lambda **_: report_state)
+    # Whether Recon's engine lies around this checkout must not decide the outcome.
+    monkeypatch.setattr(exploitation, "_resolve_endpoint_stater", lambda: _states_nothing)
     report = await _promote(
         _Marked({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, control_id=control_id
     )
@@ -442,6 +458,47 @@ async def test_a_promotion_merged_into_a_lead_keeps_what_the_lead_cannot_export(
     pairs = report_state.proof_captures[lead["id"]]
     assert list(pairs) == kept
     assert all(_MARKER in pair["response"] for pair in pairs.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "lead_at", "merged"),
+    [
+        (None, "/a", True),
+        (_states_nothing, "/a", True),
+        (_states_nothing, "/a?id=1%27", True),
+        (_states_nothing, "/a?name=1%27", False),
+        # A lead has no digests, so where a proof has them nothing says it is the same request.
+        (_digests, "/a", False),
+        (_digests, "/a?id=1%27", False),
+    ],
+)
+async def test_a_proof_finds_its_lead_under_the_address_the_agent_wrote_or_the_one_sent(
+    report_state: ReportState,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: Any,
+    lead_at: str,
+    merged: bool,
+) -> None:
+    await _file(_Marked(set()), http_exchange_ids=[], endpoint=lead_at)
+    lead = _filed(report_state)
+
+    async def duplicate(*_args: Any) -> dict[str, Any]:
+        return {"is_duplicate": True, "duplicate_id": lead["id"]}
+
+    monkeypatch.setattr("strix.report.dedupe.check_duplicate", duplicate)
+    monkeypatch.setattr(f"{__name__}.ReportState", lambda **_: report_state)
+    monkeypatch.setattr(exploitation, "_resolve_endpoint_stater", lambda: host)
+    report = await _promote(
+        _Marked({_GOOD}), tmp_path, monkeypatch, _GOOD, reports=1 if merged else 2
+    )
+
+    assert report["proof_status"] == "exploited"
+    assert (report["id"] == lead["id"]) is merged
+    assert report.get("suspected_duplicate_of") == (None if merged else lead["id"])
+    if not merged:
+        assert report_state.vulnerability_reports[0]["proof_status"] == "lead"
 
 
 @pytest.mark.asyncio

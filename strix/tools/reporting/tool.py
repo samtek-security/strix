@@ -1180,7 +1180,12 @@ def _proof_is_stronger(candidate_status: str | None, matched: dict[str, Any]) ->
     return candidate_status == "exploited" and matched.get("proof_status") != "exploited"
 
 
-def _same_identity(candidate: dict[str, Any], cwe: str | None, matched: dict[str, Any]) -> bool:
+def _same_identity(
+    candidate: dict[str, Any],
+    cwe: str | None,
+    matched: dict[str, Any],
+    endpoint_as_written: str | None = None,
+) -> bool:
     """Deterministic identity check that gates a proof merge.
 
     The duplicate judgment is a model call, so a merge also needs the same endpoint,
@@ -1188,7 +1193,8 @@ def _same_identity(candidate: dict[str, Any], cwe: str | None, matched: dict[str
     they can be case-sensitive. Both targets must be URLs with the same origin, so a
     promotion that omits its target (and defaults it to the endpoint) files as new
     instead of merging across hosts. A field missing on either side
-    fails closed.
+    fails closed. ``endpoint_as_written`` is the endpoint before the host added the query of the
+    capture; the matched report may carry either.
     """
     endpoint = str(candidate.get("endpoint") or "").strip()
     method = str(candidate.get("method") or "").strip().upper()
@@ -1196,7 +1202,8 @@ def _same_identity(candidate: dict[str, Any], cwe: str | None, matched: dict[str
     if not (endpoint and method and weakness):
         return False
     if (
-        endpoint != str(matched.get("endpoint") or "").strip()
+        str(matched.get("endpoint") or "").strip()
+        not in {endpoint, (endpoint_as_written or endpoint).strip()}
         or method != str(matched.get("method") or "").strip().upper()
         or weakness != str(matched.get("cwe") or "").strip().upper()
     ):
@@ -1228,6 +1235,7 @@ def _merge_stronger_proof(
     report_fields: dict[str, Any],
     *,
     proof: dict[str, Any],
+    endpoint_as_written: str | None,
     queue_item_id: str | None,
     agent_id: str | None,
     agent_name: str | None,
@@ -1254,7 +1262,7 @@ def _merge_stronger_proof(
                 conflict = {"success": False, "retriable": True, "error": "Report changed; retry."}
                 return conflict, None
             if not _same_identity(
-                report_fields, report_fields.get("cwe"), current
+                report_fields, report_fields.get("cwe"), current, endpoint_as_written
             ) or not _same_claimed_request(proof, current):
                 return None, duplicate_id
             merged = report_state.merge_proof_into_report(
@@ -1343,6 +1351,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     captured_at: str | None = None,
     request_digests: dict[str, str] | None = None,
     evidence_source: str | None = None,
+    endpoint_as_written: str | None = None,
     queue_item_id: str | None = None,
     promotion_exchange_ids: list[str] | None = None,
     agent_id: str | None = None,
@@ -1503,6 +1512,7 @@ async def _do_create(  # noqa: PLR0911, PLR0915
                     "evidence_source": evidence_source,
                     **replay_fields,
                 },
+                endpoint_as_written=endpoint_as_written,
                 queue_item_id=queue_item_id,
                 agent_id=agent_id if isinstance(agent_id, str) else None,
                 agent_name=agent_name if isinstance(agent_name, str) else None,
