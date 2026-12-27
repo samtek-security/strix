@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -120,6 +121,7 @@ _REPORTER_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._~-]+)*/?")
 
 
 _AUTHORITY_TOKEN_RE = re.compile(rb"[A-Za-z0-9._~+/=-]{1,4096}")
+_CERTIFICATE_BYTES = 65536
 
 
 def _read_authority_token(path: str) -> bytes:
@@ -160,6 +162,39 @@ def _read_authority_token(path: str) -> bytes:
             "authority_token_path must hold one token of at most 4096 ASCII token characters"
         )
     return token
+
+
+def _read_authority_certificate(path: str) -> bytes:
+    """Read the certificate the gateway checks the control plane against, and return its bytes.
+
+    It is public, so others may read it. Whoever can write it decides whom the gateway trusts, so
+    only the worker may. A file that holds a private key as well is refused: it would be staged too.
+    """
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"authority_ca_path is not accessible: {exc.strerror}") from None
+    try:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("authority_ca_path must be a regular file the worker user owns")
+        if S_IMODE(info.st_mode) & 0o022:
+            raise ValueError("authority_ca_path must not be writable by group or other")
+        raw = os.read(fd, _CERTIFICATE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > _CERTIFICATE_BYTES or b"PRIVATE KEY" in raw:
+        raise ValueError("authority_ca_path must hold certificates only, at most 64 KiB")
+    try:
+        roots = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        roots.load_verify_locations(cadata=raw.decode("ascii"))
+        usable = bool(roots.get_ca_certs())
+    except (ssl.SSLError, UnicodeDecodeError, ValueError):
+        usable = False
+    if not usable:
+        raise ValueError("authority_ca_path holds no certificate that can vouch for a server")
+    return raw
 
 
 def _canonical_reporter_url(raw: str) -> str:
@@ -602,6 +637,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
     engagement_id: str = "",
     authority_token_path: str = "",
     authority_url: str = "",
+    authority_ca_path: str = "",
     gateway_purpose: str = "",
 ) -> tuple[Any, Any]:
     """Own-netns contained backend (P0-2, opt-in via RECON_CONTAINED_EGRESS).
@@ -647,23 +683,29 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
         raise ValueError(f"gateway_spec_path {_gsp!r} must not be accessible by group or other")
 
     # The control-plane authority token the gateway publishes capture receipts under. It must be a
-    # private file the worker owns and a URL, and it is always staged: a bind mount would hand the
-    # worker's copy to a second container.
+    # private file the worker owns, and it is always staged: a bind mount would hand the worker's
+    # copy to a second container. It goes over TLS alone, so an https URL and the certificate that
+    # vouches for it come with it.
     _atp = (authority_token_path or "").strip()
     _aurl = (authority_url or "").strip()
-    if bool(_atp) != bool(_aurl):
-        raise ValueError("authority_token_path and authority_url must be given together")
-    _auth_bytes = b""
+    _acp = (authority_ca_path or "").strip()
+    if len({bool(_atp), bool(_aurl), bool(_acp)}) != 1:
+        raise ValueError(
+            "authority_token_path, authority_url and authority_ca_path must be given together"
+        )
+    _auth_bytes = _ca_bytes = b""
     if _atp:
         try:
-            if urlsplit(_canonical_reporter_url(_aurl)).path:
-                raise ValueError("a path was given")
+            _authority = urlsplit(_canonical_reporter_url(_aurl))
+            if _authority.path or _authority.scheme != "https":
+                raise ValueError("a path was given, or no https")
         except ValueError:
             # No chained cause: the rejected URL may carry credentials, and a traceback would print it.
             raise ValueError(
-                "authority_url must be a canonical http(s)://host[:port] base URL with no path"
+                "authority_url must be a canonical https://host[:port] base URL with no path"
             ) from None
         _auth_bytes = _read_authority_token(_atp)
+        _ca_bytes = _read_authority_certificate(_acp)
 
     # The bytes the browser's scope policy is built from, read before the gateway reads the file.
     _spec_bytes = Path(_gsp).read_bytes()
@@ -676,6 +718,12 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
 
     # Checked before any Docker resource exists (fail-closed).
     reporter_url, reporter_token_host = _reporter_settings()
+    if _atp and not reporter_url.startswith("https://"):
+        # With a certificate to check, the gateway talks to the control plane over TLS alone. It
+        # would refuse this address, and the report of a rule violation would never arrive.
+        raise ValueError(
+            "RECON_TARGET_HEALTH_REPORTER_URL must be https when the gateway has an authority"
+        )
     # Lab host names the gateway resolves. None may shadow a host the gateway already talks to.
     gw_extra_hosts = gateway_hosts.load_from_env(
         [
@@ -859,6 +907,7 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
                 heartbeat_path=heartbeat_path or "",
                 # Exactly the bytes checked above, uploaded through the Docker API: no host file.
                 authority_token=_auth_bytes or None,
+                authority_ca=_ca_bytes or None,
             )
         except BaseException:
             _cleanup_boundary()
@@ -880,6 +929,10 @@ async def _contained_docker_backend(  # noqa: PLR0912, PLR0915  # Boundary check
             gateway_env["RECON_BROWSER_AUTHORITY_TOKEN_FILE"] = (
                 f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_NAME}"
             )
+            gateway_env["RECON_GATEWAY_CA_FILE"] = (
+                f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_CA_NAME}"
+            )
+            gateway_env["RECON_GATEWAY_REQUIRE_TLS"] = "1"
     gateway_kwargs: dict[str, Any] = {
         "name": gw_name,
         "detach": True,

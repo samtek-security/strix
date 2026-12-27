@@ -33,6 +33,7 @@ STAGE_MOUNT = "/etc/recon-staged"
 SPEC_NAME = "engagement.json"
 TOKEN_NAME = "target-health-token"  # noqa: S105  (a file name, not a secret)
 AUTHORITY_NAME = "authority-token"  # noqa: S105  (a file name, not a secret)
+AUTHORITY_CA_NAME = "authority-ca.pem"
 STAGE_ROLE = "gateway-staging-volume"
 HELPER_ROLE = "gateway-staging-helper"
 
@@ -195,20 +196,22 @@ def _create_helper(dc: Any, image: str, **kwargs: Any) -> Any:
         return dc.containers.create(image, **kwargs)
 
 
-def _upload_authority(dc: Any, helper: Any, token: bytes) -> None:
-    """Put the token into the helper's /stage volume, owned by root and closed to everyone else.
+def _upload_authority(dc: Any, helper: Any, token: bytes, certificate: bytes) -> None:
+    """Put the token, and the certificate of the server it is for, into the helper's /stage volume,
+    owned by root and closed to everyone else.
 
     This is put_archive with redirects off: the request is sent once, and any 3xx answer fails the
     launch instead of resending the token to wherever the answer points.
     """
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
-        info = tarfile.TarInfo(AUTHORITY_NAME)
-        info.size = len(token)
-        info.mode = 0o400
-        info.uid = info.gid = 0
-        info.mtime = int(time.time())
-        tar.addfile(info, io.BytesIO(token))
+        for name, content in ((AUTHORITY_NAME, token), (AUTHORITY_CA_NAME, certificate)):
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.mode = 0o400
+            info.uid = info.gid = 0
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(content))
     api = dc.api
     # _put adds the endpoint's configured headers and the request timeout, as put_archive does.
     response = api._put(  # noqa: SLF001
@@ -231,13 +234,17 @@ def stage(
     uid: int | None = None,
     heartbeat_path: str = "",
     authority_token: bytes | None = None,
+    authority_ca: bytes | None = None,
 ) -> Any:
     """Create a fresh per-launch volume holding the files for the gateway's UID.
 
     The signed spec and the reporter token always go in. The control-plane authority token goes in
-    when the launch has one, so the gateway can publish its capture receipts under it. Those bytes
-    are written into the volume through the Docker API, mode 0400, so no host file ever holds them.
+    when the launch has one, so the gateway can publish its capture receipts under it, together with
+    the certificate the gateway checks the control plane against. Those bytes are written into the
+    volume through the Docker API, mode 0400, so staging makes no host file of them.
     """
+    if bool(authority_token) != bool(authority_ca):
+        raise StagingError("the authority token and its server's certificate go in together")
     if authority_token:
         _require_private_transport(dc)
     uid = uid if uid is not None else gateway_uid()
@@ -269,8 +276,8 @@ def stage(
                 name: {"bind": "/stage", "mode": "rw"},
             },
         )
-        if authority_token:
-            _upload_authority(dc, helper, authority_token)
+        if authority_token and authority_ca:
+            _upload_authority(dc, helper, authority_token, authority_ca)
         helper.start()
         status = helper.wait().get("StatusCode")
         if status != 0:

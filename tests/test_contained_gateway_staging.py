@@ -89,6 +89,7 @@ class _FakeDocker:
         self.helpers_removed = 0
         self.authority_seen: list[bytes] = []
         self.authority_modes: list[int] = []
+        self.certificates_seen: list[tuple[int, bytes]] = []
         self.image_cached = True
         self.pulled: list[str] = []
         self.helper_events: list[str] = []
@@ -142,13 +143,12 @@ class _FakeDocker:
             assert kw["params"] == {"path": "/stage"}
             self.helper_events.append("upload")
             with tarfile.open(fileobj=io.BytesIO(kw["data"])) as tar:
-                member = tar.next()
-                assert member is not None
-                assert member.name == gateway_staging.AUTHORITY_NAME
-                self.authority_modes.append(member.mode)
-                extracted = tar.extractfile(member)
-                assert extracted is not None
-                self.authority_seen.append(extracted.read())
+                sent = {m.name: (m.mode, tar.extractfile(m).read()) for m in tar.getmembers()}  # type: ignore[union-attr]
+            assert set(sent) == {gateway_staging.AUTHORITY_NAME, gateway_staging.AUTHORITY_CA_NAME}
+            mode, token = sent[gateway_staging.AUTHORITY_NAME]
+            self.authority_modes.append(mode)
+            self.authority_seen.append(token)
+            self.certificates_seen.append(sent[gateway_staging.AUTHORITY_CA_NAME])
             return SimpleNamespace(status_code=self.upload_status)
 
         return SimpleNamespace(
@@ -602,19 +602,51 @@ def test_an_uncached_custom_image_is_pulled_before_its_user_is_read(
     assert fake_docker.helper_calls[0]["command"][-1] == "30001"
 
 
-AUTHORITY_URL = "http://10.250.97.1:4001"
+AUTHORITY_URL = "https://10.250.97.1:4001"
 AUTHORITY_SECRET = "dgw1." + "A" * 60
+# Two public certificates made for this file, their keys thrown away: one that can vouch for a server,
+# and one that says it cannot.
+AUTHORITY_CA = """-----BEGIN CERTIFICATE-----
+MIIBajCCARCgAwIBAgIUaOT9ZF8Vh64w60bKTS8cLn3tKrUwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPc3RhZ2UgdGVzdCByb290MCAXDTI2MTIyNzAzMzkzNVoYDzIx
+MjYxMjAzMDMzOTM1WjAaMRgwFgYDVQQDDA9zdGFnZSB0ZXN0IHJvb3QwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAARwioJxlDDF0Ig9EKLQT6raavhTsJctOcvGcRWG
+1EO/YYVjNfqphftGPFE3HgyuOBE4U4NwP4utfiHrDFd2J8jMozIwMDAdBgNVHQ4E
+FgQUVW7SAJGkjdFr+JF8g9VehOfKsfYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjO
+PQQDAgNIADBFAiA9hlySKfBSfHBjUh2QMmJ16c5Fy0KC3Rz9awt7hp49MQIhAJgO
+2FYXYJH9bAMnH1ZTy+yx3fuWdI+ubzh07Zhowkoz
+-----END CERTIFICATE-----
+"""
+NO_ROOT = """-----BEGIN CERTIFICATE-----
+MIIBVzCB/aADAgECAhRQ4UBn29K5j4ma/GoEf3YAvUVgtjAKBggqhkjOPQQDAjAS
+MRAwDgYDVQQDDAdubyByb290MCAXDTI2MTIyNzAzMzkzNVoYDzIxMjYxMjAzMDMz
+OTM1WjASMRAwDgYDVQQDDAdubyByb290MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcD
+QgAERkKwoZJkGgaPiHkXfSntmiouPsXw/5acjALziB8UaCM8K76CE4VuXEsi9FL2
+2NTQ+bviLWK4zzlvWFBeWkrJKKMvMC0wHQYDVR0OBBYEFNiYqI1wXNtl4R3e7JMg
+lmHYrDciMAwGA1UdEwEB/wQCMAAwCgYIKoZIzj0EAwIDSQAwRgIhAIOD2cMXv1cg
+4bSd0bmZizKinkcIgohEcl137rNH257WAiEAjc4/q9IP7jcapYbnDODBR9S2mo1O
+15A8iwxwIEJuTMg=
+-----END CERTIFICATE-----
+"""
 
 
 @pytest.fixture
-def authority(tmp_path: Path) -> str:
+def authority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_URL", "https://10.250.97.1:4002")
     path = tmp_path / "authority-token"
     path.write_text(AUTHORITY_SECRET)
     path.chmod(0o600)
+    certificate = tmp_path / "authority-ca.pem"
+    certificate.write_text(AUTHORITY_CA)
+    certificate.chmod(0o644)
     return str(path.resolve())
 
 
-def _start_with_authority(spec: str, token: str | None, url: str | None) -> None:
+def _start_with_authority(
+    spec: str, token: str | None, url: str | None, certificate: str | None = "beside the token"
+) -> None:
+    if certificate == "beside the token":
+        certificate = str(Path(token).with_name("authority-ca.pem")) if token else ""
     asyncio.run(
         backends._contained_docker_backend(
             image="agent:test",
@@ -624,6 +656,7 @@ def _start_with_authority(spec: str, token: str | None, url: str | None) -> None
             gateway_spec_path=spec,
             authority_token_path=token or "",
             authority_url=url or "",
+            authority_ca_path=certificate or "",
         )
     )
 
@@ -658,6 +691,10 @@ def test_authority_token_is_staged_for_the_gateway_alone(
     assert env["RECON_BROWSER_AUTHORITY_URL"] == AUTHORITY_URL
     assert env["RECON_RECEIPT_KEYS_WAIT_SECONDS"] == "0"
     assert env["RECON_BROWSER_AUTHORITY_TOKEN_FILE"] == f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_NAME}"
+    # It talks to the control plane over TLS alone, and trusts the certificate given for it.
+    assert fake_docker.certificates_seen == [(0o400, AUTHORITY_CA.encode())]
+    assert env["RECON_GATEWAY_CA_FILE"] == f"{gateway_staging.STAGE_MOUNT}/{gateway_staging.AUTHORITY_CA_NAME}"
+    assert env["RECON_GATEWAY_REQUIRE_TLS"] == "1"
     # The worker's copy is never mounted into the gateway, and the secret is in no env, argv or label.
     assert authority not in gateway["volumes"]
     everything = repr((gateway, helper, [v.attrs for v in fake_docker.volumes_made]))
@@ -691,10 +728,12 @@ def test_a_launch_without_an_authority_token_sets_no_authority_variables(
     assert "RECON_BROWSER_AUTHORITY_URL" not in gateway["environment"]
     assert "RECON_RECEIPT_KEYS_WAIT_SECONDS" not in gateway["environment"]
     assert "RECON_BROWSER_AUTHORITY_TOKEN_FILE" not in gateway["environment"]
+    assert "RECON_GATEWAY_CA_FILE" not in gateway["environment"]
+    assert "RECON_GATEWAY_REQUIRE_TLS" not in gateway["environment"]
 
 
 @pytest.mark.parametrize(
-    "case", ["no url", "no token", "group readable", "empty", "blank", "two lines", "inner space", "too long", "token then padding then more", "non-ascii", "directory", "missing", "bare host", "url with path", "url with credentials"]
+    "case", ["no url", "no token", "group readable", "empty", "blank", "two lines", "inner space", "too long", "token then padding then more", "non-ascii", "directory", "missing", "bare host", "url with path", "url with credentials", "no tls"]
 )
 def test_a_bad_authority_token_fails_before_any_docker_resource(
     case: str, fake_docker: _FakeDocker, files: tuple[str, str], authority: str, tmp_path: Path
@@ -727,7 +766,9 @@ def test_a_bad_authority_token_fails_before_any_docker_resource(
     elif case == "url with path":
         url = AUTHORITY_URL + "/api"
     elif case == "url with credentials":
-        url = "http://user:pw@10.250.97.1:4001"
+        url = "https://user:pw@10.250.97.1:4001"
+    elif case == "no tls":
+        url = "http://10.250.97.1:4001"
     elif case == "directory":
         token = str(tmp_path)
     elif case == "missing":
@@ -891,7 +932,7 @@ def test_an_authority_token_that_is_a_symlink_is_refused(
     link = tmp_path / "link"
     link.symlink_to(authority)
     with pytest.raises(ValueError, match="authority_token_path"):
-        _start_with_authority(spec, str(link), AUTHORITY_URL)
+        _start_with_authority(spec, str(link), AUTHORITY_URL, str(tmp_path / "authority-ca.pem"))
     assert not fake_docker.helper_calls
 
 
@@ -904,7 +945,7 @@ def test_a_rejected_authority_url_never_reaches_a_traceback(
     # Built here so the test's own source line, which a traceback prints, never holds it.
     secret = "s3" + "cret" + "-value"
     with pytest.raises(ValueError) as caught:
-        _start_with_authority(spec, authority, f"http://user:{secret}@10.250.97.1:4001?token={secret}")
+        _start_with_authority(spec, authority, f"https://user:{secret}@10.250.97.1:4001?token={secret}")
     rendered = "".join(traceback.format_exception(caught.value))
     assert secret not in rendered
 
@@ -918,3 +959,67 @@ def test_a_named_pipe_is_refused_without_waiting_for_a_writer(
     with pytest.raises(ValueError, match="not a regular file"):
         _start_with_authority(spec, str(fifo), AUTHORITY_URL)
     assert not fake_docker.helper_calls
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["none", "missing", "empty", "no certificate", "cannot vouch", "with a private key", "too long", "writable by others", "symlink", "directory"],
+)
+def test_a_bad_certificate_fails_before_any_docker_resource(
+    case: str, fake_docker: _FakeDocker, files: tuple[str, str], authority: str, tmp_path: Path
+) -> None:
+    spec, _token = files
+    path = tmp_path / "authority-ca.pem"
+    certificate = str(path)
+    if case == "none":
+        certificate = ""
+    elif case == "missing":
+        certificate = str(tmp_path / "absent")
+    elif case == "directory":
+        certificate = str(tmp_path)
+    elif case == "symlink":
+        link = tmp_path / "ca-link"
+        link.symlink_to(path)
+        certificate = str(link)
+    elif case == "writable by others":
+        path.chmod(0o666)
+    else:
+        path.write_text(
+            {
+                "empty": "",
+                "no certificate": "hello",
+                "cannot vouch": NO_ROOT,
+                "with a private key": AUTHORITY_CA + "-----BEGIN " + "PRIVATE KEY-----\n",
+                "too long": AUTHORITY_CA + "#" * 70000,
+            }[case]
+        )
+    with pytest.raises(ValueError, match="authority_ca_path"):
+        _start_with_authority(spec, authority, AUTHORITY_URL, certificate)
+    assert not (fake_docker.helper_calls or fake_docker.gateway_calls or fake_docker.volumes_made)
+    assert not fake_docker.networks_made
+
+
+def test_a_reporter_without_tls_is_refused_beside_an_authority(
+    fake_docker: _FakeDocker, files: tuple[str, str], authority: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway would refuse that address itself, and no rule violation would be reported."""
+    spec, _token = files
+    monkeypatch.setenv("RECON_TARGET_HEALTH_REPORTER_URL", URL)
+    with pytest.raises(ValueError, match="REPORTER_URL must be https"):
+        _start_with_authority(spec, authority, AUTHORITY_URL)
+    assert not (fake_docker.helper_calls or fake_docker.gateway_calls or fake_docker.networks_made)
+
+
+def test_a_token_is_never_staged_without_its_servers_certificate(fake_docker: _FakeDocker) -> None:
+    for token, certificate in ((b"token", None), (None, b"certificate")):
+        with pytest.raises(gateway_staging.StagingError, match="go in together"):
+            gateway_staging.stage(
+                fake_docker,
+                image="gw",
+                boundary_labels={},
+                spec_path="s",
+                token_path="t",
+                authority_token=token,
+                authority_ca=certificate,
+            )
+    assert not fake_docker.volumes_made

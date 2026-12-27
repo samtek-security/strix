@@ -15,6 +15,7 @@ import docker
 import pytest
 
 from strix.runtime import backends, gateway_hosts, gateway_staging
+from tests.test_contained_gateway_staging import AUTHORITY_CA
 
 
 class _StopError(Exception):
@@ -66,6 +67,9 @@ def _run_backend(
     authority = tmp_path / "authority-token"
     authority.write_text("a" * 40)
     authority.chmod(0o600)
+    certificate = tmp_path / "authority-ca.pem"
+    certificate.write_text(AUTHORITY_CA)
+    certificate.chmod(0o644)
     with pytest.raises((_StopError, ValueError)) as raised:
         asyncio.run(
             backends._contained_docker_backend(
@@ -76,6 +80,7 @@ def _run_backend(
                 gateway_spec_path=str(spec),
                 authority_token_path=str(authority) if authority_url else "",
                 authority_url=authority_url,
+                authority_ca_path=str(certificate) if authority_url else "",
             )
         )
     client.raised = raised.value
@@ -294,7 +299,9 @@ def test_a_name_that_is_a_service_host_stops_the_run(
     if variable == "RECON_TARGET_HEALTH_REPORTER_URL":
         client = _run_backend(monkeypatch, tmp_path, reporter_url=value)
     elif variable == "authority_url":
-        client = _run_backend(monkeypatch, tmp_path, authority_url=value)
+        client = _run_backend(
+            monkeypatch, tmp_path, "https://control-plane.test:4001", authority_url=value
+        )
     else:
         monkeypatch.setenv(variable, value)
         client = _run_backend(monkeypatch, tmp_path)
