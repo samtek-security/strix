@@ -4,6 +4,8 @@ description: Closure discipline for security findings — what counts as proof o
 template: jinja
 ---
 
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
+
 # Counterevidence and Closure Discipline
 
 Proving a bug is real is only half the job. The other half is proving a
