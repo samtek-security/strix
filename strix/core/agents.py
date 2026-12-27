@@ -1706,7 +1706,7 @@ class AgentCoordinator:
                 for aid, n in snap.get("provider_refusal_streak", {}).items()
                 if isinstance(n, int)
             }
-            # A snapshot from before this was kept does not say, so its agents keep the longer limit.
+            # An older snapshot does not say, so its agents keep the longer limit.
             self.answered = {str(aid) for aid in snap.get("answered", self.statuses)}
             self.turn_retries.restore(
                 snap.get("turn_retries", {}),

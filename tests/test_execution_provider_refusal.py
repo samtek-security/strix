@@ -47,16 +47,19 @@ def _usage_policy() -> BaseException:
 
 
 class _Stream:
-    def __init__(self, exc: BaseException | None, on_done: Any = None) -> None:
+    def __init__(
+        self, exc: BaseException | None, on_done: Any = None, events: tuple[Any, ...] = ()
+    ) -> None:
         self.run_loop_exception = exc
         self.new_items: list[Any] = []
         self.current_turn = 0
         self._on_done = on_done
+        self._events = events
 
     async def stream_events(self) -> Any:
         if self._on_done is not None:
             await self._on_done()
-        for event in ():
+        for event in self._events:
             yield event
 
     def cancel(self, mode: str = "immediate") -> None:  # noqa: ARG002
@@ -361,6 +364,24 @@ async def test_one_answer_gives_a_child_the_longer_limit(
 
     assert coordinator.answered == {"child"}
     assert len(sent) == execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    session.close()
+
+
+async def test_an_agent_stopped_mid_pass_keeps_its_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second turn proves the first was answered, whether or not the pass gets to its end."""
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    coordinator.answered.clear()
+    stopped = _Stream(asyncio.CancelledError(), events=(object(),))
+    stopped.current_turn = 2
+    _streams(monkeypatch, stopped)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _cycle(coordinator, "child", session)
+
+    assert (await coordinator.snapshot())["answered"] == ["child"]
     session.close()
 
 
@@ -882,6 +903,10 @@ async def test_refusal_counts_survive_a_snapshot_round_trip() -> None:
     older = AgentCoordinator()
     await older.restore(snap)
     assert older.answered == {"root", "child"}
+    snap["answered"] = []
+    unanswered = AgentCoordinator()
+    await unanswered.restore(snap)
+    assert unanswered.answered == set()
 
 
 _REFUSALS = [execution.ProviderRefusalError, execution.GatewayRefusalError]

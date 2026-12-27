@@ -1661,6 +1661,8 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                 try:
                     try:
                         async for event in stream.stream_events():
+                            if agent_id not in coordinator.answered and _turns_spent(stream, 2) > 1:
+                                await coordinator.reset_provider_refusal_streak(agent_id)
                             if event_sink is not None:
                                 try:
                                     event_sink(agent_id, event)
@@ -1856,9 +1858,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                         )
                 in_a_row = _refusals_in_a_row(coordinator, agent_id, context)
                 under_cap = (
-                    turns_remain
-                    and streak < in_a_row
-                    and total < _MAX_LIFETIME_PROVIDER_REFUSALS
+                    turns_remain and streak < in_a_row and total < _MAX_LIFETIME_PROVIDER_REFUSALS
                 )
                 skip_input: list[dict[str, str]] | None = None
                 if under_cap and cleanup_ok:
