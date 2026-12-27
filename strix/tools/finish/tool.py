@@ -369,13 +369,13 @@ def _settle_input_pages(
 
     lists, fetched = merge_lists(lists, fetched, resumed=inner.get("resumed") is True)
     untested = pages_without_result(
-        fetched["pages"],
+        fetched,
         assessed_entries(),
         report_state.get_existing_vulnerabilities(),
         queued_candidates(),
     )
-    # A page whose result only leaves out the host needs no second test, so it never holds the scan.
-    open_pages = [p for p in untested if not p.get("excluded") and not p.get("unnamed")]
+    # A result without a host needs no second test where only one listed host has the route.
+    open_pages = [p for p in untested if not p.get("excluded") and p.get("unnamed") != "likely"]
     progress = early_in_scan(inner)
     if open_pages and progress is not None and holds < _INPUT_PAGE_HOLDS:
         report_state.run_record[RUN_RECORD_KEY] = {
@@ -390,11 +390,12 @@ def _settle_input_pages(
             "scan_completed": False,
             "error": (
                 f"Cannot finish yet: {len(open_pages)} fetched page(s) take input and have no "
-                "coverage entry, finding or queued candidate naming their route, and the scan "
+                "coverage entry, finding or queued candidate naming their address, and the scan "
                 f"has used only {describe(progress)}. Give each to an agent, or call "
                 "record_coverage with its full address in surface and why it was not tested in "
                 f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
-                "still open is reported as not tested."
+                "still open is reported as having no result. If one of them was tested and only "
+                "its host was left out, record the result again with the full address."
             ),
             "untested_pages": named,
             "untested_pages_not_shown": len(open_pages) - len(named),
