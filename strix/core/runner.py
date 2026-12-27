@@ -1085,6 +1085,7 @@ async def _run_scan(
             TIER_IMAGES_KEY: tier_images(tier_runs, supports_images),
             TIER_MODELS_KEY: tier_models_live(tier_runs),
             "coverage_tools": coverage_tools,
+            "resumed": is_resume,
             SUBAGENT_TURN_LIMITS_KEY: dict(subagent_turn_limits or {}),
             # Lets a paused-for-approval wait (strix.core.execution) ping the same
             # progress channel _run_coverage_on_exit already uses, so the host's

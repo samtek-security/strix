@@ -937,8 +937,11 @@ async def record_coverage(
 
     Args:
         surface: What you reviewed — an endpoint, route, parameter,
-            file, component, or host (e.g. ``"POST /api/orders/{id}"``,
-            ``"src/auth/session.py"``, ``"admin dashboard"``).
+            file, component, or host (e.g.
+            ``"POST https://app.example/api/orders/{id}"``,
+            ``"src/auth/session.py"``, ``"admin dashboard"``). Write a
+            web address in full, host included: a bare path does not say
+            which of the scan's hosts it was.
         risk_area: What you were testing it for (e.g. ``"IDOR /
             object-level authorization"``, ``"SQL injection"``,
             ``"SSRF"``).

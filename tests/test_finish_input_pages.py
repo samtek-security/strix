@@ -11,7 +11,7 @@ from agents.tool_context import ToolContext
 
 from strix.core.agents import AgentCoordinator
 from strix.core.pacing import ELAPSED_BUDGET_KEY
-from strix.report.input_pages import list_note, pages_without_result
+from strix.report.input_pages import list_note, merge_lists, pages_without_result
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.coverage.tools import _record_impl, hydrate_coverage_from_disk
 from strix.tools.exploitation import tool as exploitation
@@ -63,7 +63,7 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ReportSta
 
 
 async def _finish(
-    proxy: Any, *, cap: float | None = 40.0, elapsed_s: float | None = 600.0
+    proxy: Any, *, cap: float | None = 40.0, elapsed_s: float | None = 600.0, resumed: bool = False
 ) -> dict[str, Any]:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)
@@ -74,6 +74,7 @@ async def _finish(
         "agent_id": "root",
         "parent_id": None,
         "caido_client": proxy,
+        "resumed": resumed,
     }
     if elapsed_s is not None:
         context[ELAPSED_BUDGET_KEY] = {"started_at": time.time() - elapsed_s, "seconds": 14400.0}
@@ -117,7 +118,7 @@ async def test_the_scan_is_held_twice_and_then_reports_what_is_open(state: Repor
     assert done["untested_input_pages"] == 1
     assert state.scan_results is not None
     methodology = state.scan_results["methodology"]
-    assert methodology.startswith("Method.\n\n## Pages not tested\n\n1 page(s)")
+    assert methodology.startswith("Method.\n\n## Pages without a result\n\n1 page(s)")
     assert f"`GET {BASE}/contact` - no result and no reason was recorded" in methodology
     assert "held 2 time(s)" in _gaps(state)[0]["detail"]
 
@@ -152,6 +153,75 @@ async def test_a_page_the_rules_forbid_never_holds_the_scan(state: ReportState) 
     assert "signed rules of engagement forbid" in _gaps(state)[0]["detail"]
 
 
+async def test_a_result_without_its_host_is_said_and_never_holds(state: ReportState) -> None:
+    proxy = _Proxy("/orders")
+    proxy.answer["pages"].append({**_page("/admin"), "url": "https://admin.example/admin"})
+    _record("GET /orders")
+    held = await _finish(proxy)
+    assert held["untested_pages"] == ["GET https://admin.example/admin"]
+    _record("https://admin.example/admin")
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    (page,) = state.run_record["input_pages"]["untested"]
+    assert (page["url"], page["code"]) == (f"{BASE}/orders", "host_not_named")
+    assert page["reason"].endswith("does not name this host; no other listed host has this route")
+
+
+@pytest.mark.parametrize(
+    ("resumed", "lists", "partial"),
+    [
+        (False, {}, False),
+        (True, {}, True),
+        (True, {"old": False}, True),
+        (True, {"old": False, "new": False}, False),
+        (False, {"new": True}, True),
+    ],
+)
+def test_a_new_proxy_after_a_resume_makes_the_list_partial(
+    lists: dict[str, bool], *, resumed: bool, partial: bool
+) -> None:
+    saved = {
+        name: {"pages": [_page(f"/{name}")], "partial": known, "script_drawn": []}
+        for name, known in lists.items()
+    }
+    fetched = {"gateway": "new", "pages": [_page("/now")], "partial": False}
+    for one in saved.values():
+        one["pages"][0]["input"] = "parameters"
+    kept, merged = merge_lists(saved, fetched, resumed=resumed)
+    assert merged["partial"] is partial
+    paths = [page["url"].removeprefix(BASE) for page in merged["pages"]]
+    assert paths == (["/now", "/old"] if "old" in lists else ["/now"]), "forms come first"
+    assert merge_lists(kept, fetched, resumed=resumed)[1] == merged
+
+
+def test_a_host_drawn_by_scripts_is_one_across_proxies() -> None:
+    def drawn(*, requests: bool) -> dict[str, Any]:
+        return {
+            "pages": [],
+            "partial": False,
+            "script_drawn": [{"origin": BASE, "requests": requests}],
+        }
+
+    fetched = {"gateway": "new", **drawn(requests=False)}
+    merged = merge_lists({"old": drawn(requests=True)}, fetched, resumed=False)[1]
+    assert merged["script_drawn"] == [{"origin": BASE, "requests": True}]
+    later = {"gateway": "new", "pages": [_page("/contact")], "partial": False}
+    assert merge_lists({"old": drawn(requests=True)}, later, resumed=False)[1]["script_drawn"] == []
+
+
+async def test_what_an_earlier_attempt_saw_stays_open_after_a_resume(state: ReportState) -> None:
+    proxy = _Proxy("/contact")
+    proxy.answer["gateway"] = "first"
+    assert (await _finish(proxy))["scan_completed"] is False
+    later = _Proxy()
+    later.answer["gateway"] = "second"
+    done = await _finish(later, cap=None, resumed=True)
+    assert done["untested_input_pages"] == 1
+    assert state.scan_results is not None
+    assert f"GET {BASE}/contact" in state.scan_results["methodology"]
+    assert state.scan_results["methodology"].endswith("may be incomplete.")
+
+
 @pytest.mark.parametrize(
     ("cap", "elapsed_s", "reason"),
     [
@@ -168,6 +238,8 @@ async def test_without_measured_room_the_scan_only_reports(
     done = await _finish(_Proxy("/contact"), cap=cap, elapsed_s=elapsed_s)
     assert done["scan_completed"] is True, done
     assert _gaps(state)[0]["detail"].endswith(reason)
+    code = "limit_reached" if "had used" in reason else "no_result"
+    assert state.run_record["input_pages"]["untested"][0]["code"] == code
 
 
 async def test_a_long_list_is_cut_where_the_agent_and_the_reader_see_it(state: ReportState) -> None:
@@ -258,7 +330,7 @@ async def test_a_finding_or_a_queued_candidate_settles_a_page(
         ("/orders", "GET /orders", True),
         ("/orders", "/orders/ (all fields)", True),
         ("/orders", "`/Orders?id=1`.", True),
-        ("/orders", "https://other.example:8443/orders", True),
+        ("/orders", "https://other.example:8443/orders", False),
         ("/orders", "app.example/orders", True),
         ("/orders", "path:/orders, body", True),
         ("/orders", "See /orders.", True),
@@ -313,12 +385,19 @@ def test_a_result_for_one_host_is_none_for_another(
     entries = [{"surface": surface}] if surface else []
     found = pages_without_result(_TWO, entries, [report] if report else [], [])
     assert [page["url"].split("//")[1].split(".")[0] for page in found] == left
+    unnamed = "possible" if len(left) == 2 and surface != "myapp.example/login" else None
+    assert {page.get("unnamed") for page in found} <= {unnamed}
 
 
-def test_a_path_only_one_host_has_needs_no_host() -> None:
+def test_a_target_that_is_no_listed_host_says_nothing_of_the_host() -> None:
+    report = {"endpoint": "/orders", "target": "web_application"}
+    assert pages_without_result([_page("/orders")], [], [report], []) == []
+
+
+def test_a_bare_path_among_several_hosts_leaves_the_host_open() -> None:
     pages = [*_TWO, _page("/orders")]
     left = pages_without_result(pages, [{"surface": "GET /orders"}], [], [])
-    assert left == _TWO
+    assert left == [*_TWO, {**_page("/orders"), "unnamed": "likely"}]
     other = [{"surface": "https://admin.example:8443/orders"}]
     assert pages_without_result(pages, other, [], []) == pages
 

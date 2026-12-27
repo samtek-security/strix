@@ -60,10 +60,11 @@ def pages_without_result(
     reports: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The pages no coverage row, finding or queued candidate names, in the order given.
+    """The pages no coverage row, finding or queued candidate settles, in the order given.
 
-    A result that names one listed host says nothing of another one. A result that names none, or
-    one the proxy did not list, counts only where a single listed host has the route.
+    A result settles a page when it names its route on its host. A bare route is enough only
+    where every page is on one host. Otherwise the page stays, with ``unnamed`` set: "likely" when
+    no other listed host has the route, "possible" when one has.
     """
     named = [
         (str(entry["surface"]), "")
@@ -82,36 +83,79 @@ def pages_without_result(
         on.setdefault(_path(page["url"]), set()).add(_host(page["url"]))
     hosts = set().union(*on.values())
 
-    def settled(page: dict[str, Any]) -> bool:
+    def left(page: dict[str, Any]) -> dict[str, Any] | None:
         host, path = _host(page["url"]), _path(page["url"])
-        alone = on[path] == {host}
         # A plain search first: thousands of pages against every text would take minutes otherwise.
         part = max(f"/{path}".split(_ITEM), key=len)
         hits = [index for index, text in enumerate(lowered) if part in text]
         pattern = _route_pattern(path, hosts) if hits else None
+        unnamed = False
         for text, target in (named[index] for index in hits):
             for match in pattern.finditer(text) if pattern else ():
-                at = _host(match["at"] or match["host"] or target)
-                if at == host or (alone and at not in hosts):
-                    return True
-        return False
+                at = _host(match["at"] or match["host"] or (target if target in hosts else ""))
+                if at == host or (not at and len(hosts) == 1):
+                    return None
+                unnamed |= at not in hosts
+        if not unnamed:
+            return page
+        return {**page, "unnamed": "likely" if on[path] == {host} else "possible"}
 
-    return [page for page in pages if not settled(page)]
+    return [found for page in pages if (found := left(page)) is not None]
 
 
 def describe_page(page: dict[str, Any]) -> str:
     return f"{page['method']} {page['url']}"
 
 
-def with_reasons(pages: list[dict[str, Any]], reason: str) -> list[dict[str, Any]]:
+def with_reasons(pages: list[dict[str, Any]], code: str, reason: str) -> list[dict[str, Any]]:
+    """The record's rows for open pages; ``code`` and ``reason`` say why one has no result."""
+
+    def why(page: dict[str, Any]) -> tuple[str, str]:
+        if page.get("unnamed"):
+            likely = page["unnamed"] == "likely"
+            only = "; no other listed host has this route" if likely else ""
+            return "host_not_named", f"a result exists that does not name this host{only}"
+        return ("forbidden", _FORBIDDEN) if page.get("excluded") else (code, reason)
+
     return [
-        {
-            "method": page["method"],
-            "url": page["url"],
-            "reason": _FORBIDDEN if page.get("excluded") else reason,
-        }
+        {"method": page["method"], "url": page["url"], "code": found[0], "reason": found[1]}
         for page in pages
+        for found in [why(page)]
     ]
+
+
+def merge_lists(
+    saved: dict[str, dict[str, Any]], fetched: dict[str, Any], *, resumed: bool
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Every proxy's last list, and one list of them all.
+
+    A resumed run may have a new proxy, which knows nothing of what its predecessor saw. Without
+    the predecessor's last list the merged one cannot be whole. One that the same proxy sent before
+    the resume shows that this one was there all along.
+    """
+    proxy = str(fetched.get("gateway") or "")
+    unknown = saved[proxy]["partial"] if proxy in saved else resumed
+    lists = {
+        **saved,
+        proxy: {
+            "pages": fetched["pages"],
+            "partial": bool(fetched.get("partial")) or unknown,
+            "script_drawn": fetched.get("script_drawn") or [],
+        },
+    }
+    pages: dict[tuple[str, str], dict[str, Any]] = {}
+    drawn: dict[str, dict[str, Any]] = {}
+    for one in lists.values():
+        pages.update({(page["method"], page["url"]): page for page in one["pages"]})
+        for host in one["script_drawn"]:
+            asked = drawn.get(host["origin"], host)["requests"] or host["requests"]
+            drawn[host["origin"]] = {**host, "requests": asked}
+    formed = {_host(page["url"]) for page in pages.values() if page.get("input") == "form"}
+    return lists, {
+        "pages": sorted(pages.values(), key=lambda page: page.get("input") != "form"),
+        "partial": any(one["partial"] for one in lists.values()),
+        "script_drawn": [host for host in drawn.values() if _host(host["origin"]) not in formed],
+    }
 
 
 def list_note(fetched: dict[str, Any]) -> str:
@@ -153,7 +197,7 @@ def input_page_gaps(run_record: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "kind": "untested_input_page",
             "surface": describe_page(page),
-            "detail": f"{describe_page(page)} takes input and was not tested: {page['reason']}.",
+            "detail": f"{describe_page(page)} takes input and has no result: {page['reason']}.",
         }
         for page in record.get("untested") or []
     ]
@@ -168,8 +212,8 @@ def input_page_limitations(record: dict[str, Any]) -> str:
     lines: list[str] = []
     if untested:
         lines += [
-            f"{len(untested)} page(s) that take input were found and not tested. The reason "
-            "follows each one.",
+            f"{len(untested)} page(s) that take input were found and have no result of their own. "
+            "The reason follows each one.",
             "",
             *(f"- `{describe_page(p)}` - {p['reason']}" for p in untested[:_NAMED_IN_REPORT]),
         ]
@@ -179,4 +223,4 @@ def input_page_limitations(record: dict[str, Any]) -> str:
             )
     if note := record.get("note"):
         lines += ["", note] if lines else [note]
-    return "\n".join(["", "", "## Pages not tested", "", *lines]) if lines else ""
+    return "\n".join(["", "", "## Pages without a result", "", *lines]) if lines else ""
