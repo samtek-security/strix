@@ -355,6 +355,13 @@ def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
         "a second or more after the last attack",
         "the same signed role",
         "has to be answered with 2xx",
+        "the same request with the same answer",
+        "with the same headers",
+        "no blocked or limited answer",
+        "only `timing`",
+        "at most 2 seconds longer",
+        "at most a third of it",
+        "counts against the delay",
         "never an error text",
         "stays a lead",
     ):
