@@ -1367,11 +1367,13 @@ async def _do_create(  # noqa: PLR0911, PLR0915
         )
     )
 
-    fix_effort = (fix_effort or "").strip().lower() or None
-    if fix_effort is not None and fix_effort not in _VALID_FIX_EFFORT:
-        errors.append(
-            f"Invalid fix_effort: {fix_effort!r}. Must be one of: {sorted(_VALID_FIX_EFFORT)}"
-        )
+    # These only comment on the finding, so nothing in them costs the filing.
+    assumptions = clean_optional(assumptions)
+    confidence_rationale = clean_optional(confidence_rationale)
+    severity_change_conditions = clean_optional(severity_change_conditions)
+    fix_effort = (fix_effort or "").strip().lower()
+    if fix_effort not in _VALID_FIX_EFFORT:
+        fix_effort = None
 
     errors.extend(_validate_cvss_breakdown(cvss_breakdown))
 
@@ -1901,7 +1903,8 @@ async def create_vulnerability_report(
             lower the severity (e.g. "confirmation this route is exposed
             to unauthenticated internet traffic would raise this to
             critical").
-        fix_effort: Optional. ``trivial`` / ``low`` / ``medium`` / ``high``.
+        fix_effort: Optional. ``trivial`` / ``low`` / ``medium`` / ``high``;
+            any other word is ignored.
         cvss_breakdown: 8-metric object per the format above.
         endpoint: API path / Git path (e.g. ``/api/login``).
         method: HTTP method when relevant.

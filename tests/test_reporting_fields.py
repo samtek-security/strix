@@ -217,34 +217,6 @@ async def test_create_report_requires_evidence(
     assert not report_state.vulnerability_reports
 
 
-async def test_create_report_rejects_invalid_fix_effort(report_state: ReportState) -> None:
-    result = await _do_create(
-        title="X",
-        description="d",
-        impact="i",
-        target="t",
-        technical_analysis="ta",
-        poc_description="p",
-        poc_script_code="c",
-        remediation_steps="r",
-        evidence="e",
-        assumptions="a",
-        counterevidence="none found",
-        confidence="high",
-        severity_change_conditions="n/a",
-        fix_effort="enormous",
-        cvss_breakdown=_CVSS,
-        endpoint=None,
-        method=None,
-        cve=None,
-        cwe="CWE-79",
-        code_locations=None,
-    )
-    assert result["success"] is False
-    assert any("fix_effort" in e for e in result["errors"])
-    assert not report_state.vulnerability_reports
-
-
 async def _create_with(report_state: ReportState, **overrides: object) -> dict[str, Any]:
     kwargs: dict[str, object] = {
         "title": "X",
@@ -294,6 +266,17 @@ async def test_a_report_is_filed_without_the_fields_that_only_comment_on_it(
     [report] = report_state.vulnerability_reports
     assert not [name for name in _OPTIONAL if (report.get(name) or "").strip()]
     assert (report["confidence"], report["severity"]) == ("medium", "critical")
+
+
+@pytest.mark.parametrize("word", ["null", "None", "n/a", "enormous"])
+async def test_a_word_that_says_nothing_never_costs_the_filing(
+    report_state: ReportState, word: str
+) -> None:
+    result = await _create_with(report_state, fix_effort=word, assumptions=word)
+    assert result["success"] is True, result
+    [report] = report_state.vulnerability_reports
+    assert "fix_effort" not in report
+    assert ("assumptions" in report) is (word not in {"null", "None"})
 
 
 async def test_the_severity_still_needs_its_metrics(report_state: ReportState) -> None:
