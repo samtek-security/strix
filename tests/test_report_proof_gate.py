@@ -16,6 +16,7 @@ from agents.tool_context import ToolContext
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, PROOF_FAILED_PREFIX
+from strix.tools.reporting.proof_signal import no_baseline_warning
 from strix.tools.reporting.tool import (
     _HTTP_EXCHANGE_UNCITED_WARNING,
     _HTTP_EXCHANGE_UNVERIFIED_WARNING,
@@ -155,14 +156,52 @@ async def test_a_cited_exchange_that_shows_its_effect_validates_with_no_warning(
     report_state: ReportState,
 ) -> None:
     result = await _file(
-        _Capture({_GOOD}),
-        http_exchange_ids=[_GOOD],
+        _Capture({_GOOD, _OTHER}),
+        http_exchange_ids=[_GOOD, _OTHER],
         proof_signal={"body_marker": "SQL syntax error"},
     )
     report = _filed(report_state)
     assert report["proof_status"] == "exploited"
-    assert report["http_exchange_ids"] == [_GOOD]
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
     assert not result.get("warning")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cited", [[_GOOD], [_GOOD, _GOOD]])
+async def test_a_report_without_a_comparison_says_that_it_stays_a_lead(
+    report_state: ReportState, cited: list[str]
+) -> None:
+    result = await _file(
+        _Capture({_GOOD}),
+        http_exchange_ids=cited,
+        proof_signal={"body_marker": "SQL syntax error"},
+    )
+    assert _filed(report_state)["proof_status"] == "exploited"
+    warning = result["warning"]
+    assert warning == no_baseline_warning([_GOOD])
+    for said in ("stays a lead", "same request without the attack", _GOOD, "http_exchange_ids"):
+        assert said in warning, said
+
+
+@pytest.mark.asyncio
+async def test_the_hint_keeps_the_repetitions_a_promotion_cited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: list[Any] = []
+    dumps = json.dumps
+    monkeypatch.setattr(
+        exploitation.json, "dumps", lambda value, **kw: (said.append(value), dumps(value, **kw))[1]
+    )
+    await _promote(_Capture({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, repeats=[_OTHER])
+    warnings = [v["warning"] for v in said if isinstance(v, dict) and v.get("warning")]
+    assert any(f"[{_GOOD!r}, {_OTHER!r}, <baseline id>]" in warning for warning in warnings)
+
+
+@pytest.mark.asyncio
+async def test_a_lead_is_not_asked_for_a_comparison(report_state: ReportState) -> None:
+    result = await _file(_Capture(set()), http_exchange_ids=[_GOOD])
+    assert _filed(report_state)["proof_status"] == "lead"
+    assert "baseline" not in (result.get("warning") or "")
 
 
 @pytest.mark.asyncio
@@ -247,6 +286,7 @@ async def _promote(
     *,
     control_id: str | None = None,
     reports: int = 1,
+    repeats: list[str] | None = None,
 ) -> dict[str, Any]:
     monkeypatch.chdir(tmp_path)
     state = ReportState(run_name="parity-promote")
@@ -269,6 +309,7 @@ async def _promote(
         "response": "HTTP 500 SQL syntax error",
         "caido_request_id": exchange_id,
         "control_request_id": control_id,
+        "repeat_request_ids": repeats,
         **_PROMOTE_FIELDS,
     }
     ctx = _ctx(client, "promote_finding")
@@ -321,6 +362,48 @@ async def test_both_tools_reach_the_same_proof_status(
         )
 
     assert decision(direct) == decision(promoted)
+
+
+@pytest.mark.asyncio
+async def test_a_promotion_cites_its_repetitions_after_attack_and_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control, again, last = (f"gw-{n * 12}-{n * 32}" for n in "cde")
+    known = {_GOOD, control, again, last}
+    repeats = [again, f" {last} ", "", _GOOD, control]
+    promoted = await _promote(
+        _Capture(known), tmp_path, monkeypatch, _GOOD, control_id=control, repeats=repeats
+    )
+    assert promoted["http_exchange_ids"] == [_GOOD, control, again, last]
+    assert promoted["proof_status"] == "exploited"
+    lost = await _promote(
+        _Capture(known - {last}), tmp_path, monkeypatch, _GOOD, control_id=control, repeats=repeats
+    )
+    assert last not in (lost.get("http_exchange_ids") or [])
+
+
+def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
+    fields = exploitation.promote_finding.params_json_schema["properties"]
+    names = ("control_request_id", "repeat_request_ids")
+    told = " ".join(" ".join(fields[name]["description"] for name in names).split())
+    for demand in (
+        "without the delay part",
+        "answered with 404",
+        "with the same outcome",
+        "5 seconds first and 2 seconds after it",
+        "a second or more after the last attack",
+        "the same signed role",
+        "has to be answered with 2xx",
+        "the same request with the same answer",
+        "with the same headers",
+        "no blocked or limited answer",
+        "only `timing`",
+        "at most 2 seconds longer",
+        "at most a third of the longer delay",
+        "never an error text",
+        "stays a lead",
+    ):
+        assert demand in told, demand
 
 
 @pytest.mark.asyncio
