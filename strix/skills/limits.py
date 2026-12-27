@@ -24,10 +24,11 @@ whole run. Never one password over many accounts. Show it from the source or the
 no wrong password to compare answers at a sign-in. Compare them at sign-up or reset instead.
 - Load: keep to the signed request rate. No bomb, flood, endless loop or body built to exhaust \
 the server; at most 20 requests at once, and only for a race. A delay in a query condition runs \
-once for each row, so use only `IF(<condition>,(SELECT 0 FROM (SELECT SLEEP(1)) AS x),0)` on \
-MySQL, `CASE WHEN <condition> THEN (SELECT 0 FROM pg_sleep(1)) ELSE 0 END` on PostgreSQL (with \
-`=0` behind it straight after AND), and none on another database. Show a missing limit from the \
-source, or with one request just over the documented limit.
+once for each row, so use only `IF(<condition>,(SELECT 0 FROM (SELECT SLEEP(5)) AS x),0)` on \
+MySQL, `CASE WHEN <condition> THEN (SELECT 0 FROM pg_sleep(5)) ELSE 0 END` on PostgreSQL (with \
+`=0` behind it straight after AND), and none on another database. Ask for at most 5 seconds in \
+one request. To prove a delay of any kind, send it with 5 seconds and then with 2. Show a missing \
+limit from the source, or with one request just over the documented limit.
 - Blocks and rate limits: a 429 whose body starts with `recon egress gateway` is this run's own \
 limit. With `denied:rate_limit` wait for its Retry-After, with `denied:max_concurrency` send fewer \
 at once, with any other reason stop sending. Every other 429, a lockout or a CAPTCHA is \

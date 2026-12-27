@@ -33,7 +33,7 @@ Remote code execution leads to full server control when input reaches code execu
 ### Time-Based
 
 **Unix**
-- `;sleep 1`, `` `sleep 1` ``, `|| sleep 1`
+- `;sleep 5`, `` `sleep 5` ``, `|| sleep 5`, then the same with `sleep 2`: one length alone proves nothing
 - Gate delays with short subcommands to reduce noise
 
 **Windows**

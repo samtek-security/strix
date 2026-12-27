@@ -124,9 +124,12 @@ def test_no_number_in_the_limits_is_raised() -> None:
         ("2", "tries for each account"),
         ("20", "requests at once"),
     ]
-    assert "`IF(<condition>,(SELECT 0 FROM (SELECT SLEEP(1)) AS x),0)`" in text
-    assert "`CASE WHEN <condition> THEN (SELECT 0 FROM pg_sleep(1)) ELSE 0 END`" in text
-    assert sorted(re.findall(r"\d+", text)) == ["0"] * 5 + ["1"] * 2 + ["2", "20", "429", "429"]
+    assert "`IF(<condition>,(SELECT 0 FROM (SELECT SLEEP(5)) AS x),0)`" in text
+    assert "`CASE WHEN <condition> THEN (SELECT 0 FROM pg_sleep(5)) ELSE 0 END`" in text
+    # The host takes no single delay as proof, and none under 5 seconds as the longer of two.
+    assert "at most 5 seconds in one request" in text
+    assert "send it with 5 seconds and then with 2" in text
+    assert sorted(re.findall(r"\d+", text)) == ["0"] * 5 + ["2", "2", "20", "429", "429"] + ["5"] * 4
 
 
 def test_the_limits_stay_short() -> None:

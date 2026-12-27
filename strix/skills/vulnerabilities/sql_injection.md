@@ -94,7 +94,7 @@ Write Primitives.
 - Branch on single-bit predicates using `SUBSTRING`/`ASCII`, `LEFT`/`RIGHT`, or JSON/array operators
 - Binary search on character space for fewer requests
 - Encode outputs (hex/base64) to normalize
-- Gate delays inside subqueries to reduce noise: `AND (SELECT CASE WHEN (predicate) THEN pg_sleep(0.5) ELSE 0 END)`
+- Gate delays inside a subquery, only in the form the limits above give, and with 5 and then 2 seconds for a proof
 
 ### Out-of-Band
 
