@@ -21,6 +21,9 @@ RUN_RECORD_KEY = "input_pages"
 #: How many pages the report's prose names; ``coverage.json`` names every one.
 _NAMED_IN_REPORT = 50
 
+#: How many hosts one note names.
+_HOSTS_NAMED = 20
+
 _ITEM = "{id}"
 _FORBIDDEN = "the signed rules of engagement forbid sending its form"
 
@@ -72,6 +75,36 @@ def with_reasons(pages: list[dict[str, Any]], reason: str) -> list[dict[str, Any
         }
         for page in pages
     ]
+
+
+def list_note(fetched: dict[str, Any]) -> str:
+    """What the reader has to know of the proxy's list itself, empty when it is whole.
+
+    A script can draw a form that no page holds. A host whose pages run scripts and hold no form is
+    therefore named, once, or an empty list would read as "nothing to test".
+    """
+    notes = []
+    if fetched.get("partial"):
+        notes.append("The list of pages that take input may be incomplete.")
+    hosts = fetched.get("script_drawn") or []
+    for requests, text in (
+        (
+            False,
+            "runs scripts and served no form, and no request with input that it accepted was seen. "
+            "Inputs that scripts draw cannot be listed, so untested ones are not named.",
+        ),
+        (
+            True,
+            "runs scripts and served no form. Requests with input that it accepted are in the "
+            "list, forms that scripts draw are not.",
+        ),
+    ):
+        origins = [host["origin"] for host in hosts if host["requests"] is requests]
+        if origins:
+            more = len(origins) - _HOSTS_NAMED
+            named = ", ".join(origins[:_HOSTS_NAMED]) + (f" and {more} more" if more > 0 else "")
+            notes.append(f"{named}: {text}")
+    return "\n\n".join(notes)
 
 
 def input_page_gaps(run_record: dict[str, Any]) -> list[dict[str, Any]]:

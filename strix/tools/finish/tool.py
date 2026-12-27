@@ -344,7 +344,12 @@ def _settle_input_pages(
     inner: dict[str, Any], fetched: dict[str, Any] | None
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Why the root may not finish yet, if so, and otherwise what the report says of these pages."""
-    from strix.report.input_pages import describe_page, pages_without_result, with_reasons
+    from strix.report.input_pages import (
+        describe_page,
+        list_note,
+        pages_without_result,
+        with_reasons,
+    )
     from strix.report.state import get_global_report_state
     from strix.tools.coverage.tools import assessed_entries
     from strix.tools.exploitation.tool import queued_candidates
@@ -389,9 +394,11 @@ def _settle_input_pages(
             "untested_pages": named,
             "untested_pages_not_shown": len(open_pages) - len(named),
         }, {}
-    record = {"holds": holds, "untested": with_reasons(untested, _why_untested(inner, holds))}
-    if fetched.get("partial"):
-        record["note"] = "The list of pages that take input may be incomplete."
+    record = {
+        "holds": holds,
+        "untested": with_reasons(untested, _why_untested(inner, holds)),
+        "note": list_note(fetched),
+    }
     report_state.run_record[RUN_RECORD_KEY] = record
     return None, record
 
