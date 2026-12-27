@@ -1235,7 +1235,7 @@ def _merge_stronger_proof(
     report_fields: dict[str, Any],
     *,
     proof: dict[str, Any],
-    endpoint_as_written: str | None,
+    endpoint_as_written: str | None = None,
     queue_item_id: str | None,
     agent_id: str | None,
     agent_name: str | None,
