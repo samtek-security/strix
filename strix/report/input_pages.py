@@ -28,6 +28,7 @@ _ADDRESS_KEPT = 512
 _HOSTS_NAMED = 20
 
 _ITEM = "{id}"
+_METHOD = r"(?-i:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)"
 _FORBIDDEN = "the signed rules of engagement forbid sending its form"
 
 
@@ -56,7 +57,10 @@ def _route_pattern(path: str, hosts: set[str]) -> re.Pattern[str]:
         if path
         else r"(?:^\s*|\b(?-i:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+|[\"'`(])"
     )
-    start = rf"(?:https?://(?P<at>[^/\s]+)|(?<![\w.-])(?P<host>{known})|{bare})"
+    # "GET /orders" says nothing of POST on that address. A list such as "GET, POST" names each.
+    more = rf"(?:\s*(?:[,/|&+]|and|or)\s*{_METHOD})*"
+    methods = rf"(?:(?<!\w)(?P<methods>{_METHOD}{more})\s+)?"
+    start = rf"{methods}(?:https?://(?P<at>[^/\s]+)|(?<![\w.-])(?P<host>{known})|{bare})"
     end = r"/?(?![\w/%~{-]|\.\w)"
     return re.compile(
         f"{start}/{route}{end}" if path else f"{start}/(?![\\w/%~{{.-])", re.IGNORECASE
@@ -72,23 +76,24 @@ def pages_without_result(
     """The listed pages no coverage row, finding or queued candidate settles, in the order given.
 
     A result settles a page when it names its route on its host. A bare route is enough only
-    in a run whose signed scope is one host, seen under one address. Otherwise the page stays,
+    in a run whose signed scope is one host, seen under one address. A result that names a method
+    is one for that method only, one that names none is for all. Otherwise the page stays,
     with ``unnamed`` set: "likely" when no other listed host has the route, "possible" when one has.
     A result that names another host says nothing of the page.
     """
     pages = listing["pages"]
     named = [
-        (str(entry["surface"]), "")
+        (str(entry["surface"]), "", "")
         for entry in entries
         if entry.get("surface") and not is_discovery_entry(entry)
     ]
     named += [
-        (str(item[key]), _host(item.get("target")))
+        (str(item[key]), _host(item.get("target")), str(item.get("method") or "").upper())
         for item in (*reports, *candidates)
         for key in ("endpoint", "title")
         if item.get(key)
     ]
-    lowered = [text.lower() for text, _ in named]
+    lowered = [text.lower() for text, _, _ in named]
     on: dict[str, set[str]] = {}
     for page in pages:
         on.setdefault(_path(page["url"]), set()).add(_host(page["url"]))
@@ -103,8 +108,11 @@ def pages_without_result(
         hits = [index for index, text in enumerate(lowered) if part in text]
         pattern = _route_pattern(path, hosts) if hits else None
         unnamed = False
-        for text, target in (named[index] for index in hits):
+        for text, target, method in (named[index] for index in hits):
             for match in pattern.finditer(text) if pattern else ():
+                said = re.findall(r"[A-Z]+", match["methods"] or method)
+                if said and page["method"] not in said:
+                    continue
                 at = _host(match["at"] or match["host"] or (target if target in seen else ""))
                 if at == host or (not at and one_host):
                     return None

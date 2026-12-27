@@ -119,7 +119,7 @@ def _gaps(state: ReportState) -> list[dict[str, Any]]:
 
 async def test_the_scan_is_held_twice_and_then_reports_what_is_open(state: ReportState) -> None:
     proxy = _Proxy("/contact", "/orders")
-    _record("POST /orders (quantity)")
+    _record("GET /orders (quantity)")
 
     for _ in range(2):
         held = await _finish(proxy)
@@ -418,9 +418,9 @@ async def test_a_finding_or_a_queued_candidate_settles_a_page(
         ("/orders", "/api/orders", False),
         ("/orders", "api/orders", False),
         ("/orders", "the orders page", False),
-        ("/item/{id}/rate", "POST /item/7/rate", True),
-        ("/item/{id}/rate", "POST /item/{id}/rate", True),
-        ("/item/{id}/rate", "POST /item/rate", False),
+        ("/item/{id}/rate", "GET /item/7/rate", True),
+        ("/item/{id}/rate", "GET /item/{id}/rate", True),
+        ("/item/{id}/rate", "GET /item/rate", False),
         ("/a.b", "/axb", False),
         ("/", "GET / (search box)", True),
         ("/", "https://app.example/", True),
@@ -429,7 +429,7 @@ async def test_a_finding_or_a_queued_candidate_settles_a_page(
         ("/", "XSS / CSRF on /profile", False),
         ("/", "create / edit / delete / view users", False),
         ("/", "Post / comment form", False),
-        ("/", "DELETE / as anonymous", True),
+        ("/", "GET / as anonymous", True),
         ("/", "/", True),
         ("/", "the start page (/)", True),
         ("/", "`/` as anonymous", True),
@@ -449,7 +449,7 @@ _TWO = [_page("/login"), {**_page("/login"), "url": "https://admin.example:8443/
     [
         ("https://app.example/login", {}, ["admin"]),
         ("https://APP.example:443/login?next=/", {}, ["admin"]),
-        ("POST admin.example:8443/login", {}, ["app"]),
+        ("GET admin.example:8443/login", {}, ["app"]),
         ("", {"endpoint": "/login", "target": "https://admin.example:8443"}, ["app"]),
         ("", {"title": "Weak /login", "target": "admin.example:8443"}, ["app"]),
         (
@@ -503,6 +503,33 @@ def test_a_bare_path_among_several_hosts_leaves_the_host_open() -> None:
     assert left == [*_TWO, {**_page("/orders"), "unnamed": "likely"}]
     other = [{"surface": "https://admin.example:8443/orders"}]
     assert _left(pages, other, [], []) == pages
+
+
+@pytest.mark.parametrize(
+    ("surface", "report", "left"),
+    [
+        ("GET /orders", {}, ["POST"]),
+        ("POST https://app.example/orders (quantity)", {}, ["GET"]),
+        ("/orders (quantity)", {}, []),
+        ("GET, POST /orders", {}, []),
+        ("GET/POST /orders", {}, []),
+        ("GET and POST /orders", {}, []),
+        ("GET /other and POST /orders", {}, ["GET"]),
+        ("PUT /orders", {}, ["GET", "POST"]),
+        ("the get /orders page", {}, []),
+        ("", {"endpoint": "/orders", "method": "POST"}, ["GET"]),
+        ("", {"endpoint": "/orders", "method": "post"}, ["GET"]),
+        ("", {"endpoint": "GET /orders", "method": "POST"}, ["POST"]),
+        ("", {"endpoint": "/orders", "method": None}, []),
+    ],
+)
+def test_a_result_for_one_method_is_none_for_another(
+    surface: str, report: dict[str, Any], left: list[str]
+) -> None:
+    pages = [_page("/orders"), {**_page("/orders"), "method": "POST"}]
+    entries = [{"surface": surface}] if surface else []
+    found = _left(pages, entries, [report] if report else [], [])
+    assert [page["method"] for page in found] == left
 
 
 def test_route_discovery_is_no_test_of_a_page() -> None:
