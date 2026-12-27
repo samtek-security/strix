@@ -28,19 +28,29 @@ _ITEM = "{id}"
 _FORBIDDEN = "the signed rules of engagement forbid sending its form"
 
 
-def _route_pattern(url: str) -> re.Pattern[str]:
-    """Matches text that names the route of ``url``: its path, alone or in an address.
+def _host(address: Any) -> str:
+    """The host and port an address or a bare host names, without a default port; "" for a path."""
+    text = str(address or "").strip().lower()
+    netloc = urlsplit(text).netloc if "://" in text else text.split("/", 1)[0]
+    return re.sub(r":(?:80|443)$", "", netloc.rsplit("@", 1)[-1])
+
+
+def _path(url: str) -> str:
+    return urlsplit(url).path.strip("/").lower()
+
+
+def _route_pattern(path: str, hosts: set[str]) -> re.Pattern[str]:
+    """Matches text that names ``path``, alone or in an address, whose host is then a group.
 
     ``{id}`` stands for any one segment. A longer path is another route, so
     ``/orders/new`` and ``/orders-old`` do not name ``/orders``.
     """
-    parts = urlsplit(url)
-    segments = parts.path.strip("/").split("/")
-    path = "/".join(r"[^/\s?#]+" if s == _ITEM else re.escape(s) for s in segments)
-    start = rf"(?:https?://[^/\s]+|{re.escape(parts.netloc)}|(?<![\w./%~-]))"
+    route = "/".join(r"[^/\s?#]+" if s == _ITEM else re.escape(s) for s in path.split("/"))
+    known = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
+    start = rf"(?:https?://(?P<at>[^/\s]+)|(?<![\w.-])(?P<host>{known})|(?<![\w./%~-]))"
     end = r"/?(?![\w/%~{-]|\.\w)"
     return re.compile(
-        f"{start}/{path}{end}" if path else f"{start}/(?![\\w/%~{{.-])", re.IGNORECASE
+        f"{start}/{route}{end}" if path else f"{start}/(?![\\w/%~{{.-])", re.IGNORECASE
     )
 
 
@@ -50,16 +60,43 @@ def pages_without_result(
     reports: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The pages no coverage row, finding or queued candidate names, in the order given."""
-    named = "\n".join(
-        str(text)
-        for text in (
-            *(entry.get("surface") for entry in entries if not is_discovery_entry(entry)),
-            *(item.get(key) for item in (*reports, *candidates) for key in ("endpoint", "title")),
-        )
-        if text
-    )
-    return [page for page in pages if not _route_pattern(page["url"]).search(named)]
+    """The pages no coverage row, finding or queued candidate names, in the order given.
+
+    A result that names one listed host says nothing of another one. A result that names none, or
+    one the proxy did not list, counts only where a single listed host has the route.
+    """
+    named = [
+        (str(entry["surface"]), "")
+        for entry in entries
+        if entry.get("surface") and not is_discovery_entry(entry)
+    ]
+    named += [
+        (str(item[key]), _host(item.get("target")))
+        for item in (*reports, *candidates)
+        for key in ("endpoint", "title")
+        if item.get(key)
+    ]
+    lowered = [text.lower() for text, _ in named]
+    on: dict[str, set[str]] = {}
+    for page in pages:
+        on.setdefault(_path(page["url"]), set()).add(_host(page["url"]))
+    hosts = set().union(*on.values())
+
+    def settled(page: dict[str, Any]) -> bool:
+        host, path = _host(page["url"]), _path(page["url"])
+        alone = on[path] == {host}
+        # A plain search first: thousands of pages against every text would take minutes otherwise.
+        part = max(f"/{path}".split(_ITEM), key=len)
+        hits = [index for index, text in enumerate(lowered) if part in text]
+        pattern = _route_pattern(path, hosts) if hits else None
+        for text, target in (named[index] for index in hits):
+            for match in pattern.finditer(text) if pattern else ():
+                at = _host(match["at"] or match["host"] or target)
+                if at == host or (alone and at not in hosts):
+                    return True
+        return False
+
+    return [page for page in pages if not settled(page)]
 
 
 def describe_page(page: dict[str, Any]) -> str:

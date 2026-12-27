@@ -283,6 +283,46 @@ def test_a_text_names_a_page_by_its_whole_route(path: str, surface: str, *, name
     assert (left == []) is named
 
 
+_TWO = [_page("/login"), {**_page("/login"), "url": "https://admin.example:8443/login"}]
+
+
+@pytest.mark.parametrize(
+    ("surface", "report", "left"),
+    [
+        ("https://app.example/login", {}, ["admin"]),
+        ("https://APP.example:443/login?next=/", {}, ["admin"]),
+        ("POST admin.example:8443/login", {}, ["app"]),
+        ("", {"endpoint": "/login", "target": "https://admin.example:8443"}, ["app"]),
+        ("", {"title": "Weak /login", "target": "admin.example:8443"}, ["app"]),
+        (
+            "",
+            {"endpoint": "https://app.example/login", "target": "https://admin.example:8443"},
+            ["admin"],
+        ),
+        ("https://app.example/login and https://admin.example:8443/login", {}, []),
+        ("GET /login", {}, ["app", "admin"]),
+        ("", {"endpoint": "/login", "target": "/workspace/source"}, ["app", "admin"]),
+        ("https://unlisted.example/login", {}, ["app", "admin"]),
+        ("https://myapp.example/login", {}, ["app", "admin"]),
+        ("myapp.example/login", {}, ["app", "admin"]),
+    ],
+)
+def test_a_result_for_one_host_is_none_for_another(
+    surface: str, report: dict[str, Any], left: list[str]
+) -> None:
+    entries = [{"surface": surface}] if surface else []
+    found = pages_without_result(_TWO, entries, [report] if report else [], [])
+    assert [page["url"].split("//")[1].split(".")[0] for page in found] == left
+
+
+def test_a_path_only_one_host_has_needs_no_host() -> None:
+    pages = [*_TWO, _page("/orders")]
+    left = pages_without_result(pages, [{"surface": "GET /orders"}], [], [])
+    assert left == _TWO
+    other = [{"surface": "https://admin.example:8443/orders"}]
+    assert pages_without_result(pages, other, [], []) == pages
+
+
 def test_route_discovery_is_no_test_of_a_page() -> None:
     entry = {
         "surface": "route-space discovery: https://app.example/",

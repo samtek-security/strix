@@ -387,7 +387,7 @@ def _settle_input_pages(
                 f"Cannot finish yet: {len(open_pages)} fetched page(s) take input and have no "
                 "coverage entry, finding or queued candidate naming their route, and the scan "
                 f"has used only {describe(progress)}. Give each to an agent, or call "
-                "record_coverage with its path in surface and the reason it was not tested in "
+                "record_coverage with its address in surface and the reason it was not tested in "
                 f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
                 "still open is reported as not tested."
             ),
