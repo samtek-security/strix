@@ -39,7 +39,11 @@ def test_every_parameter_has_a_description(tool: FunctionTool) -> None:
 
 def test_create_vulnerability_report_explains_confidence_rationale() -> None:
     schema = create_vulnerability_report.params_json_schema["properties"]
-    assert "confidence" in create_vulnerability_report.params_json_schema["required"]
-    rationale = schema["confidence_rationale"]["description"]
-    assert "Required when" in rationale
-    assert "high" in rationale
+    required = create_vulnerability_report.params_json_schema["required"]
+    assert {"confidence", "counterevidence", "cvss_breakdown"} <= set(required)
+    comments = {"assumptions", "confidence_rationale", "severity_change_conditions", "fix_effort"}
+    for name in comments:
+        assert name not in required
+        assert schema[name]["description"].startswith("Optional"), name
+    assert "one sentence is enough" in schema["counterevidence"]["description"]
+    assert "high" in schema["confidence_rationale"]["description"]

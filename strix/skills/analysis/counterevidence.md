@@ -4,6 +4,8 @@ description: Closure discipline for security findings — what counts as proof o
 template: jinja
 ---
 
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
+
 # Counterevidence and Closure Discipline
 
 Proving a bug is real is only half the job. The other half is proving a
@@ -157,17 +159,18 @@ Run this pass on every finding before filing it:
    case that this is *not* exploitable, or not as severe as you think.
    Look for the guard you might have missed, the deployment context that
    constrains it, the precondition you assumed.
-2. **Record what you found** in `counterevidence`. If you found a real
+2. **Record what you found** in `counterevidence`. One sentence is enough,
+   but never leave out something you saw yourself. If you found a real
    constraint, say what it is and why it does not neutralize the finding.
    If you genuinely found nothing, say what you checked — "no input
    validation, WAF, or authorization check was found on this path; tested
    both authenticated and unauthenticated" — not just "none".
 3. **Set `confidence` honestly.** A working PoC against a live target is
    `high`. A complete static trace you could not execute is at best
-   `medium`, and `confidence_rationale` must name the gap. Do not inflate
+   `medium`; name the gap in `confidence_rationale`. Do not inflate
    confidence to make a finding look better; an accurate `medium` is far
    more useful to the reader than a `high` that does not survive triage.
-4. **State what would move the severity** in `severity_change_conditions`
+4. **If one fact would move the severity**, name it in `severity_change_conditions`
    — the one concrete piece of evidence that would raise or lower it
    (e.g. "confirmation that this route is exposed to unauthenticated
    internet traffic would raise this to critical").

@@ -186,7 +186,7 @@ def test_failed_revision_keeps_old_evidence_and_can_be_retried(
     assert len(revised["update_history"]) == 1
 
 
-async def test_create_report_requires_evidence_and_assumptions(
+async def test_create_report_requires_evidence(
     report_state: ReportState,
 ) -> None:
     result = await _do_create(
@@ -214,35 +214,6 @@ async def test_create_report_requires_evidence_and_assumptions(
     assert result["success"] is False
     joined = " ".join(result["errors"])
     assert "Evidence" in joined
-    assert "Assumptions" in joined
-    assert not report_state.vulnerability_reports
-
-
-async def test_create_report_rejects_invalid_fix_effort(report_state: ReportState) -> None:
-    result = await _do_create(
-        title="X",
-        description="d",
-        impact="i",
-        target="t",
-        technical_analysis="ta",
-        poc_description="p",
-        poc_script_code="c",
-        remediation_steps="r",
-        evidence="e",
-        assumptions="a",
-        counterevidence="none found",
-        confidence="high",
-        severity_change_conditions="n/a",
-        fix_effort="enormous",
-        cvss_breakdown=_CVSS,
-        endpoint=None,
-        method=None,
-        cve=None,
-        cwe="CWE-79",
-        code_locations=None,
-    )
-    assert result["success"] is False
-    assert any("fix_effort" in e for e in result["errors"])
     assert not report_state.vulnerability_reports
 
 
@@ -281,12 +252,36 @@ async def test_create_report_requires_counterevidence(report_state: ReportState)
     assert not report_state.vulnerability_reports
 
 
-async def test_create_report_requires_severity_change_conditions(
-    report_state: ReportState,
+_OPTIONAL = ("assumptions", "severity_change_conditions", "fix_effort", "confidence_rationale")
+
+
+@pytest.mark.parametrize("blank", [None, "  "])
+async def test_a_report_is_filed_without_the_fields_that_only_comment_on_it(
+    report_state: ReportState, blank: str | None
 ) -> None:
-    result = await _create_with(report_state, severity_change_conditions="")
-    assert result["success"] is False
-    assert any("severity_change_conditions" in e for e in result["errors"])
+    result = await _create_with(
+        report_state, confidence="medium", **dict.fromkeys(_OPTIONAL, blank)
+    )
+    assert result["success"] is True, result
+    [report] = report_state.vulnerability_reports
+    assert not [name for name in _OPTIONAL if (report.get(name) or "").strip()]
+    assert (report["confidence"], report["severity"]) == ("medium", "critical")
+
+
+@pytest.mark.parametrize("word", ["null", "None", "n/a", "enormous"])
+async def test_a_word_that_says_nothing_never_costs_the_filing(
+    report_state: ReportState, word: str
+) -> None:
+    result = await _create_with(report_state, fix_effort=word, assumptions=word)
+    assert result["success"] is True, result
+    [report] = report_state.vulnerability_reports
+    assert "fix_effort" not in report
+    assert ("assumptions" in report) is (word not in {"null", "None"})
+
+
+async def test_the_severity_still_needs_its_metrics(report_state: ReportState) -> None:
+    result = await _create_with(report_state, cvss_breakdown=None)
+    assert any("cvss_breakdown" in e for e in result["errors"])
     assert not report_state.vulnerability_reports
 
 
@@ -294,15 +289,6 @@ async def test_create_report_rejects_invalid_confidence(report_state: ReportStat
     result = await _create_with(report_state, confidence="pretty sure")
     assert result["success"] is False
     assert any("confidence" in e for e in result["errors"])
-    assert not report_state.vulnerability_reports
-
-
-async def test_create_report_requires_rationale_when_confidence_not_high(
-    report_state: ReportState,
-) -> None:
-    result = await _create_with(report_state, confidence="medium")
-    assert result["success"] is False
-    assert any("confidence_rationale" in e for e in result["errors"])
     assert not report_state.vulnerability_reports
 
 
