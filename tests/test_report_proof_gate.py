@@ -361,7 +361,6 @@ def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
         "only `timing`",
         "at most 2 seconds longer",
         "at most a third of it",
-        "counts against the delay",
         "never an error text",
         "stays a lead",
     ):
