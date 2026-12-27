@@ -382,7 +382,7 @@ async def test_a_promotion_cites_its_repetitions_after_attack_and_baseline(
     assert last not in (lost.get("http_exchange_ids") or [])
 
 
-def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
+def test_the_tool_says_all_that_the_check_of_a_delay_and_behind_a_404_demands() -> None:
     fields = exploitation.promote_finding.params_json_schema["properties"]
     names = ("control_request_id", "repeat_request_ids")
     told = " ".join(" ".join(fields[name]["description"] for name in names).split())
@@ -392,6 +392,8 @@ def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
         "with the same outcome",
         "5 seconds first and 2 seconds after it",
         "a second or more after the last attack",
+        "a second or more after that answer",
+        "the same headers and cookies",
         "the same signed role",
         "has to be answered with 2xx",
         "the same request with the same answer",
