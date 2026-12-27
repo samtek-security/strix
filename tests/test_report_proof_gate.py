@@ -247,6 +247,7 @@ async def _promote(
     *,
     control_id: str | None = None,
     reports: int = 1,
+    repeats: list[str] | None = None,
 ) -> dict[str, Any]:
     monkeypatch.chdir(tmp_path)
     state = ReportState(run_name="parity-promote")
@@ -269,6 +270,7 @@ async def _promote(
         "response": "HTTP 500 SQL syntax error",
         "caido_request_id": exchange_id,
         "control_request_id": control_id,
+        "repeat_request_ids": repeats,
         **_PROMOTE_FIELDS,
     }
     ctx = _ctx(client, "promote_finding")
@@ -321,6 +323,42 @@ async def test_both_tools_reach_the_same_proof_status(
         )
 
     assert decision(direct) == decision(promoted)
+
+
+@pytest.mark.asyncio
+async def test_a_promotion_cites_its_repetitions_after_attack_and_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control, again, last = (f"gw-{n * 12}-{n * 32}" for n in "cde")
+    known = {_GOOD, control, again, last}
+    repeats = [again, f" {last} ", "", _GOOD, control]
+    promoted = await _promote(
+        _Capture(known), tmp_path, monkeypatch, _GOOD, control_id=control, repeats=repeats
+    )
+    assert promoted["http_exchange_ids"] == [_GOOD, control, again, last]
+    assert promoted["proof_status"] == "exploited"
+    lost = await _promote(
+        _Capture(known - {last}), tmp_path, monkeypatch, _GOOD, control_id=control, repeats=repeats
+    )
+    assert last not in (lost.get("http_exchange_ids") or [])
+
+
+def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
+    fields = exploitation.promote_finding.params_json_schema["properties"]
+    names = ("control_request_id", "repeat_request_ids")
+    told = " ".join(" ".join(fields[name]["description"] for name in names).split())
+    for demand in (
+        "without the delay part",
+        "answered with 404",
+        "with the same outcome",
+        "at least 3 seconds longer or shorter",
+        "a second or more after the last attack",
+        "the same signed role",
+        "has to be answered with 2xx",
+        "never an error text",
+        "stays a lead",
+    ):
+        assert demand in told, demand
 
 
 @pytest.mark.asyncio
