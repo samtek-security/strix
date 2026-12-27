@@ -488,6 +488,10 @@ async def test_what_the_agent_stated_is_never_repaired(
         "GET /parts/list HTTP/1.1",
         "GET /parts/list?token=[REDACTED] HTTP/1.1",
         "GET /parts/list?token=%5BREDACTED%5D HTTP/1.1",
+        "GET /parts/list?next=https%3A%2F%2FREDACTED%40depot.example%2F HTTP/1.1",
+        "GET /parts/list?bin=7&note=[CRED] HTTP/1.1",
+        "GET /parts/list?bin=7&note=%5bCRED%5d HTTP/1.1",
+        "GET /parts/list?bin=7&key=[REDACTED-AWS-KEY] HTTP/1.1",
     ],
 )
 async def test_a_capture_with_no_query_or_a_masked_one_fills_nothing(
