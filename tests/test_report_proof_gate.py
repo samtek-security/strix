@@ -351,7 +351,7 @@ def test_the_tool_says_all_that_the_check_behind_a_404_demands() -> None:
         "without the delay part",
         "answered with 404",
         "with the same outcome",
-        "at least 3 seconds longer or shorter",
+        "at least 3 seconds apart, the longer one sent before the shorter",
         "a second or more after the last attack",
         "the same signed role",
         "has to be answered with 2xx",
