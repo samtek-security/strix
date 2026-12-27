@@ -106,8 +106,8 @@ def _lead(item_id: str, **extra: Any) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("run")
-async def test_queue_finding_checks_the_technique_against_the_callers_class() -> None:
-    item_id = await _queued("reflected")
+async def test_queue_finding_keeps_a_listed_technique_and_ignores_any_other_word() -> None:
+    item_id = await _queued(" Reflected ")
     assert exploitation._queue[item_id]["technique"] == "reflected"
     for technique, agent in (
         ("union", "xss-agent"),
@@ -119,8 +119,9 @@ async def test_queue_finding_checks_the_technique_against_the_callers_class() ->
             {"title": "t", "guard_evidence": "g", "minimal_witness": "w", "technique": technique},
             agent,
         )
-        assert out["success"] is False and out["retriable"] is True, (technique, agent)
-    assert len(exploitation._queue) == 1, "a refused technique queues nothing"
+        assert out["success"] is True, (technique, agent)
+        assert exploitation._queue[out["item_id"]]["technique"] is None, (technique, agent)
+    assert len(exploitation._queue) == 4
 
 
 async def test_a_matching_lead_is_held_until_rebutted(run: SimpleNamespace) -> None:
@@ -215,24 +216,35 @@ async def test_an_exploited_claim_is_never_held(
 
 
 @pytest.mark.usefixtures("run")
-async def test_a_structured_false_positive_takes_a_missing_technique_and_refuses_bad_values() -> (
+async def test_a_structured_false_positive_takes_a_listed_technique_and_needs_a_listed_reason() -> (
     None
 ):
     item_id = await _queued(None)
     base = {"item_id": item_id, "status": "false_positive", "reason": "encoded"}
-    for bad in (
-        {"fp_reason": "looked_fine"},
-        {"fp_reason": "encoded_output", "technique": "union"},
-        {"technique": "reflected"},
-    ):
-        out = await _invoke(exploitation.promote_finding, {**base, **bad})
-        assert out["success"] is False and out["retriable"] is True, bad
-        assert exploitation._queue[item_id]["status"] == "queued"
+    out = await _invoke(exploitation.promote_finding, {**base, "fp_reason": "looked_fine"})
+    assert out["success"] is False and out["retriable"] is True
+    assert exploitation._queue[item_id]["status"] == "queued"
     out = await _invoke(
         exploitation.promote_finding, {**base, "fp_reason": "encoded_output", "technique": "dom"}
     )
     assert out["success"]
     assert exploitation._queue[item_id]["technique"] == "dom"
+
+
+@pytest.mark.usefixtures("run")
+@pytest.mark.parametrize("given", [{}, {"technique": "union"}])
+async def test_a_verdict_without_a_listed_technique_counts_but_is_not_kept(
+    given: dict[str, str],
+) -> None:
+    await _stack(["fw:react"])
+    item_id = await _queued(None)
+    args = {"item_id": item_id, "status": "false_positive", "reason": "r"}
+    out = await _invoke(
+        exploitation.promote_finding, {**args, "fp_reason": "encoded_output", **given}
+    )
+    assert out["success"] is True and out["kept_for_later_runs"] is False
+    item = exploitation._queue[item_id]
+    assert (item["status"], item["technique"]) == ("false_positive", None)
 
 
 @pytest.mark.usefixtures("run")
@@ -248,7 +260,7 @@ async def test_a_queued_technique_is_not_replaced() -> None:
             "technique": "dom",
         },
     )
-    assert out["success"] is False and exploitation._queue[item_id]["technique"] == "reflected"
+    assert out["success"] is True and exploitation._queue[item_id]["technique"] == "reflected"
 
 
 @pytest.mark.usefixtures("run")
@@ -309,7 +321,7 @@ async def test_standalone_strix_takes_no_technique_and_holds_nothing(
         exploitation.queue_finding,
         {"title": "t", "guard_evidence": "g", "minimal_witness": "w", "technique": "reflected"},
     )
-    assert out["success"] is False
+    assert out["success"] is True and exploitation._queue[out["item_id"]]["technique"] is None
     assert (await _stack(["fw:react"]))["success"] is False
     assert (await _invoke(exploitation.promote_finding, _lead(item_id)))["verdict"] == "lead"
 
@@ -319,11 +331,6 @@ async def test_a_structured_false_positive_says_whether_later_runs_keep_it() -> 
     async def resolve(item_id: str, **extra: Any) -> dict[str, Any]:
         args = {"item_id": item_id, "status": "false_positive", "reason": "r"}
         return await _invoke(exploitation.promote_finding, {**args, **extra})
-
-    untyped = await _queued(None)
-    out = await resolve(untyped, fp_reason="encoded_output")
-    assert out["success"] is False and "technique" in out["errors"][0], "no technique, no key"
-    assert exploitation._queue[untyped]["status"] == "queued"
 
     no_stack = await _queued()
     assert (await resolve(no_stack, fp_reason="encoded_output"))["kept_for_later_runs"] is False

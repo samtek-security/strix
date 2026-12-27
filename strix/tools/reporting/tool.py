@@ -192,7 +192,6 @@ _REQUIRED_FIELDS = {
     "poc_script_code": "PoC script/code is REQUIRED - provide the actual exploit/payload",
     "remediation_steps": "Remediation steps cannot be empty",
     "evidence": "Evidence cannot be empty - provide concrete proof of the finding",
-    "assumptions": "Assumptions cannot be empty - state exploitability prerequisites",
 }
 
 _VALID_FIX_EFFORT = frozenset({"trivial", "low", "medium", "high"})
@@ -614,30 +613,18 @@ def _validate_analysis_fields(
     *,
     counterevidence: str,
     confidence: str,
-    confidence_rationale: str | None,
-    severity_change_conditions: str,
 ) -> list[str]:
-    """Validate the counterevidence / confidence closure metadata."""
+    """Validate the counterevidence and the confidence."""
     errors: list[str] = []
     if not str(counterevidence or "").strip():
         errors.append(
-            "Counterevidence cannot be empty - state the strongest evidence against "
-            "this finding, or what you checked and found none (e.g. 'no input "
+            "Counterevidence cannot be empty - state in one sentence the strongest evidence "
+            "against this finding, or what you checked and found none (e.g. 'no input "
             "validation, WAF, or authorization check found on this path')"
-        )
-    if not str(severity_change_conditions or "").strip():
-        errors.append(
-            "severity_change_conditions cannot be empty - state the one concrete piece "
-            "of evidence that would raise or lower the severity"
         )
     if confidence not in _VALID_CONFIDENCE:
         errors.append(
             f"Invalid confidence: {confidence!r}. Must be one of: {sorted(_VALID_CONFIDENCE)}"
-        )
-    elif confidence != "high" and not str(confidence_rationale or "").strip():
-        errors.append(
-            "confidence_rationale is required when confidence is not 'high' - name the "
-            "gap (e.g. static-only trace, unconfirmed reachability, no runtime access)"
         )
     return errors
 
@@ -1326,11 +1313,8 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     poc_script_code: str,
     remediation_steps: str,
     evidence: str,
-    assumptions: str,
     counterevidence: str,
     confidence: str,
-    severity_change_conditions: str,
-    fix_effort: str,
     cvss_breakdown: dict[str, str],
     endpoint: str | None,
     method: str | None,
@@ -1339,6 +1323,9 @@ async def _do_create(  # noqa: PLR0911, PLR0915
     code_locations: list[dict[str, Any]] | None,
     no_cwe_reason: str | None = None,
     http_exchange_ids: list[str] | None = None,
+    assumptions: str | None = None,
+    severity_change_conditions: str | None = None,
+    fix_effort: str | None = None,
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
@@ -1369,7 +1356,6 @@ async def _do_create(  # noqa: PLR0911, PLR0915
             "poc_script_code": poc_script_code,
             "remediation_steps": remediation_steps,
             "evidence": evidence,
-            "assumptions": assumptions,
         }
     )
 
@@ -1378,13 +1364,11 @@ async def _do_create(  # noqa: PLR0911, PLR0915
         _validate_analysis_fields(
             counterevidence=counterevidence,
             confidence=confidence,
-            confidence_rationale=confidence_rationale,
-            severity_change_conditions=severity_change_conditions,
         )
     )
 
-    fix_effort = (fix_effort or "").strip().lower()
-    if fix_effort not in _VALID_FIX_EFFORT:
+    fix_effort = (fix_effort or "").strip().lower() or None
+    if fix_effort is not None and fix_effort not in _VALID_FIX_EFFORT:
         errors.append(
             f"Invalid fix_effort: {fix_effort!r}. Must be one of: {sorted(_VALID_FIX_EFFORT)}"
         )
@@ -1610,11 +1594,8 @@ async def create_vulnerability_report(
     poc_script_code: str,
     remediation_steps: str,
     evidence: str,
-    assumptions: str,
     counterevidence: str,
     confidence: str,
-    severity_change_conditions: str,
-    fix_effort: str,
     cvss_breakdown: dict[str, str],
     endpoint: str | None = None,
     method: str | None = None,
@@ -1622,6 +1603,9 @@ async def create_vulnerability_report(
     cwe: str | None = None,
     code_locations: list[dict[str, Any]] | None = None,
     http_exchange_ids: list[str] | None = None,
+    assumptions: str | None = None,
+    severity_change_conditions: str | None = None,
+    fix_effort: str | None = None,
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
@@ -1680,11 +1664,10 @@ async def create_vulnerability_report(
     **Counterevidence pass (required before filing)**: actively build the
     strongest case that this finding is NOT exploitable, or less severe
     than you think — then record the result in ``counterevidence``, set
-    ``confidence`` honestly, and state what would move the severity in
-    ``severity_change_conditions``. These three fields are mandatory and
-    validated. A finding you could not execute is at best
-    ``confidence: medium``, with the gap named in
-    ``confidence_rationale``.
+    ``confidence`` honestly. Both are mandatory. One sentence of
+    counterevidence is enough, but never leave out something you saw
+    yourself that speaks against the finding. A finding you could not
+    execute is at best ``confidence: medium``.
 
     **Report output rules** (this content may be rendered into generated
     reports):
@@ -1890,11 +1873,11 @@ async def create_vulnerability_report(
         evidence: Concrete proof the issue is real and exploitable —
             request/response excerpts, observed behavior, tool output.
             Use fenced code blocks; no internal identifiers/paths.
-        assumptions: Short note on the assumptions/prerequisites that
-            make this finding impactful or exploitable (e.g. "assumes an
-            authenticated low-privilege user").
-        counterevidence: REQUIRED. The strongest case *against* this
-            finding, after actively looking for it — the guard you might
+        assumptions: Optional. Short note on the assumptions/prerequisites
+            that make this finding impactful or exploitable (e.g. "assumes
+            an authenticated low-privilege user").
+        counterevidence: REQUIRED, one sentence is enough. The strongest
+            case *against* this finding, after actively looking for it — the guard you might
             have missed, the deployment constraint, the precondition. If
             you genuinely found nothing, say what you checked (e.g. "no
             input validation, WAF, or authorization check found on this
@@ -1909,16 +1892,16 @@ async def create_vulnerability_report(
             execute), or ``low`` (plausible with a material unresolved
             gap). Do not inflate — an accurate ``medium`` is more useful
             than a ``high`` that fails triage.
-        confidence_rationale: Required when ``confidence`` is not
+        confidence_rationale: Optional, for a ``confidence`` below
             ``high``. Name the specific gap (e.g. "static-only trace,
             could not stand up the service to reproduce"; "reachability
             of this route from unauthenticated traffic unconfirmed").
-        severity_change_conditions: REQUIRED. One concrete sentence on
+        severity_change_conditions: Optional. One concrete sentence on
             what single piece of additional evidence would raise or
             lower the severity (e.g. "confirmation this route is exposed
             to unauthenticated internet traffic would raise this to
             critical").
-        fix_effort: One of ``trivial`` / ``low`` / ``medium`` / ``high``.
+        fix_effort: Optional. ``trivial`` / ``low`` / ``medium`` / ``high``.
         cvss_breakdown: 8-metric object per the format above.
         endpoint: API path / Git path (e.g. ``/api/login``).
         method: HTTP method when relevant.
