@@ -331,13 +331,13 @@ async def _fetched_input_pages(ctx: RunContextWrapper) -> dict[str, Any] | None:
     return found
 
 
-def _why_untested(inner: dict[str, Any], holds: int) -> str:
+def _why_untested(inner: dict[str, Any], holds: int) -> tuple[str, str]:
     progress = scan_progress(inner)
     spent = {name: used for name, used in progress.items() if used >= ROOT_WIND_DOWN_FRACTION}
     if spent:
-        return f"no result was recorded, and the scan had used {describe(spent)}"
+        return "limit_reached", f"no result was recorded, and the scan had used {describe(spent)}"
     asked = f", although the scan was held {holds} time(s) for it" if holds else ""
-    return f"no result and no reason was recorded{asked}"
+    return "no_result", f"no result and no reason was recorded{asked}"
 
 
 def _settle_input_pages(
@@ -347,6 +347,7 @@ def _settle_input_pages(
     from strix.report.input_pages import (
         describe_page,
         list_note,
+        merge_lists,
         pages_without_result,
         with_reasons,
     )
@@ -358,25 +359,29 @@ def _settle_input_pages(
     if fetched is None or report_state is None:
         return None, {}
     previous = report_state.run_record.get(RUN_RECORD_KEY)
-    holds = previous.get("holds", 0) if isinstance(previous, dict) else 0
+    previous = previous if isinstance(previous, dict) else {}
+    holds, lists = previous.get("holds", 0), previous.get("lists") or {}
     if fetched.get("pages") is None:
         note = "The pages that take input could not be listed, so untested ones are not named."
-        record: dict[str, Any] = {"holds": holds, "untested": [], "note": note}
+        record: dict[str, Any] = {"holds": holds, "lists": lists, "untested": [], "note": note}
         report_state.run_record[RUN_RECORD_KEY] = record
         return None, record
 
+    lists, fetched = merge_lists(lists, fetched, resumed=inner.get("resumed") is True)
     untested = pages_without_result(
-        fetched["pages"],
+        fetched,
         assessed_entries(),
         report_state.get_existing_vulnerabilities(),
         queued_candidates(),
     )
-    open_pages = [page for page in untested if not page.get("excluded")]
+    # A result without a host needs no second test where only one listed host has the route.
+    open_pages = [p for p in untested if not p.get("excluded") and p.get("unnamed") != "likely"]
     progress = early_in_scan(inner)
     if open_pages and progress is not None and holds < _INPUT_PAGE_HOLDS:
         report_state.run_record[RUN_RECORD_KEY] = {
             "holds": holds + 1,
-            "untested": with_reasons(untested, _why_untested(inner, holds + 1)),
+            "lists": lists,
+            "untested": with_reasons(untested, *_why_untested(inner, holds + 1)),
         }
         report_state.save_run_data()
         named = [describe_page(page) for page in open_pages[:_INPUT_PAGES_NAMED]]
@@ -385,18 +390,20 @@ def _settle_input_pages(
             "scan_completed": False,
             "error": (
                 f"Cannot finish yet: {len(open_pages)} fetched page(s) take input and have no "
-                "coverage entry, finding or queued candidate naming their route, and the scan "
+                "coverage entry, finding or queued candidate naming their address, and the scan "
                 f"has used only {describe(progress)}. Give each to an agent, or call "
-                "record_coverage with its path in surface and the reason it was not tested in "
+                "record_coverage with its full address in surface and why it was not tested in "
                 f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
-                "still open is reported as not tested."
+                "still open is reported as having no result. If one of them was tested and only "
+                "its host was left out, record the result again with the full address."
             ),
             "untested_pages": named,
             "untested_pages_not_shown": len(open_pages) - len(named),
         }, {}
     record = {
         "holds": holds,
-        "untested": with_reasons(untested, _why_untested(inner, holds)),
+        "lists": lists,
+        "untested": with_reasons(untested, *_why_untested(inner, holds)),
         "note": list_note(fetched),
     }
     report_state.run_record[RUN_RECORD_KEY] = record

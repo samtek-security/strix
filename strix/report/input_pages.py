@@ -21,6 +21,9 @@ RUN_RECORD_KEY = "input_pages"
 #: How many pages the report's prose names; ``coverage.json`` names every one.
 _NAMED_IN_REPORT = 50
 
+#: What the run record keeps of the lists, for all proxies together. It travels with a resume.
+_PAGES_KEPT = 4096
+_ADDRESS_KEPT = 512
 #: How many hosts one note names.
 _HOSTS_NAMED = 20
 
@@ -28,53 +31,155 @@ _ITEM = "{id}"
 _FORBIDDEN = "the signed rules of engagement forbid sending its form"
 
 
-def _route_pattern(url: str) -> re.Pattern[str]:
-    """Matches text that names the route of ``url``: its path, alone or in an address.
+def _host(address: Any) -> str:
+    """The host and port an address or a bare host names, without a default port; "" for a path."""
+    text = str(address or "").strip().lower()
+    netloc = urlsplit(text).netloc if "://" in text else text.split("/", 1)[0]
+    return re.sub(r":(?:80|443)$", "", netloc.rsplit("@", 1)[-1])
+
+
+def _path(url: str) -> str:
+    return urlsplit(url).path.strip("/").lower()
+
+
+def _route_pattern(path: str, hosts: set[str]) -> re.Pattern[str]:
+    """Matches text that names ``path``, alone or in an address, whose host is then a group.
 
     ``{id}`` stands for any one segment. A longer path is another route, so
-    ``/orders/new`` and ``/orders-old`` do not name ``/orders``.
+    ``/orders/new`` and ``/orders-old`` do not name ``/orders``. A lone slash is the start page
+    only at the start of a text, after a method or in quotes: "Login / Search" names no page.
     """
-    parts = urlsplit(url)
-    segments = parts.path.strip("/").split("/")
-    path = "/".join(r"[^/\s?#]+" if s == _ITEM else re.escape(s) for s in segments)
-    start = rf"(?:https?://[^/\s]+|{re.escape(parts.netloc)}|(?<![\w./%~-]))"
+    route = "/".join(r"[^/\s?#]+" if s == _ITEM else re.escape(s) for s in path.split("/"))
+    known = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
+    bare = (
+        r"(?<![\w./%~-])"
+        if path
+        else r"(?:^\s*|\b(?-i:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+|[\"'`(])"
+    )
+    start = rf"(?:https?://(?P<at>[^/\s]+)|(?<![\w.-])(?P<host>{known})|{bare})"
     end = r"/?(?![\w/%~{-]|\.\w)"
     return re.compile(
-        f"{start}/{path}{end}" if path else f"{start}/(?![\\w/%~{{.-])", re.IGNORECASE
+        f"{start}/{route}{end}" if path else f"{start}/(?![\\w/%~{{.-])", re.IGNORECASE
     )
 
 
 def pages_without_result(
-    pages: list[dict[str, Any]],
+    listing: dict[str, Any],
     entries: list[dict[str, Any]],
     reports: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The pages no coverage row, finding or queued candidate names, in the order given."""
-    named = "\n".join(
-        str(text)
-        for text in (
-            *(entry.get("surface") for entry in entries if not is_discovery_entry(entry)),
-            *(item.get(key) for item in (*reports, *candidates) for key in ("endpoint", "title")),
-        )
-        if text
-    )
-    return [page for page in pages if not _route_pattern(page["url"]).search(named)]
+    """The listed pages no coverage row, finding or queued candidate settles, in the order given.
+
+    A result settles a page when it names its route on its host. A bare route is enough only
+    in a run whose signed scope is one host, seen under one address. Otherwise the page stays,
+    with ``unnamed`` set: "likely" when no other listed host has the route, "possible" when one has.
+    A result that names another host says nothing of the page.
+    """
+    pages = listing["pages"]
+    named = [
+        (str(entry["surface"]), "")
+        for entry in entries
+        if entry.get("surface") and not is_discovery_entry(entry)
+    ]
+    named += [
+        (str(item[key]), _host(item.get("target")))
+        for item in (*reports, *candidates)
+        for key in ("endpoint", "title")
+        if item.get(key)
+    ]
+    lowered = [text.lower() for text, _ in named]
+    on: dict[str, set[str]] = {}
+    for page in pages:
+        on.setdefault(_path(page["url"]), set()).add(_host(page["url"]))
+    hosts = set().union(*on.values())
+    seen = hosts | {_host(host["origin"]) for host in listing.get("script_drawn") or ()}
+    one_host = listing.get("one_host") is True and len(seen) == 1
+
+    def left(page: dict[str, Any]) -> dict[str, Any] | None:
+        host, path = _host(page["url"]), _path(page["url"])
+        # A plain search first: thousands of pages against every text would take minutes otherwise.
+        part = max(f"/{path}".split(_ITEM), key=len)
+        hits = [index for index, text in enumerate(lowered) if part in text]
+        pattern = _route_pattern(path, hosts) if hits else None
+        unnamed = False
+        for text, target in (named[index] for index in hits):
+            for match in pattern.finditer(text) if pattern else ():
+                at = _host(match["at"] or match["host"] or (target if target in seen else ""))
+                if at == host or (not at and one_host):
+                    return None
+                unnamed |= not at
+        if not unnamed:
+            return page
+        return {**page, "unnamed": "likely" if on[path] == {host} else "possible"}
+
+    return [found for page in pages if (found := left(page)) is not None]
 
 
 def describe_page(page: dict[str, Any]) -> str:
     return f"{page['method']} {page['url']}"
 
 
-def with_reasons(pages: list[dict[str, Any]], reason: str) -> list[dict[str, Any]]:
+def with_reasons(pages: list[dict[str, Any]], code: str, reason: str) -> list[dict[str, Any]]:
+    """The record's rows for open pages; ``code`` and ``reason`` say why one has no result."""
+
+    def why(page: dict[str, Any]) -> tuple[str, str]:
+        if page.get("excluded"):
+            return "forbidden", _FORBIDDEN
+        if page.get("unnamed"):
+            likely = page["unnamed"] == "likely"
+            only = "; no other listed host has this route" if likely else ""
+            return "host_not_named", f"a result exists that does not name this host{only}"
+        return code, reason
+
     return [
-        {
-            "method": page["method"],
-            "url": page["url"],
-            "reason": _FORBIDDEN if page.get("excluded") else reason,
-        }
+        {"method": page["method"], "url": page["url"], "code": found[0], "reason": found[1]}
         for page in pages
+        for found in [why(page)]
     ]
+
+
+def merge_lists(
+    saved: dict[str, dict[str, Any]], fetched: dict[str, Any], *, resumed: bool
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Every proxy's last list, and one list of them all.
+
+    A resumed run may have a new proxy, which knows nothing of what its predecessor saw. Without
+    the predecessor's last list the merged one cannot be whole. One that the same proxy sent before
+    the resume shows that this one was there all along; a proxy without a name never shows it.
+    """
+    proxy = str(fetched.get("gateway") or "")
+    unknown = saved[proxy]["partial"] if proxy and proxy in saved else resumed
+    kept = [page for page in fetched["pages"] if len(page["url"]) <= _ADDRESS_KEPT][:_PAGES_KEPT]
+    cut = len(kept) < len(fetched["pages"])
+    lists = {
+        proxy: {
+            "pages": kept,
+            "partial": bool(fetched.get("partial")) or unknown or cut,
+            "script_drawn": fetched.get("script_drawn") or [],
+        },
+    }
+    room = _PAGES_KEPT - len(kept)
+    for name, one in saved.items():
+        if name != proxy:
+            fits = one["pages"][:room]
+            room -= len(fits)
+            shortened = len(fits) < len(one["pages"])
+            lists[name] = {**one, "pages": fits, "partial": one["partial"] or shortened}
+    pages: dict[tuple[str, str], dict[str, Any]] = {}
+    drawn: dict[str, dict[str, Any]] = {}
+    for one in reversed(lists.values()):  # the newest answer about a page counts
+        pages.update({(page["method"], page["url"]): page for page in one["pages"]})
+        for host in one["script_drawn"]:
+            asked = drawn.get(host["origin"], host)["requests"] or host["requests"]
+            drawn[host["origin"]] = {**host, "requests": asked}
+    formed = {_host(page["url"]) for page in pages.values() if page.get("input") == "form"}
+    return lists, {
+        "pages": sorted(pages.values(), key=lambda page: page.get("input") != "form"),
+        "partial": any(one["partial"] for one in lists.values()),
+        "script_drawn": [host for host in drawn.values() if _host(host["origin"]) not in formed],
+        "one_host": fetched.get("one_host") is True,
+    }
 
 
 def list_note(fetched: dict[str, Any]) -> str:
@@ -116,7 +221,7 @@ def input_page_gaps(run_record: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "kind": "untested_input_page",
             "surface": describe_page(page),
-            "detail": f"{describe_page(page)} takes input and was not tested: {page['reason']}.",
+            "detail": f"{describe_page(page)} takes input and has no result: {page['reason']}.",
         }
         for page in record.get("untested") or []
     ]
@@ -131,8 +236,8 @@ def input_page_limitations(record: dict[str, Any]) -> str:
     lines: list[str] = []
     if untested:
         lines += [
-            f"{len(untested)} page(s) that take input were found and not tested. The reason "
-            "follows each one.",
+            f"{len(untested)} page(s) that take input were found and have no result of their own. "
+            "The reason follows each one.",
             "",
             *(f"- `{describe_page(p)}` - {p['reason']}" for p in untested[:_NAMED_IN_REPORT]),
         ]
@@ -142,4 +247,4 @@ def input_page_limitations(record: dict[str, Any]) -> str:
             )
     if note := record.get("note"):
         lines += ["", note] if lines else [note]
-    return "\n".join(["", "", "## Pages not tested", "", *lines]) if lines else ""
+    return "\n".join(["", "", "## Pages without a result", "", *lines]) if lines else ""

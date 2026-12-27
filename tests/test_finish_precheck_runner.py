@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from typing import Any
 
 import pytest
@@ -55,3 +56,19 @@ async def test_without_a_finish_check_the_context_holds_none(monkeypatch, tmp_pa
     context = await _root_context(monkeypatch, tmp_path)
     assert context[FINISH_PRECHECK_KEY] is None
     assert context[STOP_DESCENDANTS_ONLY_KEY] is False
+
+
+@pytest.mark.asyncio
+async def test_the_run_context_says_whether_the_scan_was_resumed(monkeypatch, tmp_path):
+    first = tmp_path / "first"
+    first.mkdir()
+    assert (await _root_context(monkeypatch, first))["resumed"] is False
+    snapshot = {
+        "statuses": {"root": "running"},
+        "parent_of": {"root": None},
+        "names": {"root": "Root Agent"},
+        "metadata": {"root": {"task": "t", "skills": []}},
+    }
+    (tmp_path / "agents.json").write_text(json.dumps(snapshot), encoding="utf-8")
+    (tmp_path / "agents.db").touch()
+    assert (await _root_context(monkeypatch, tmp_path))["resumed"] is True

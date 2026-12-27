@@ -11,7 +11,7 @@ from agents.tool_context import ToolContext
 
 from strix.core.agents import AgentCoordinator
 from strix.core.pacing import ELAPSED_BUDGET_KEY
-from strix.report.input_pages import list_note, pages_without_result
+from strix.report.input_pages import list_note, merge_lists, pages_without_result
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.coverage.tools import _record_impl, hydrate_coverage_from_disk
 from strix.tools.exploitation import tool as exploitation
@@ -38,9 +38,25 @@ def _page(path: str, *, excluded: bool = False) -> dict[str, Any]:
     return {"method": "GET", "url": BASE + path, "input": "form", "excluded": excluded}
 
 
+def _left(
+    pages: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    reports: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    **listing: Any,
+) -> list[dict[str, Any]]:
+    listing = {"one_host": True, **listing, "pages": pages}
+    return pages_without_result(listing, entries, reports, candidates)
+
+
 class _Proxy:
     def __init__(self, *paths: str, partial: bool = False) -> None:
-        self.answer: Any = {"pages": [_page(path) for path in paths], "partial": partial}
+        self.answer: Any = {
+            "gateway": "one",
+            "one_host": True,
+            "pages": [_page(path) for path in paths],
+            "partial": partial,
+        }
 
     async def input_pages(self) -> dict[str, Any]:
         if isinstance(self.answer, Exception):
@@ -63,7 +79,7 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ReportSta
 
 
 async def _finish(
-    proxy: Any, *, cap: float | None = 40.0, elapsed_s: float | None = 600.0
+    proxy: Any, *, cap: float | None = 40.0, elapsed_s: float | None = 600.0, resumed: bool = False
 ) -> dict[str, Any]:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "root", None)
@@ -74,6 +90,7 @@ async def _finish(
         "agent_id": "root",
         "parent_id": None,
         "caido_client": proxy,
+        "resumed": resumed,
     }
     if elapsed_s is not None:
         context[ELAPSED_BUDGET_KEY] = {"started_at": time.time() - elapsed_s, "seconds": 14400.0}
@@ -117,7 +134,7 @@ async def test_the_scan_is_held_twice_and_then_reports_what_is_open(state: Repor
     assert done["untested_input_pages"] == 1
     assert state.scan_results is not None
     methodology = state.scan_results["methodology"]
-    assert methodology.startswith("Method.\n\n## Pages not tested\n\n1 page(s)")
+    assert methodology.startswith("Method.\n\n## Pages without a result\n\n1 page(s)")
     assert f"`GET {BASE}/contact` - no result and no reason was recorded" in methodology
     assert "held 2 time(s)" in _gaps(state)[0]["detail"]
 
@@ -152,6 +169,137 @@ async def test_a_page_the_rules_forbid_never_holds_the_scan(state: ReportState) 
     assert "signed rules of engagement forbid" in _gaps(state)[0]["detail"]
 
 
+async def test_one_bare_result_for_two_hosts_holds_the_scan_for_the_address(
+    state: ReportState,
+) -> None:
+    proxy = _Proxy("/login")
+    proxy.answer["pages"].append({**_page("/login"), "url": "https://admin.example/login"})
+    _record("GET /login")
+    held = await _finish(proxy)
+    assert held["untested_pages"] == [f"GET {BASE}/login", "GET https://admin.example/login"]
+    assert "record the result again with the full address" in held["error"]
+    _record(f"{BASE}/login")
+    held = await _finish(proxy)
+    assert held["untested_pages"] == ["GET https://admin.example/login"]
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, "the two holds are for every reason together"
+    (page,) = state.run_record["input_pages"]["untested"]
+    assert (page["url"], page["code"]) == ("https://admin.example/login", "host_not_named")
+
+
+async def test_a_forbidden_page_keeps_its_reason_beside_a_bare_result(state: ReportState) -> None:
+    proxy = _Proxy()
+    proxy.answer |= {"one_host": False, "pages": [_page("/account/delete", excluded=True)]}
+    _record("POST /account/delete")
+    assert (await _finish(proxy))["scan_completed"] is True
+    assert state.run_record["input_pages"]["untested"][0]["code"] == "forbidden"
+
+
+async def test_a_result_without_its_host_is_said_and_never_holds(state: ReportState) -> None:
+    proxy = _Proxy("/orders")
+    proxy.answer["pages"].append({**_page("/admin"), "url": "https://admin.example/admin"})
+    _record("GET /orders")
+    held = await _finish(proxy)
+    assert held["untested_pages"] == ["GET https://admin.example/admin"]
+    _record("https://admin.example/admin")
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    (page,) = state.run_record["input_pages"]["untested"]
+    assert (page["url"], page["code"]) == (f"{BASE}/orders", "host_not_named")
+    assert page["reason"].endswith("does not name this host; no other listed host has this route")
+
+
+@pytest.mark.parametrize(
+    ("resumed", "lists", "partial"),
+    [
+        (False, {}, False),
+        (True, {}, True),
+        (True, {"old": False}, True),
+        (True, {"old": False, "new": False}, False),
+        (False, {"new": True}, True),
+    ],
+)
+def test_a_new_proxy_after_a_resume_makes_the_list_partial(
+    lists: dict[str, bool], *, resumed: bool, partial: bool
+) -> None:
+    saved = {
+        name: {"pages": [_page(f"/{name}")], "partial": known, "script_drawn": []}
+        for name, known in lists.items()
+    }
+    fetched = {"gateway": "new", "pages": [_page("/now")], "partial": False}
+    for one in saved.values():
+        one["pages"][0]["input"] = "parameters"
+    kept, merged = merge_lists(saved, fetched, resumed=resumed)
+    assert merged["partial"] is partial
+    paths = [page["url"].removeprefix(BASE) for page in merged["pages"]]
+    assert paths == (["/now", "/old"] if "old" in lists else ["/now"]), "forms come first"
+    assert merge_lists(kept, fetched, resumed=resumed)[1] == merged
+
+
+def test_a_proxy_without_a_name_never_makes_a_resumed_list_whole() -> None:
+    nameless = {"pages": [_page("/a")], "partial": False}
+    kept, merged = merge_lists({}, nameless, resumed=False)
+    assert merged["partial"] is False
+    assert merge_lists(kept, nameless, resumed=True)[1]["partial"] is True
+
+
+def test_what_the_run_keeps_of_the_lists_is_bounded() -> None:
+    def listing(name: str, count: int) -> dict[str, Any]:
+        pages = [_page(f"/{name}/{n}") for n in range(count)]
+        return {"gateway": name, "pages": pages, "partial": False}
+
+    kept, merged = merge_lists({}, listing("first", 3000), resumed=False)
+    assert (len(merged["pages"]), merged["partial"]) == (3000, False)
+    kept, merged = merge_lists(kept, listing("second", 3000), resumed=False)
+    assert (len(merged["pages"]), merged["partial"]) == (4096, True)
+    assert len(kept["second"]["pages"]) == 3000, "the newest list is cut last"
+    kept, merged = merge_lists(kept, listing("whole", 5000), resumed=False)
+    assert (len(merged["pages"]), merged["partial"]) == (4096, True)
+    assert {len(one["pages"]) for one in kept.values()} == {4096, 0}
+    long = {"gateway": "third", "pages": [_page("/" + "a" * 600)], "partial": False}
+    assert merge_lists({}, long, resumed=False)[1] == {
+        "pages": [],
+        "partial": True,
+        "script_drawn": [],
+        "one_host": False,
+    }
+
+
+def test_the_newest_answer_about_a_page_counts() -> None:
+    first = {"gateway": "first", "pages": [_page("/a", excluded=True)], "partial": False}
+    kept = merge_lists({}, first, resumed=False)[0]
+    later = {"gateway": "second", "pages": [_page("/a")], "partial": False}
+    assert merge_lists(kept, later, resumed=False)[1]["pages"] == [_page("/a")]
+
+
+def test_a_host_drawn_by_scripts_is_one_across_proxies() -> None:
+    def drawn(*, requests: bool) -> dict[str, Any]:
+        return {
+            "pages": [],
+            "partial": False,
+            "script_drawn": [{"origin": BASE, "requests": requests}],
+        }
+
+    fetched = {"gateway": "new", **drawn(requests=False)}
+    merged = merge_lists({"old": drawn(requests=True)}, fetched, resumed=False)[1]
+    assert merged["script_drawn"] == [{"origin": BASE, "requests": True}]
+    later = {"gateway": "new", "pages": [_page("/contact")], "partial": False}
+    assert merge_lists({"old": drawn(requests=True)}, later, resumed=False)[1]["script_drawn"] == []
+
+
+async def test_what_an_earlier_attempt_saw_stays_open_after_a_resume(state: ReportState) -> None:
+    proxy = _Proxy("/contact")
+    proxy.answer["gateway"] = "first"
+    assert (await _finish(proxy))["scan_completed"] is False
+    later = _Proxy()
+    later.answer["gateway"] = "second"
+    done = await _finish(later, cap=None, resumed=True)
+    assert done["untested_input_pages"] == 1
+    assert state.scan_results is not None
+    assert f"GET {BASE}/contact" in state.scan_results["methodology"]
+    assert state.scan_results["methodology"].endswith("may be incomplete.")
+
+
 @pytest.mark.parametrize(
     ("cap", "elapsed_s", "reason"),
     [
@@ -168,6 +316,8 @@ async def test_without_measured_room_the_scan_only_reports(
     done = await _finish(_Proxy("/contact"), cap=cap, elapsed_s=elapsed_s)
     assert done["scan_completed"] is True, done
     assert _gaps(state)[0]["detail"].endswith(reason)
+    code = "limit_reached" if "had used" in reason else "no_result"
+    assert state.run_record["input_pages"]["untested"][0]["code"] == code
 
 
 async def test_a_long_list_is_cut_where_the_agent_and_the_reader_see_it(state: ReportState) -> None:
@@ -258,7 +408,7 @@ async def test_a_finding_or_a_queued_candidate_settles_a_page(
         ("/orders", "GET /orders", True),
         ("/orders", "/orders/ (all fields)", True),
         ("/orders", "`/Orders?id=1`.", True),
-        ("/orders", "https://other.example:8443/orders", True),
+        ("/orders", "https://other.example:8443/orders", False),
         ("/orders", "app.example/orders", True),
         ("/orders", "path:/orders, body", True),
         ("/orders", "See /orders.", True),
@@ -275,12 +425,84 @@ async def test_a_finding_or_a_queued_candidate_settles_a_page(
         ("/", "GET / (search box)", True),
         ("/", "https://app.example/", True),
         ("/", "GET /orders", False),
+        ("/", "Login / Search", False),
+        ("/", "XSS / CSRF on /profile", False),
+        ("/", "create / edit / delete / view users", False),
+        ("/", "Post / comment form", False),
+        ("/", "DELETE / as anonymous", True),
+        ("/", "/", True),
+        ("/", "the start page (/)", True),
+        ("/", "`/` as anonymous", True),
         ("/", "https://app.example/orders", False),
     ],
 )
 def test_a_text_names_a_page_by_its_whole_route(path: str, surface: str, *, named: bool) -> None:
-    left = pages_without_result([_page(path)], [{"surface": surface}], [], [])
+    left = _left([_page(path)], [{"surface": surface}], [], [])
     assert (left == []) is named
+
+
+_TWO = [_page("/login"), {**_page("/login"), "url": "https://admin.example:8443/login"}]
+
+
+@pytest.mark.parametrize(
+    ("surface", "report", "left"),
+    [
+        ("https://app.example/login", {}, ["admin"]),
+        ("https://APP.example:443/login?next=/", {}, ["admin"]),
+        ("POST admin.example:8443/login", {}, ["app"]),
+        ("", {"endpoint": "/login", "target": "https://admin.example:8443"}, ["app"]),
+        ("", {"title": "Weak /login", "target": "admin.example:8443"}, ["app"]),
+        (
+            "",
+            {"endpoint": "https://app.example/login", "target": "https://admin.example:8443"},
+            ["admin"],
+        ),
+        ("https://app.example/login and https://admin.example:8443/login", {}, []),
+        ("GET /login", {}, ["app", "admin"]),
+        ("", {"endpoint": "/login", "target": "/workspace/source"}, ["app", "admin"]),
+        ("https://unlisted.example/login", {}, ["app", "admin"]),
+        ("https://myapp.example/login", {}, ["app", "admin"]),
+        ("myapp.example/login", {}, ["app", "admin"]),
+    ],
+)
+def test_a_result_for_one_host_is_none_for_another(
+    surface: str, report: dict[str, Any], left: list[str]
+) -> None:
+    entries = [{"surface": surface}] if surface else []
+    found = _left(_TWO, entries, [report] if report else [], [])
+    assert [page["url"].split("//")[1].split(".")[0] for page in found] == left
+    bare = surface == "GET /login" or report.get("target") == "/workspace/source"
+    assert {page.get("unnamed") for page in found} <= {"possible" if bare else None}
+
+
+@pytest.mark.parametrize("one_host", [True, False])
+def test_a_result_for_a_host_off_the_list_leaves_the_page_open(*, one_host: bool) -> None:
+    pages = [_page("/orders")]
+    other = [{"surface": "POST https://other.example/orders"}]
+    assert _left(pages, other, [], [], one_host=one_host) == pages, "without a word on a result"
+
+
+def test_one_host_is_one_in_the_signed_scope_and_not_one_on_the_list() -> None:
+    pages, bare = [_page("/orders")], [{"surface": "GET /orders"}]
+    likely = [{**pages[0], "unnamed": "likely"}]
+    assert _left(pages, bare, [], []) == []
+    assert _left(pages, bare, [], [], one_host=False) == likely
+    other = [{"origin": "https://app.example:8443", "requests": False}]
+    assert _left(pages, bare, [], [], script_drawn=other) == likely
+    assert pages_without_result({"pages": pages}, bare, [], []) == likely
+
+
+def test_a_target_that_is_no_listed_host_says_nothing_of_the_host() -> None:
+    report = {"endpoint": "/orders", "target": "web_application"}
+    assert _left([_page("/orders")], [], [report], []) == []
+
+
+def test_a_bare_path_among_several_hosts_leaves_the_host_open() -> None:
+    pages = [*_TWO, _page("/orders")]
+    left = _left(pages, [{"surface": "GET /orders"}], [], [])
+    assert left == [*_TWO, {**_page("/orders"), "unnamed": "likely"}]
+    other = [{"surface": "https://admin.example:8443/orders"}]
+    assert _left(pages, other, [], []) == pages
 
 
 def test_route_discovery_is_no_test_of_a_page() -> None:
@@ -288,4 +510,4 @@ def test_route_discovery_is_no_test_of_a_page() -> None:
         "surface": "route-space discovery: https://app.example/",
         "risk_area": "discovery completeness",
     }
-    assert len(pages_without_result([_page("/")], [entry], [], [])) == 1
+    assert len(_left([_page("/")], [entry], [], [])) == 1
