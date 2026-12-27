@@ -61,11 +61,17 @@ class _Gateway:
     _is_gateway_capture = True
 
     def __init__(
-        self, *, verified: bool = True, fetchable: bool = True, request: str = _CAPTURE_REQUEST
+        self,
+        *,
+        verified: bool = True,
+        fetchable: bool = True,
+        request: str = _CAPTURE_REQUEST,
+        response: str = "HTTP/1.1 200 OK\r\n\r\nusers",
     ) -> None:
         self.verified = verified
         self.fetchable = fetchable
         self.request = request
+        self.response = response
 
     async def capture_exists(self, request_id: str) -> bool:
         return request_id == _ID
@@ -76,7 +82,7 @@ class _Gateway:
             raise RuntimeError("capture unavailable")
         return SimpleNamespace(
             request=SimpleNamespace(raw=self.request),
-            response=SimpleNamespace(raw="HTTP/1.1 200 OK\r\n\r\nusers"),
+            response=SimpleNamespace(raw=self.response),
             integrity_sha256=_SHA,
             captured_at="2026-11-30T10:00:00Z",
             integrity_verified=self.verified,
@@ -579,6 +585,24 @@ async def test_an_unverified_capture_or_pasted_text_fills_nothing(
     report = rs.vulnerability_reports[0]
     assert report["endpoint"] == "/parts/list" and report["proof_status"] == "lead"
     assert host == []
+
+
+@pytest.mark.asyncio
+async def test_pasted_text_fills_nothing_where_the_capture_has_no_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: list[str]
+) -> None:
+    pasted = _SENT.replace("sort=name", "sort=other")
+    _, rs = await _promote(
+        _Gateway(request=_SENT, response=""),
+        tmp_path,
+        monkeypatch,
+        endpoint="/parts/list",
+        method="GET",
+        request=pasted,
+        response="200 OK",
+    )
+    assert rs.vulnerability_reports[0]["endpoint"] == "/parts/list"
+    assert all("?" not in stated for stated in host)
 
 
 def _claimed_report(rs: ReportState) -> str:
