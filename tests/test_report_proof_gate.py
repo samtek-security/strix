@@ -16,6 +16,7 @@ from agents.tool_context import ToolContext
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.exploitation.tool import NO_EXCHANGE_SOURCE_REASON, PROOF_FAILED_PREFIX
+from strix.tools.reporting.proof_signal import no_baseline_warning
 from strix.tools.reporting.tool import (
     _HTTP_EXCHANGE_UNCITED_WARNING,
     _HTTP_EXCHANGE_UNVERIFIED_WARNING,
@@ -155,14 +156,38 @@ async def test_a_cited_exchange_that_shows_its_effect_validates_with_no_warning(
     report_state: ReportState,
 ) -> None:
     result = await _file(
-        _Capture({_GOOD}),
-        http_exchange_ids=[_GOOD],
+        _Capture({_GOOD, _OTHER}),
+        http_exchange_ids=[_GOOD, _OTHER],
         proof_signal={"body_marker": "SQL syntax error"},
     )
     report = _filed(report_state)
     assert report["proof_status"] == "exploited"
-    assert report["http_exchange_ids"] == [_GOOD]
+    assert report["http_exchange_ids"] == [_GOOD, _OTHER]
     assert not result.get("warning")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cited", [[_GOOD], [_GOOD, _GOOD]])
+async def test_a_report_without_a_comparison_says_that_it_stays_a_lead(
+    report_state: ReportState, cited: list[str]
+) -> None:
+    result = await _file(
+        _Capture({_GOOD}),
+        http_exchange_ids=cited,
+        proof_signal={"body_marker": "SQL syntax error"},
+    )
+    assert _filed(report_state)["proof_status"] == "exploited"
+    warning = result["warning"]
+    assert warning == no_baseline_warning(_GOOD)
+    for said in ("stays a lead", "same request without the attack", _GOOD, "http_exchange_ids"):
+        assert said in warning, said
+
+
+@pytest.mark.asyncio
+async def test_a_lead_is_not_asked_for_a_comparison(report_state: ReportState) -> None:
+    result = await _file(_Capture(set()), http_exchange_ids=[_GOOD])
+    assert _filed(report_state)["proof_status"] == "lead"
+    assert "baseline" not in (result.get("warning") or "")
 
 
 @pytest.mark.asyncio

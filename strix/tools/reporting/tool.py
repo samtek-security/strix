@@ -24,6 +24,7 @@ from strix.tools.nullish import clean_optional
 from strix.tools.proxy.tools import existing_request_ids
 from strix.tools.reporting.proof_signal import (
     UNNAMED_WARNING,
+    no_baseline_warning,
     normalize_auth_role,
     normalize_proof_signal,
     observed_proof_signal,
@@ -2120,6 +2121,8 @@ async def create_vulnerability_report(
             ctx, proof_signal, proving, authz_bypass
         )
         signal_warning = signal_warning or (None if proof_signal else UNNAMED_WARNING)
+        if proving and len(set(http_exchange_ids or [])) < 2:
+            signal_warning = " ".join(filter(None, (signal_warning, no_baseline_warning(proving))))
 
     agent_id, agent_name = _caller_identity(ctx)
 

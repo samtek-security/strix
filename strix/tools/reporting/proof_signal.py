@@ -51,6 +51,19 @@ UNNAMED_WARNING = (
     "no proof_signal was named, so this finding stays a lead: the exchange is proven and its "
     "effect is not. Name what in the proving response shows the effect, with update_vulnerability_report."
 )
+
+
+def no_baseline_warning(proving: str) -> str:
+    """What to tell an agent whose proven finding cites nothing to compare its effect with."""
+    return (
+        "no baseline exchange was cited, so nothing sets the effect apart and this finding "
+        "stays a lead unless another check proves it. Send the same request without the attack, "
+        "after it, to the same address and as the same role. Then pass the full list "
+        f"[{proving!r}, <baseline id>] as http_exchange_ids to update_vulnerability_report, "
+        "because an update replaces the list."
+    )
+
+
 _CHECKS = ("body_marker", "reflection", "header", "timing")
 _MAX_LITERAL = 512
 _MAX_HEADER_NAME = 128
