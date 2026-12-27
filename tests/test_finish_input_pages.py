@@ -532,6 +532,23 @@ def test_a_result_for_one_method_is_none_for_another(
     assert [page["method"] for page in found] == left
 
 
+@pytest.mark.parametrize(
+    ("surface", "left"),
+    [
+        ("GET /", ["POST"]),
+        ("POST / (sign-in form)", ["GET"]),
+        ("the start page (/)", []),
+        ("/", []),
+        ("LOGIN / SEARCH", ["GET", "POST"]),
+        ("GET https://app.example/", ["POST"]),
+    ],
+)
+def test_the_start_page_has_a_page_for_each_method(surface: str, left: list[str]) -> None:
+    pages = [_page("/"), {**_page("/"), "method": "POST"}]
+    found = _left(pages, [{"surface": surface}], [], [])
+    assert [page["method"] for page in found] == left
+
+
 def test_route_discovery_is_no_test_of_a_page() -> None:
     entry = {
         "surface": "route-space discovery: https://app.example/",

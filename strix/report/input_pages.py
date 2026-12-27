@@ -52,11 +52,7 @@ def _route_pattern(path: str, hosts: set[str]) -> re.Pattern[str]:
     """
     route = "/".join(r"[^/\s?#]+" if s == _ITEM else re.escape(s) for s in path.split("/"))
     known = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
-    bare = (
-        r"(?<![\w./%~-])"
-        if path
-        else r"(?:^\s*|\b(?-i:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+|[\"'`(])"
-    )
+    bare = r"(?<![\w./%~-])" if path else r"(?(methods)|(?:^\s*|[\"'`(]))"
     # "GET /orders" says nothing of POST on that address. A list such as "GET, POST" names each.
     more = rf"(?:\s*(?:[,/|&+]|and|or)\s*{_METHOD})*"
     methods = rf"(?:(?<!\w)(?P<methods>{_METHOD}{more})\s+)?"
