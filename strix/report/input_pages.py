@@ -54,7 +54,7 @@ def _route_pattern(path: str, hosts: set[str]) -> re.Pattern[str]:
     bare = (
         r"(?<![\w./%~-])"
         if path
-        else r"(?:^\s*|\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+|[\"'`(])"
+        else r"(?:^\s*|\b(?-i:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+|[\"'`(])"
     )
     start = rf"(?:https?://(?P<at>[^/\s]+)|(?<![\w.-])(?P<host>{known})|{bare})"
     end = r"/?(?![\w/%~{-]|\.\w)"
