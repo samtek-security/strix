@@ -2122,7 +2122,8 @@ async def create_vulnerability_report(
         )
         signal_warning = signal_warning or (None if proof_signal else UNNAMED_WARNING)
         if proving and len(set(http_exchange_ids or [])) < 2:
-            signal_warning = " ".join(filter(None, (signal_warning, no_baseline_warning(proving))))
+            missing = no_baseline_warning([proving])
+            signal_warning = f"{signal_warning} {missing}" if signal_warning else missing
 
     agent_id, agent_name = _caller_identity(ctx)
 

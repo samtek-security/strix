@@ -53,13 +53,17 @@ UNNAMED_WARNING = (
 )
 
 
-def no_baseline_warning(proving: str) -> str:
-    """What to tell an agent whose proven finding cites nothing to compare its effect with."""
+def no_baseline_warning(cited: list[str]) -> str:
+    """What to tell an agent whose proven finding cites nothing to compare its effect with.
+
+    ``cited`` is every exchange it did cite, the proving one first: the list it is told to pass
+    replaces the old one, and a repetition left out of it would be lost."""
+    ids = ", ".join(map(repr, cited))
     return (
         "no baseline exchange was cited, so nothing sets the effect apart and this finding "
         "stays a lead unless another check proves it. Send the same request without the attack, "
         "after it, to the same address and as the same role. Then pass the full list "
-        f"[{proving!r}, <baseline id>] as http_exchange_ids to update_vulnerability_report, "
+        f"[{ids}, <baseline id>] as http_exchange_ids to update_vulnerability_report, "
         "because an update replaces the list."
     )
 

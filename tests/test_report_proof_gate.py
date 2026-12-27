@@ -178,9 +178,23 @@ async def test_a_report_without_a_comparison_says_that_it_stays_a_lead(
     )
     assert _filed(report_state)["proof_status"] == "exploited"
     warning = result["warning"]
-    assert warning == no_baseline_warning(_GOOD)
+    assert warning == no_baseline_warning([_GOOD])
     for said in ("stays a lead", "same request without the attack", _GOOD, "http_exchange_ids"):
         assert said in warning, said
+
+
+@pytest.mark.asyncio
+async def test_the_hint_keeps_the_repetitions_a_promotion_cited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: list[Any] = []
+    dumps = json.dumps
+    monkeypatch.setattr(
+        exploitation.json, "dumps", lambda value, **kw: (said.append(value), dumps(value, **kw))[1]
+    )
+    await _promote(_Capture({_GOOD, _OTHER}), tmp_path, monkeypatch, _GOOD, repeats=[_OTHER])
+    warnings = [v["warning"] for v in said if isinstance(v, dict) and v.get("warning")]
+    assert any(f"[{_GOOD!r}, {_OTHER!r}, <baseline id>]" in warning for warning in warnings)
 
 
 @pytest.mark.asyncio
