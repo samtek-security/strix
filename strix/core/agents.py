@@ -136,6 +136,8 @@ class AgentCoordinator:
         # never strings several in a row, yet still bills a refused call every time,
         # which is what the lifetime count above is for.
         self.provider_refusal_streak: dict[str, int] = {}
+        # Agents the model has answered at least once. One it never answered ends sooner.
+        self.answered: set[str] = set()
         # Each sub-agent's opening input, kept for one restart after repeated refusals.
         self.idle_resume_counts: dict[str, int] = {}
         self.wait_kinds: dict[str, WaitKind] = {}
@@ -836,6 +838,8 @@ class AgentCoordinator:
             self.provider_refusal_streak[agent_id] = streak
             counts = self.withheld_answers if withheld else self.provider_refusals
             counts[agent_id] = counts.get(agent_id, 0) + 1
+            if after_progress:
+                self.answered.add(agent_id)
             total = self.provider_refusals.get(agent_id, 0) + self.withheld_answers.get(agent_id, 0)
         await self._maybe_snapshot()
         return streak, total
@@ -851,7 +855,9 @@ class AgentCoordinator:
         _MAX_LIFETIME_PROVIDER_REFUSALS in execution.py.
         """
         async with self._lock:
-            if self.provider_refusal_streak.pop(agent_id, None) is None:
+            first = agent_id not in self.answered
+            self.answered.add(agent_id)
+            if self.provider_refusal_streak.pop(agent_id, None) is None and not first:
                 return
         await self._maybe_snapshot()
 
@@ -1642,6 +1648,7 @@ class AgentCoordinator:
             "provider_refusals": dict(self.provider_refusals),
             "withheld_answers": dict(self.withheld_answers),
             "provider_refusal_streak": dict(self.provider_refusal_streak),
+            "answered": sorted(self.answered),
             "held_retries": cast(
                 "dict[str, Any]", redaction.redact_structure(dict(self.turn_retries.held))
             ),
@@ -1699,6 +1706,8 @@ class AgentCoordinator:
                 for aid, n in snap.get("provider_refusal_streak", {}).items()
                 if isinstance(n, int)
             }
+            # A snapshot from before this was kept does not say, so its agents keep the longer limit.
+            self.answered = {str(aid) for aid in snap.get("answered", self.statuses)}
             self.turn_retries.restore(
                 snap.get("turn_retries", {}),
                 snap.get("held_retries", {}),

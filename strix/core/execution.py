@@ -238,6 +238,10 @@ async def _refusal_skip_input(
 # is never going to answer. Unchanged from the cap this fork used before #3968; only its
 # accounting (in a row, not ever) changed.
 _MAX_CONSECUTIVE_PROVIDER_REFUSALS = 4
+# The same for a sub-agent the model has never answered. Its task is what is refused, not a step of
+# it, so more tries only pay for the whole prompt again. The root keeps the longer limit: its end is
+# the end of the run.
+_MAX_UNANSWERED_PROVIDER_REFUSALS = 2
 # A second, lifetime bound (never reset): a streak cap alone lets an agent refused on, say,
 # every other turn run up an unbounded, fully billed refusal count without ever stringing
 # _MAX_CONSECUTIVE_PROVIDER_REFUSALS of them in a row. Vertex (and any other metered
@@ -253,6 +257,15 @@ _MAX_LIFETIME_PROVIDER_REFUSALS = 20
 _REFUSAL_PARK_TIMEOUT_S = 600.0
 # A stop does not wake a resumable agent's wait, so the park rechecks its status this often.
 _REFUSAL_PARK_POLL_S = 5.0
+
+
+def _refusals_in_a_row(
+    coordinator: AgentCoordinator, agent_id: str, context: dict[str, Any]
+) -> int:
+    """How many refusals in a row end this agent."""
+    if context.get("parent_id") is None or agent_id in coordinator.answered:
+        return _MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    return _MAX_UNANSWERED_PROVIDER_REFUSALS
 
 
 async def _parked_on_refusal(coordinator: AgentCoordinator, agent_id: str) -> bool:
@@ -1841,9 +1854,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                             "the refused content still in its session history",
                             agent_id,
                         )
+                in_a_row = _refusals_in_a_row(coordinator, agent_id, context)
                 under_cap = (
                     turns_remain
-                    and streak < _MAX_CONSECUTIVE_PROVIDER_REFUSALS
+                    and streak < in_a_row
                     and total < _MAX_LIFETIME_PROVIDER_REFUSALS
                 )
                 skip_input: list[dict[str, str]] | None = None
@@ -1852,7 +1866,7 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
                         skip_input = await _refusal_skip_input(
                             session=session,
                             count=streak,
-                            cap=_MAX_CONSECUTIVE_PROVIDER_REFUSALS,
+                            cap=in_a_row,
                             note=_WITHHELD_SKIP_NOTE if withheld else _REFUSAL_SKIP_NOTE,
                         )
                     except Exception:

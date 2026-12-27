@@ -115,6 +115,7 @@ async def _child_session(tmp_path: Path, coordinator: AgentCoordinator) -> SQLit
     session = SQLiteSession("child", tmp_path / "agents.db")
     await session.add_items(_OPENING + _PROGRESS)
     await coordinator.attach_runtime("child", session=session)
+    coordinator.answered.add("child")  # it has made progress
     return session
 
 
@@ -306,6 +307,60 @@ async def test_refusals_in_a_row_stop_the_child_at_the_streak_cap_with_no_park(
     assert coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
     assert [n["parked"] for n in _notices(coordinator)] == [False]
     assert (await session.get_items())[: len(_OPENING + _PROGRESS)] == _OPENING + _PROGRESS
+    session.close()
+
+
+async def test_a_child_the_model_never_answered_stops_after_two_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    coordinator.answered.clear()
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    assert await asyncio.wait_for(_cycle(coordinator, "child", session), 5) is None
+
+    assert len(sent) == execution._MAX_UNANSWERED_PROVIDER_REFUSALS == 2
+    assert coordinator.statuses["child"] == "stopped"
+    assert coordinator.errors["child"].startswith(execution.PROVIDER_REFUSAL_ERROR_PREFIX)
+    assert [n["parked"] for n in _notices(coordinator)] == [False]
+    session.close()
+
+
+async def test_the_root_keeps_the_longer_limit_though_never_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator = await _graph()
+    session = SQLiteSession("root", tmp_path / "agents.db")
+    sent = _streams(monkeypatch, _Stream(_usage_policy()))
+
+    assert await asyncio.wait_for(_cycle(coordinator, "root", session), 5) is None
+
+    assert coordinator.answered == set()
+    assert len(sent) == execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
+    session.close()
+
+
+@pytest.mark.parametrize("turns_before", [0, 1])
+async def test_one_answer_gives_a_child_the_longer_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_before: int
+) -> None:
+    """The answer can be a whole pass of its own, or the turn before the first refused one."""
+    coordinator = await _graph()
+    session = await _child_session(tmp_path, coordinator)
+    coordinator.answered.clear()
+    first = _Stream(_usage_policy())
+    first.current_turn = 1 + turns_before
+    refusals = [first, *(_Stream(_usage_policy()) for _ in range(5))]
+    sent = _streams(monkeypatch, *([] if turns_before else [_Stream(None)]), *refusals)
+    if not turns_before:
+        assert await _cycle(coordinator, "child", session) is not None
+        sent.clear()
+
+    assert await asyncio.wait_for(_cycle(coordinator, "child", session, max_turns=50), 5) is None
+
+    assert coordinator.answered == {"child"}
+    assert len(sent) == execution._MAX_CONSECUTIVE_PROVIDER_REFUSALS
     session.close()
 
 
@@ -822,6 +877,11 @@ async def test_refusal_counts_survive_a_snapshot_round_trip() -> None:
     assert restored.provider_refusals == {"child": 2}
     assert restored.withheld_answers == {"child": 2}
     assert restored.provider_refusal_streak == {"child": 2}
+    assert restored.answered == {"child"}
+    del snap["answered"]  # written by an earlier version
+    older = AgentCoordinator()
+    await older.restore(snap)
+    assert older.answered == {"root", "child"}
 
 
 _REFUSALS = [execution.ProviderRefusalError, execution.GatewayRefusalError]
