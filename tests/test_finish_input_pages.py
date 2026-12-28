@@ -594,7 +594,9 @@ async def test_a_result_about_access_alone_does_not_settle_a_page(
         )
     else:
         monkeypatch.setitem(
-            exploitation._queue, "q-0001", {"title": "W", "endpoint": "/orders", "class_key": "a"}
+            exploitation._queue,
+            "q-0001",
+            {"title": "W", "endpoint": "/orders", "class_key": "a", "status": "false_positive"},
         )
     for _ in range(2):
         held = await _finish(_Proxy("/orders", "/contact"))
@@ -636,7 +638,9 @@ def test_a_queued_candidate_carries_its_class_which_the_comparison_ignores(
         {"title": "W", "endpoint": "/orders", "class_key": "a", "cwe": "CWE-1", "poc": "x"},
     )
     carried = [c for c in exploitation.queued_candidates([]) if c["title"] == "W"]
-    assert carried == [{"title": "W", "endpoint": "/orders", "class_key": "a", "cwe": "CWE-1"}]
+    assert carried == [
+        {"title": "W", "endpoint": "/orders", "class_key": "a", "cwe": "CWE-1", "status": None}
+    ]
     bare = [{"title": "W", "endpoint": "/orders"}]
     pages = [_page("/orders"), _page("/contact")]
     assert _left(pages, [], [], carried) == _left(pages, [], [], bare)
@@ -744,12 +748,12 @@ async def test_the_record_for_the_report_says_that_only_the_access_was_checked(
         return {row["url"].removeprefix(BASE): row["reason"] for row in rows}
 
     held = await _finish(proxy)
-    assert reasons()["/orders"] == "only the access was checked", held
+    assert reasons()["/orders"] == "only the access was checked, no input test", held
     assert reasons()["/contact"].startswith("no result and no reason was recorded")
     await _finish(proxy)
     done = await _finish(proxy)
     assert done["scan_completed"] is True, done
-    assert reasons()["/orders"] == "only the access was checked"
+    assert reasons()["/orders"] == "only the access was checked, no input test"
     assert "naming their address" not in held["error"]
     assert "no coverage entry, finding or queued candidate about their input" in held["error"]
 
@@ -767,3 +771,63 @@ def test_a_candidate_queued_while_the_others_are_read_does_not_break_the_read(
 
     monkeypatch.setattr(exploitation, "_became", queues_another)
     assert [c["title"] for c in exploitation.queued_candidates([{"id": "vuln-0001"}])] == ["W"]
+
+
+def _record_reasons(state: ReportState) -> dict[str, str]:
+    rows = state.run_record[input_pages.RUN_RECORD_KEY]["untested"]
+    return {row["url"].removeprefix(BASE): row["reason"] for row in rows}
+
+
+def _access_result(monkeypatch: pytest.MonkeyPatch, kind: str, state_of_it: str) -> None:
+    if kind == "row":
+        _row("GET /orders", "access: who may open it", state_of_it)
+    else:
+        _candidate(monkeypatch, status=state_of_it, class_key="a")
+
+
+@pytest.mark.usefixtures("access_rule")
+@pytest.mark.parametrize(
+    ("kind", "state_of_it", "concluded"),
+    [
+        ("row", "reported", True),
+        ("row", "no_issue_found", True),
+        ("row", "ruled_out", True),
+        ("row", "needs_follow_up", False),
+        ("row", "not_applicable", False),
+        ("candidate", "exploited", True),
+        ("candidate", "lead", True),
+        ("candidate", "false_positive", True),
+        ("candidate", "queued", False),
+    ],
+)
+async def test_a_page_reads_as_checked_for_access_only_after_a_result_concluded(
+    state: ReportState,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    state_of_it: str,
+    concluded: bool,
+) -> None:
+    _access_result(monkeypatch, kind, state_of_it)
+    held = await _finish(_Proxy("/orders"))
+    mark = "only the access was checked" if concluded else "nothing was tested here"
+    assert held["untested_pages"] == [f"GET {BASE}/orders ({mark})"], held
+    assert ("only the access was checked" in held["error"]) is concluded
+    reason = "only the access was checked, no input test" if concluded else mark
+    assert _record_reasons(state)["/orders"] == reason
+    # Either way something names the page, so the refusal does not say that nothing does.
+    assert "about their input" in held["error"]
+
+
+@pytest.mark.usefixtures("access_rule")
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [({"excluded": True}, "forbid"), ({"unnamed": "open"}, "does not name this host")],
+)
+async def test_a_page_with_a_reason_of_its_own_keeps_it(
+    state: ReportState, page: dict[str, Any], reason: str
+) -> None:
+    _row("GET /orders", "access: who may open it")
+    proxy = _Proxy("/orders")
+    proxy.answer["pages"][0].update(page)
+    await _finish(proxy)
+    assert reason in _record_reasons(state)["/orders"]

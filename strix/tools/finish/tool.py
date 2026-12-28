@@ -340,15 +340,33 @@ def _why_untested(inner: dict[str, Any], holds: int) -> tuple[str, str]:
     return "no_result", f"no result and no reason was recorded{asked}"
 
 
+# What the host's report counts as checked: a row's outcome, and a candidate that was judged. A
+# finding was filed, so it always counts.
+_CHECKED = ("reported", "no_issue_found", "ruled_out")
+_ACCESS_CHECKED = "only the access was checked"
+_NOTHING_TESTED = "nothing was tested here"
+_VERDICTS = ("exploited", "lead", "false_positive")
+
+
+def _concluded(
+    rows: list[dict[str, Any]], candidates: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    return (
+        [row for row in rows if row.get("outcome") in _CHECKED],
+        [item for item in candidates if item.get("status") in _VERDICTS],
+    )
+
+
 def _why_rows(
-    pages: list[dict[str, Any]], access_only: set[str], code: str, reason: str
+    pages: list[dict[str, Any]], marks: dict[str, str], code: str, reason: str
 ) -> list[dict[str, Any]]:
-    """The record's rows. A page whose access was checked does not read as one with no result."""
+    """The record's rows. A page that only results about access name says what they came to."""
     from strix.report.input_pages import describe_page, with_reasons
 
+    said = {_ACCESS_CHECKED: f"{_ACCESS_CHECKED}, no input test", _NOTHING_TESTED: _NOTHING_TESTED}
     return [
-        {**row, "reason": "only the access was checked"}
-        if row["code"] == code and describe_page(row) in access_only
+        {**row, "reason": said[marks[describe_page(row)]]}
+        if row["code"] == code and describe_page(row) in marks
         else row
         for row in with_reasons(pages, code, reason)
     ]
@@ -396,9 +414,15 @@ def _settle_input_pages(
     results = (assessed_entries(), findings, queued_candidates(findings))
     about_input = [[item for item in found if not _only_about_access(item)] for found in results]
     untested = pages_without_result(fetched, *about_input)
-    # Pages that do have a result, one that only says who may reach them.
-    access_only = {describe_page(page) for page in untested} - {
-        describe_page(page) for page in pages_without_result(fetched, *results)
+    # Pages that only results about who may reach them name: checked for that, or not tested at all.
+    rows, candidates = _concluded(results[0], results[2])
+    unnamed = {describe_page(page) for page in pages_without_result(fetched, *results)}
+    unchecked = {
+        describe_page(page) for page in pages_without_result(fetched, rows, findings, candidates)
+    }
+    marks = {
+        name: _NOTHING_TESTED if name in unchecked else _ACCESS_CHECKED
+        for name in {describe_page(page) for page in untested} - unnamed
     }
     # A result without a host needs no second test where only one listed host has the route.
     open_pages = [p for p in untested if not p.get("excluded") and p.get("unnamed") != "likely"]
@@ -407,14 +431,14 @@ def _settle_input_pages(
         report_state.run_record[RUN_RECORD_KEY] = {
             "holds": holds + 1,
             "lists": lists,
-            "untested": _why_rows(untested, access_only, *_why_untested(inner, holds + 1)),
+            "untested": _why_rows(untested, marks, *_why_untested(inner, holds + 1)),
         }
         report_state.save_run_data()
-        checked = sum(describe_page(page) in access_only for page in open_pages)
+        said = [marks.get(describe_page(page)) for page in open_pages]
+        checked = said.count(_ACCESS_CHECKED)
         named = [
-            describe_page(page)
-            + (" (only the access was checked)" if describe_page(page) in access_only else "")
-            for page in open_pages[:_INPUT_PAGES_NAMED]
+            describe_page(page) + (f" ({mark})" if mark else "")
+            for page, mark in zip(open_pages[:_INPUT_PAGES_NAMED], said, strict=False)
         ]
         return {
             "success": False,
@@ -422,7 +446,7 @@ def _settle_input_pages(
             "error": (
                 f"Cannot finish yet: {len(open_pages)} fetched page(s) take input and have no "
                 "coverage entry, finding or queued candidate "
-                + ("about their input" if checked else "naming their address")
+                + ("about their input" if any(said) else "naming their address")
                 + ", and the scan "
                 f"has used only {describe(progress)}. Give each to an agent, or call "
                 "record_coverage with its full address in surface and why it was not tested in "
@@ -443,7 +467,7 @@ def _settle_input_pages(
     record = {
         "holds": holds,
         "lists": lists,
-        "untested": _why_rows(untested, access_only, *_why_untested(inner, holds)),
+        "untested": _why_rows(untested, marks, *_why_untested(inner, holds)),
         "note": list_note(fetched),
     }
     report_state.run_record[RUN_RECORD_KEY] = record
