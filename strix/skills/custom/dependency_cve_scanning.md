@@ -100,9 +100,9 @@ contains it, then pass to `create_dependency_report`:
 - Omit both when the vulnerable package is itself a direct dependency.
 
 If the ecosystem's lockfile gives trivy no graph (`DependsOn` absent), derive
-the chain from the package manager instead (`npm ls <pkg>`,
-`mvn dependency:tree`, ...) — and if that also fails, leave the fields out
-rather than guessing.
+the chain from the npm lockfile instead (`npm ls --package-lock-only <pkg>`) —
+and if that fails, or the ecosystem is another one, leave the fields out rather
+than guessing.
 
 For transitive findings, `remediation_steps` must be actionable at the
 **direct-dependency level**: upgrading the vulnerable package directly is

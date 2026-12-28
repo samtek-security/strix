@@ -213,8 +213,7 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 
 ## Tooling
 
-**None of the AD tools below is in the sandbox, and nothing can be installed.** AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
-
+AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
 
 - **NetExec (`nxc`)** — swiss-army enum/exec across smb/ldap/winrm/mssql; use for creds validation, share hunting, `--kerberoasting`, `--bloodhound`.
 - **impacket** — scripts for roasting and for reading rights; use one that writes or relays only where a section above allows it.

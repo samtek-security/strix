@@ -245,7 +245,7 @@ For each finding, include:
 
 ## Tooling
 
-### Azure CLI and Microsoft Graph
+### Azure CLI and Microsoft Graph (to read: `az` is not in the sandbox)
 
 Use the official Azure CLI for resource context and `az rest` for reviewed ARM/Graph queries not exposed cleanly by a command group. Record CLI/API versions and requested permissions. Broad directory inventory often requires Microsoft Graph application permissions and admin consent; absence of results under a weak token is not proof that objects do not exist.
 
