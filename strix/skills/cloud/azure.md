@@ -6,7 +6,7 @@ description: Microsoft Azure and Entra security testing covering RBAC, Privilege
 
 # Azure and Microsoft Entra Security
 
-This command line tool isn't in the sandbox: read, don't run.
+The `az` command line tool isn't in the sandbox: read the commands, don't run them.
 
 Azure security spans two related but distinct control planes:
 

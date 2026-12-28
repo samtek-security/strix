@@ -6,7 +6,7 @@ description: AWS cloud security testing covering IAM misconfigurations, S3 expos
 
 # AWS Cloud Security
 
-This command line tool isn't in the sandbox: read, don't run.
+The `aws` command line tool isn't in the sandbox: read the commands, don't run them.
 
 AWS misconfigurations frequently expose credentials, data, and lateral movement paths. This skill covers direct AWS API testing and post-compromise enumeration from EC2/Lambda/container workloads. For SSRF-mediated metadata access, combine with the ssrf skill.
 
@@ -213,24 +213,11 @@ The first names the role. Stop there: the address below it returns live keys, an
 
 ## Tooling
 
-Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`pipx`/`go` and build-time egress.
+None of the tools below is in the sandbox and nothing can be installed: they are here to be read.
 
 - **awscli** — the primary enumeration tool (used throughout this skill). Always start with `aws sts get-caller-identity`.
-- **enumerate-iam** (andresriancho) — tiny script that brute-forces which API calls a set of keys can make when you can't read your own policy:
-  ```
-  git clone https://github.com/andresriancho/enumerate-iam && cd enumerate-iam
-  PYLIB=$(mktemp -d /tmp/pylib.XXXXXXXX) &&
-  printf '%s\n' "$PYLIB" &&
-  env -u UV_PROJECT uv --directory / pip install --python /app/.venv/bin/python --target "$PYLIB" -r "$PWD/requirements.txt" &&
-  PYTHONPATH="$PYLIB${PYTHONPATH:+:$PYTHONPATH}" python3 enumerate-iam.py --access-key AKIA... --secret-key ...
-  ```
-  Keep the printed path as `PYLIB` for later runs; shell variables may not persist.
-- **cloudsplaining** (Salesforce) — offline IAM policy risk analysis; finds privilege-escalation/resource-exposure in the auth-details JSON:
-  ```
-  pipx install cloudsplaining
-  aws iam get-account-authorization-details > auth.json
-  cloudsplaining scan --input-file auth.json
-  ```
+- **enumerate-iam** (andresriancho) — tiny script that brute-forces which API calls a set of keys can make when you can't read your own policy.
+- **cloudsplaining** (Salesforce) — offline IAM policy risk analysis; finds privilege-escalation/resource-exposure in the auth-details JSON.
 - **Pacu** (Rhino Security Labs) — the standard AWS exploitation framework; heavier. Use only modules that read, such as `run iam__enum_permissions`. Never run `iam__privesc_scan`: it can carry an escalation out. Check the table above with the policy simulator instead.
 
 ## Summary

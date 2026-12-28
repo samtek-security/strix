@@ -28,12 +28,6 @@ FETCH = re.compile(
 # instruction fails, and the counts must match exactly, so a rewritten site fails until its
 # entry is removed.
 PREDATING = [
-    # git clone https://github.com/andresriancho/enumerate-iam && cd enumerate-iam
-    ("skills/cloud/aws.md", "0ca1fe99c3bfca9e"),
-    # env -u UV_PROJECT uv --directory / pip install --python /app/.venv/bin/python --target "$P
-    ("skills/cloud/aws.md", "6c6649103356e45d"),
-    # pipx install cloudsplaining
-    ("skills/cloud/aws.md", "541dd60942042913"),
     # - **pip-audit** (PyPA) — dependency CVE scanner for known-vuln Django/DRF/simplejwt versio
     ("skills/frameworks/django.md", "63bc3d1672bc2ee1"),
     # - **[Promptfoo](https://github.com/promptfoo/promptfoo)** — use for repeatable model/appli
