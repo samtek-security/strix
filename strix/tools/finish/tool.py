@@ -345,7 +345,7 @@ def _why_untested(inner: dict[str, Any], holds: int) -> tuple[str, str]:
 _CHECKED = ("reported", "no_issue_found", "ruled_out")
 _ACCESS_CHECKED = "only the access was checked"
 _NOTHING_TESTED = "no test here was finished"
-_NOT_YET_TRIED = "queued, not yet tried"
+_NO_VERDICT = "queued, no verdict yet"
 _VERDICTS = ("exploited", "lead", "false_positive")
 
 
@@ -364,7 +364,11 @@ def _why_rows(
     """The record's rows. A page that only results about access name says what they came to."""
     from strix.report.input_pages import describe_page, with_reasons
 
-    said = {_ACCESS_CHECKED: f"{_ACCESS_CHECKED}, no input test", _NOTHING_TESTED: _NOTHING_TESTED}
+    said = {
+        _ACCESS_CHECKED: f"{_ACCESS_CHECKED}, no input test",
+        _NOTHING_TESTED: _NOTHING_TESTED,
+        _NO_VERDICT: _NO_VERDICT,
+    }
     # A run at its limit says that too.
     limit = f", and {reason.partition(', and ')[2]}" if code == "limit_reached" else ""
     return [
@@ -432,6 +436,8 @@ def _settle_input_pages(
     untried = {describe_page(page) for page in untested} - {
         describe_page(page) for page in pages_without_result(fetched, [], [], queued)
     }
+    # A page only a queued suspicion names: said alike to the agent and in the record.
+    marks = dict.fromkeys(untried, _NO_VERDICT) | marks
     # A result without a host needs no second test where only one listed host has the route.
     open_pages = [p for p in untested if not p.get("excluded") and p.get("unnamed") != "likely"]
     progress = early_in_scan(inner)
@@ -442,10 +448,7 @@ def _settle_input_pages(
             "untested": _why_rows(untested, marks, *_why_untested(inner, holds + 1)),
         }
         report_state.save_run_data()
-        said = [
-            marks.get(name) or (_NOT_YET_TRIED if name in untried else None)
-            for name in map(describe_page, open_pages)
-        ]
+        said = [marks.get(describe_page(page)) for page in open_pages]
         checked = said.count(_ACCESS_CHECKED)
         named = [
             describe_page(page) + (f" ({mark})" if mark else "")
