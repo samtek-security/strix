@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 REPLIES = 5
 WRITTEN_TOKENS = 200
 
-RECORD_KEY = "thinking_missing"
+THINKING_KEY = "thinking_missing"
 
 
 def reply_effort(agent: Any, configured: str | None) -> str | None:

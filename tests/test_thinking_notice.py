@@ -8,7 +8,7 @@ import pytest
 from strix.core import hooks as hooks_module
 from strix.core import thinking_notice
 from strix.core.hooks import ReportUsageHooks
-from strix.core.thinking_notice import RECORD_KEY, ThinkingWatch, reply_effort
+from strix.core.thinking_notice import THINKING_KEY, ThinkingWatch, reply_effort
 
 
 MODEL = "gateway/some-alias"  # not in the registry, so it may think
@@ -105,5 +105,5 @@ def test_the_hook_records_it_once_for_the_run(monkeypatch, caplog):
     with caplog.at_level("WARNING"):
         run(12)
         run(12)  # a resumed run finds it on the record
-    assert state.run_record[RECORD_KEY]["effort"] == "high"
+    assert state.run_record[THINKING_KEY]["effort"] == "high"
     assert sum("returned no thinking" in r.getMessage() for r in caplog.records) == 1

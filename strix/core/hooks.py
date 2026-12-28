@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from agents.lifecycle import RunHooks
 
 from strix.core.agents import BudgetPolicy, coordinator_from_context
-from strix.core.thinking_notice import RECORD_KEY, ThinkingWatch, reply_effort
+from strix.core.thinking_notice import THINKING_KEY, ThinkingWatch, reply_effort
 from strix.core.tiers import agent_model
 from strix.report.state import get_global_report_state, record_tool_call
 
@@ -491,9 +491,9 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         )
         # Once per run: a resumed run finds it on its record and stays quiet.
         record = report_state.run_record
-        if found is None or RECORD_KEY in record:
+        if found is None or THINKING_KEY in record:
             return
-        record[RECORD_KEY] = found
+        record[THINKING_KEY] = found
         logger.warning(
             "Effort %s is set, and model %s returned no thinking in %d long replies of one agent",
             found["effort"],
