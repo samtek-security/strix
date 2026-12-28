@@ -63,6 +63,15 @@ def _route_pattern(path: str, hosts: set[str]) -> re.Pattern[str]:
     )
 
 
+def only_about_access(result: dict[str, Any]) -> bool:  # noqa: ARG001 - the host's rule reads it
+    """Whether a coverage row, finding or candidate only concerns who may reach a page.
+
+    Such a result says nothing of what the page does with its input. The host of the scan replaces
+    this with its own rule, the one its report uses; without one, no result is taken for that.
+    """
+    return False
+
+
 def pages_without_result(
     listing: dict[str, Any],
     entries: list[dict[str, Any]],

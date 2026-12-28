@@ -767,3 +767,31 @@ async def test_promotion_finalizes_as_lead_if_report_demoted_during_capture(
     )
     assert report["proof_status"] == "lead"
     assert exploitation._queue["q-0001"]["status"] == "lead"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["exploited", "lead", "duplicate"])
+async def test_the_finding_of_a_resolved_candidate_is_where_both_readers_look(
+    report_state: ReportState, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    # The finish step leaves such a candidate out, so its finding must be in the list that step
+    # reads, and in the file the host's report reads.
+    if state == "duplicate":
+        await _file(_Capture(set()), http_exchange_ids=[])
+        lead_id = _filed(report_state)["id"]
+
+        async def duplicate(*_args: Any) -> dict[str, Any]:
+            return {"is_duplicate": True, "duplicate_id": lead_id}
+
+        monkeypatch.setattr("strix.report.dedupe.check_duplicate", duplicate)
+    monkeypatch.setattr(f"{__name__}.ReportState", lambda **_: report_state)
+    exchange = _GOOD if state == "exploited" else None
+    await _promote(_Capture({_GOOD}), tmp_path, monkeypatch, exchange)
+
+    item = exploitation._queue["q-0001"]
+    assert item["status"] == ("exploited" if state == "exploited" else "lead")
+    read_by_finish = report_state.get_existing_vulnerabilities()
+    written = json.loads((report_state.get_run_dir() / "vulnerabilities.json").read_text())
+    assert item["report_id"] in [r["id"] for r in read_by_finish]
+    assert item["report_id"] in [r["id"] for r in written]
+    assert exploitation.queued_candidates(read_by_finish) == []
