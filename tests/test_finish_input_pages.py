@@ -673,5 +673,24 @@ def test_a_resolved_candidate_always_shows_its_reports_current_weakness(
     monkeypatch.setitem(exploitation._queue, "q-0007", item)
     assert [c["cwe"] for c in exploitation.queued_candidates()] == ["CWE-639"]
     state.vulnerability_reports[-1]["cwe"] = "CWE-89"
-    exploitation._persist()
+    assert exploitation._persist() is True
+    exploitation.hydrate_queue_from_disk(tmp_path)
     assert exploitation._queue["q-0007"]["cwe"] == "CWE-89"
+
+
+@pytest.mark.parametrize(
+    ("report", "report_id"),
+    [
+        ({"id": ["a"], "cwe": "CWE-1"}, "vuln-1"),
+        ({"cwe": "CWE-1"}, None),
+        ({"id": "vuln-1", "cwe": "CWE-1"}, ["vuln-1"]),
+        ({"id": "vuln-1", "cwe": {}}, "vuln-1"),
+    ],
+)
+def test_fields_that_name_nothing_give_a_candidate_no_weakness(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch, report: dict[str, Any], report_id: Any
+) -> None:
+    state.vulnerability_reports.append(report)
+    item = {"id": "q-0009", "title": "W", "endpoint": "/orders", "report_id": report_id}
+    monkeypatch.setitem(exploitation._queue, "q-0009", item)
+    assert [c["cwe"] for c in exploitation.queued_candidates() if c["title"] == "W"] == [None]
