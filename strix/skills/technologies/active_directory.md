@@ -211,19 +211,8 @@ Prove these from the version/patch level only and never fire them: ZeroLogon bre
 
 ## Tooling
 
-**None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling but installs only web-focused tooling). Install what the task needs — the sandbox has `pipx`, `pip` and `git`, but no root and no Go toolchain, so apt packages and `go install` are unavailable. AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
+**None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling but installs only web-focused tooling). These command line tools aren't in the sandbox and nothing can be installed: read, don't run. AD testing also requires **network reachability to the target DC/subnet**, which the default web-target sandbox usually lacks; confirm connectivity first.
 
-```
-# Python identity toolkit (impacket = GetUserSPNs/GetNPUsers/rpcdump, dacledit/rbcd to read; the rest changes accounts or relays)
-pipx install impacket
-pipx install netexec            # nxc — CME successor: ldap/smb/winrm enum, roasting, bloodhound, ntds
-pipx install certipy-ad         # AD CS enum + ESC1-ESC17 abuse, shadow credentials
-pipx install bloodhound-ce      # bloodhound-ce-python collector (BloodHound CE ingestor)
-pipx install coercer            # multi-protocol coercion (MS-EFSR/RPRN/DFSNM/FSRVP)
-pipx install bloodyAD           # DACL / LDAP object edits over LDAP
-pipx install ldapdomaindump     # LDAP dumper (bloodhound.py author)
-
-```
 
 - **NetExec (`nxc`)** — swiss-army enum/exec across smb/ldap/winrm/mssql; use for creds validation, share hunting, `--kerberoasting`, `--bloodhound`.
 - **impacket** — scripts for roasting and for reading rights; use one that writes or relays only where a section above allows it.

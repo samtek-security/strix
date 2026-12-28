@@ -6,6 +6,8 @@ description: AWS cloud security testing covering IAM misconfigurations, S3 expos
 
 # AWS Cloud Security
 
+This command line tool isn't in the sandbox: read, don't run.
+
 AWS misconfigurations frequently expose credentials, data, and lateral movement paths. This skill covers direct AWS API testing and post-compromise enumeration from EC2/Lambda/container workloads. For SSRF-mediated metadata access, combine with the ssrf skill.
 
 ## Attack Surface
@@ -229,7 +231,6 @@ Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`p
   aws iam get-account-authorization-details > auth.json
   cloudsplaining scan --input-file auth.json
   ```
-- **CloudFox** (BishopFox) — single Go binary for fast post-compromise inventory and "what can I do from here" surfacing: `cloudfox aws --profile <profile> all-checks`
 - **Pacu** (Rhino Security Labs) — the standard AWS exploitation framework; heavier. Use only modules that read, such as `run iam__enum_permissions`. Never run `iam__privesc_scan`: it can carry an escalation out. Check the table above with the policy simulator instead.
 
 ## Summary

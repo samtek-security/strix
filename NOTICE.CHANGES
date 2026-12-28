@@ -24,6 +24,8 @@ Material classes of change (not an exhaustive git path list):
   short list of options, and keeps no test with an OR condition, a comment or
   another value in place of the given one (containers/sqlmap/). Each changed
   sqlmap file says so.
+- Skills and the system prompt name only programs the image has: the Hurl skill is gone,
+  and the cloud and Active Directory skills say their tools are to be read, not run.
 - Sandbox image: wapiti, gospider, arjun, naabu and wafw00f are not installed, and the
   build stops if one is. wapiti submits every form it finds, wafw00f always sends
   attack text; the others have no limit here.

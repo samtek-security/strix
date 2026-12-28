@@ -6,6 +6,8 @@ description: Kubernetes cluster security testing - RBAC, API exposure, container
 
 # Kubernetes Security Testing
 
+This command line tool isn't in the sandbox: read, don't run.
+
 Kubernetes clusters expose a large attack surface through their API server, kubelet, etcd, and workload configurations. Misconfigurations in RBAC, network policies, and container security contexts are common and frequently lead to privilege escalation, lateral movement, and cluster takeover. This skill covers direct cluster access scenarios. For SSRF-mediated Kubernetes access, see the ssrf skill.
 
 ## Attack Surface

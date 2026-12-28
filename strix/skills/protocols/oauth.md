@@ -174,7 +174,7 @@ Authorization servers must support PKCE, public clients must use it, and confide
 
 ## Tooling
 
-The sandbox ships **jwt_tool** (on `PATH`) plus `curl` — enough for the token side of OAuth/OIDC.
+The sandbox ships **jwt_tool** (on `PATH`) plus `curl` — enough for the token side of OAuth/OIDC. Pass `-np` whenever `jwt_tool` sends a request: without it the tool reaches nothing.
 
 - **jwt_tool** (ticarpi) — inspect and tamper ID tokens / JWT access tokens: `alg:none`, `HS256`/`RS256` key confusion, `kid` injection, claim editing (`sub`, `aud`, `iss`, `exp`):
   ```

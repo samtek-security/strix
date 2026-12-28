@@ -52,7 +52,7 @@ Baseline local discovery from the host before interpreting network or SSO signal
 
 ```bash
 # macOS
-lsof -nP -iTCP -sTCP:LISTEN
+ss -ltn
 ps -axo pid,ppid,user,command
 
 # Linux

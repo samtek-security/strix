@@ -100,8 +100,7 @@ contains it, then pass to `create_dependency_report`:
 - Omit both when the vulnerable package is itself a direct dependency.
 
 If the ecosystem's lockfile gives trivy no graph (`DependsOn` absent), derive
-the chain from the package manager instead (`npm ls <pkg>`, `pnpm why <pkg>`,
-`yarn why <pkg>`, `pipdeptree --reverse -p <pkg>`, `go mod graph`,
+the chain from the package manager instead (`npm ls <pkg>`,
 `mvn dependency:tree`, ...) — and if that also fails, leave the fields out
 rather than guessing.
 
@@ -122,25 +121,7 @@ The level is an **evidence ladder, never an exploitability verdict** — claim
 only what you proved, and cite the proof. It never changes severity (that is
 `advisory_cvss` alone); it exists so the reader can prioritize.
 
-**Go — use govulncheck (real call-graph analysis):**
-
-```bash
-# Symbol-level: reports only vulnerabilities whose vulnerable functions are
-# actually reachable from application code. Needs the Go toolchain + module
-# deps; if either is missing, fall back to the checks below rather than
-# claiming a level.
-if command -v govulncheck >/dev/null && go version >/dev/null 2>&1; then
-  govulncheck -format json ./... > "$ART/govulncheck.json" || true
-fi
-```
-
-- A finding with a call stack ⇒ `reachability=reachable_call_path`, put the
-  call-path excerpt (entrypoint → vulnerable function) in
-  `reachability_evidence`.
-- Listed as affecting a required module but with no reachable symbol ⇒ fall
-  back to the import/symbol checks below (`imported` / `not_imported`).
-
-**All other ecosystems — import check, then symbol match:**
+**Import check, then symbol match:**
 
 1. **Import check.** Search application code (exclude lockfiles, vendored
    deps, `node_modules`, build output) for imports of the vulnerable package:
@@ -197,7 +178,7 @@ Anti-overclaim rules:
 
 - `not_imported` still does NOT mean safe (dynamic `import()`/reflection/
   framework wiring evade static search) — never phrase it as "not exploitable".
-- `reachable_call_path` is reserved for call-graph tools (govulncheck); a
+- `reachable_call_path` is reserved for call-graph tools, and none is in the sandbox; a
   symbol grep hit is `vulnerable_symbol_used`, no matter how convinced you are.
 - The tool rejects any level other than `unknown` without
   `reachability_evidence`.
