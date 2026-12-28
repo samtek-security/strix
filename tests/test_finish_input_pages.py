@@ -388,7 +388,7 @@ async def test_a_proxy_without_the_list_changes_nothing(state: ReportState, prox
     assert state.scan_results["methodology"] == "Method."
 
 
-async def test_a_finding_or_a_queued_candidate_settles_a_page(
+async def test_a_finding_or_a_judged_candidate_settles_a_page(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -397,7 +397,9 @@ async def test_a_finding_or_a_queued_candidate_settles_a_page(
         lambda: [{"title": "Weakness", "endpoint": "/orders?id=", "severity": "high"}],
     )
     monkeypatch.setitem(
-        exploitation._queue, "q-0001", {"title": "Echo in /search", "endpoint": None}
+        exploitation._queue,
+        "q-0001",
+        {"title": "Echo in /search", "endpoint": None, "status": "false_positive"},
     )
     held = await _finish(_Proxy("/orders", "/search", "/contact"))
     assert held["untested_pages"] == [f"GET {BASE}/contact"]
@@ -755,7 +757,7 @@ async def test_the_record_for_the_report_says_that_only_the_access_was_checked(
     assert done["scan_completed"] is True, done
     assert reasons()["/orders"] == "only the access was checked, no input test"
     assert "naming their address" not in held["error"]
-    assert "no coverage entry, finding or queued candidate about their input" in held["error"]
+    assert "no coverage entry, finding or tried candidate about their input" in held["error"]
 
 
 @pytest.mark.usefixtures("state")
@@ -797,7 +799,6 @@ def _access_result(monkeypatch: pytest.MonkeyPatch, kind: str, state_of_it: str)
         ("candidate", "exploited", True),
         ("candidate", "lead", True),
         ("candidate", "false_positive", True),
-        ("candidate", "queued", False),
     ],
 )
 async def test_a_page_reads_as_checked_for_access_only_after_a_result_concluded(
@@ -809,7 +810,7 @@ async def test_a_page_reads_as_checked_for_access_only_after_a_result_concluded(
 ) -> None:
     _access_result(monkeypatch, kind, state_of_it)
     held = await _finish(_Proxy("/orders"))
-    mark = "only the access was checked" if concluded else "nothing was tested here"
+    mark = "only the access was checked" if concluded else "no test here was finished"
     assert held["untested_pages"] == [f"GET {BASE}/orders ({mark})"], held
     assert ("only the access was checked" in held["error"]) is concluded
     reason = "only the access was checked, no input test" if concluded else mark
@@ -831,3 +832,67 @@ async def test_a_page_with_a_reason_of_its_own_keeps_it(
     proxy.answer["pages"][0].update(page)
     await _finish(proxy)
     assert reason in _record_reasons(state)["/orders"]
+
+
+@pytest.mark.parametrize("status", ["queued", "merged", None])
+@pytest.mark.parametrize("class_key", ["sqli", None, "a"])
+@pytest.mark.usefixtures("access_rule")
+async def test_a_candidate_nobody_judged_settles_no_page_and_is_pointed_out(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch, status: str | None, class_key: str | None
+) -> None:
+    _candidate(monkeypatch, status=status, class_key=class_key)
+    held = await _finish(_Proxy("/orders"))
+    assert held["untested_pages"] == [f"GET {BASE}/orders (queued, no verdict yet)"], held
+    assert "no coverage entry, finding or tried candidate about their input" in held["error"]
+    assert _record_reasons(state)["/orders"] == "queued, no verdict yet"
+    await _finish(_Proxy("/orders"))
+    done = await _finish(_Proxy("/orders"))
+    assert done["scan_completed"] is True and done["untested_input_pages"] == 1, done
+
+
+@pytest.mark.parametrize("status", ["exploited", "lead", "false_positive"])
+@pytest.mark.usefixtures("state")
+async def test_a_judged_candidate_still_settles_its_page(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    _candidate(monkeypatch, status=status, class_key="sqli")
+    done = await _finish(_Proxy("/orders"))
+    assert done["scan_completed"] is True and not done.get("untested_input_pages"), done
+
+
+@pytest.mark.parametrize(
+    ("outcome", "mark"),
+    [
+        ("ruled_out", "only the access was checked, no input test"),
+        ("needs_follow_up", "no test here was finished"),
+    ],
+)
+@pytest.mark.usefixtures("access_rule")
+async def test_a_run_at_its_limit_says_so_beside_what_was_checked(
+    state: ReportState, outcome: str, mark: str
+) -> None:
+    _row("GET /orders", "access: who may open it", outcome)
+    done = await _finish(_Proxy("/orders"), cap=4.2)
+    assert done["scan_completed"] is True, done
+    [row] = state.run_record[input_pages.RUN_RECORD_KEY]["untested"]
+    assert row["code"] == "limit_reached"
+    assert row["reason"] == f"{mark}, and the scan had used 95% of the spend cap"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "said"),
+    [
+        ("ruled_out", "only the access was checked, no input test"),
+        ("needs_follow_up", "no test here was finished"),
+    ],
+)
+@pytest.mark.usefixtures("access_rule")
+async def test_a_result_about_access_is_said_before_a_queued_suspicion(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch, outcome: str, said: str
+) -> None:
+    _row("GET /orders", "access: who may open it", outcome)
+    _candidate(monkeypatch, status="queued", class_key="sqli")
+    held = await _finish(_Proxy("/orders"))
+    mark = said.removesuffix(", no input test")
+    assert held["untested_pages"] == [f"GET {BASE}/orders ({mark})"], held
+    assert _record_reasons(state)["/orders"] == said
