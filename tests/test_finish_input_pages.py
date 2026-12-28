@@ -640,3 +640,31 @@ def test_a_queued_candidate_carries_its_class_which_the_comparison_ignores(
     bare = [{"title": "W", "endpoint": "/orders"}]
     pages = [_page("/orders"), _page("/contact")]
     assert _left(pages, [], [], carried) == _left(pages, [], [], bare)
+
+
+@pytest.mark.usefixtures("state")
+async def test_a_rule_that_fails_never_holds_the_scan_for_ever(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(result: dict[str, Any]) -> bool:
+        raise TypeError(result)
+
+    monkeypatch.setattr(input_pages, "only_about_access", broken)
+    _row("GET /orders", "access: who may open it")
+    done = await _finish(_Proxy("/orders"))
+    assert done["scan_completed"] is True, done
+
+
+@pytest.mark.usefixtures("state", "access_rule")
+async def test_the_refusal_does_not_say_that_nothing_names_a_checked_page() -> None:
+    _row("GET /orders", "access: who may open it")
+    held = await _finish(_Proxy("/orders"))
+    assert "naming their address" not in held["error"]
+    assert "no coverage entry, finding or queued candidate about their input" in held["error"]
+
+
+def test_a_resolved_candidate_takes_the_weakness_its_report_names(state: ReportState) -> None:
+    state.vulnerability_reports.append({"id": "vuln-0001", "cwe": "CWE-639"})
+    item: dict[str, Any] = {"report_id": "vuln-0001", "class_key": None}
+    exploitation._attribute(item)
+    assert item["cwe"] == "CWE-639"

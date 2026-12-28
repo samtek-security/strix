@@ -340,11 +340,21 @@ def _why_untested(inner: dict[str, Any], holds: int) -> tuple[str, str]:
     return "no_result", f"no result and no reason was recorded{asked}"
 
 
+def _only_about_access(result: dict[str, Any]) -> bool:
+    """The host's rule, and "no" where it fails: a result it cannot read must not hold the scan."""
+    from strix.report import input_pages
+
+    try:
+        return bool(input_pages.only_about_access(result))
+    except Exception:
+        logger.exception("finish_scan: the access rule could not read a result")
+        return False
+
+
 def _settle_input_pages(
     inner: dict[str, Any], fetched: dict[str, Any] | None
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Why the root may not finish yet, if so, and otherwise what the report says of these pages."""
-    from strix.report import input_pages
     from strix.report.input_pages import (
         describe_page,
         list_note,
@@ -370,9 +380,7 @@ def _settle_input_pages(
 
     lists, fetched = merge_lists(lists, fetched, resumed=inner.get("resumed") is True)
     results = (assessed_entries(), report_state.get_existing_vulnerabilities(), queued_candidates())
-    about_input = [
-        [item for item in found if not input_pages.only_about_access(item)] for found in results
-    ]
+    about_input = [[item for item in found if not _only_about_access(item)] for found in results]
     untested = pages_without_result(fetched, *about_input)
     # Pages that do have a result, one that only says who may reach them.
     access_only = {describe_page(page) for page in untested} - {
@@ -399,7 +407,9 @@ def _settle_input_pages(
             "scan_completed": False,
             "error": (
                 f"Cannot finish yet: {len(open_pages)} fetched page(s) take input and have no "
-                "coverage entry, finding or queued candidate naming their address, and the scan "
+                "coverage entry, finding or queued candidate "
+                + ("about their input" if checked else "naming their address")
+                + ", and the scan "
                 f"has used only {describe(progress)}. Give each to an agent, or call "
                 "record_coverage with its full address in surface and why it was not tested in "
                 f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
