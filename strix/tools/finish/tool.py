@@ -379,7 +379,8 @@ def _settle_input_pages(
         return None, record
 
     lists, fetched = merge_lists(lists, fetched, resumed=inner.get("resumed") is True)
-    results = (assessed_entries(), report_state.get_existing_vulnerabilities(), queued_candidates())
+    findings = report_state.get_existing_vulnerabilities()
+    results = (assessed_entries(), findings, queued_candidates(findings))
     about_input = [[item for item in found if not _only_about_access(item)] for found in results]
     untested = pages_without_result(fetched, *about_input)
     # Pages that do have a result, one that only says who may reach them.

@@ -635,62 +635,60 @@ def test_a_queued_candidate_carries_its_class_which_the_comparison_ignores(
         "q-0001",
         {"title": "W", "endpoint": "/orders", "class_key": "a", "cwe": "CWE-1", "poc": "x"},
     )
-    carried = [c for c in exploitation.queued_candidates() if c["title"] == "W"]
+    carried = [c for c in exploitation.queued_candidates([]) if c["title"] == "W"]
     assert carried == [{"title": "W", "endpoint": "/orders", "class_key": "a", "cwe": "CWE-1"}]
     bare = [{"title": "W", "endpoint": "/orders"}]
     pages = [_page("/orders"), _page("/contact")]
     assert _left(pages, [], [], carried) == _left(pages, [], [], bare)
 
 
-@pytest.mark.usefixtures("state")
-async def test_a_rule_that_fails_never_holds_the_scan_for_ever(
+def _candidate(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    item = {"id": "q-0001", "title": "W", "endpoint": "/orders", "status": "lead", **fields}
+    monkeypatch.setitem(exploitation._queue, "q-0001", item)
+
+
+@pytest.mark.usefixtures("access_rule")
+@pytest.mark.parametrize(
+    ("candidate", "report"),
+    [
+        ({"report_id": "vuln-0001"}, {"id": "vuln-0001", "class_key": "a"}),
+        # A crash between the report and the queue: only the finding names the candidate.
+        ({"status": "queued"}, {"id": "vuln-0001", "class_key": "a", "queue_item_id": "q-0001"}),
+    ],
+)
+async def test_a_filed_candidate_does_not_count_beside_its_finding(
+    state: ReportState,
     monkeypatch: pytest.MonkeyPatch,
+    candidate: dict[str, Any],
+    report: dict[str, Any],
 ) -> None:
-    def broken(result: dict[str, Any]) -> bool:
-        raise TypeError(result)
-
-    monkeypatch.setattr(input_pages, "only_about_access", broken)
-    _row("GET /orders", "access: who may open it")
-    done = await _finish(_Proxy("/orders"))
-    assert done["scan_completed"] is True, done
-
-
-@pytest.mark.usefixtures("state", "access_rule")
-async def test_the_refusal_does_not_say_that_nothing_names_a_checked_page() -> None:
-    _row("GET /orders", "access: who may open it")
+    state.vulnerability_reports.append(
+        {
+            "title": "W",
+            "endpoint": "/orders",
+            "severity": "medium",
+            "timestamp": "2026-12-28",
+            **report,
+        }
+    )
+    state.publish_report_changes()
+    _candidate(monkeypatch, **candidate)
     held = await _finish(_Proxy("/orders"))
-    assert "naming their address" not in held["error"]
-    assert "no coverage entry, finding or queued candidate about their input" in held["error"]
-
-
-def test_a_resolved_candidate_always_shows_its_reports_current_weakness(
-    state: ReportState, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    exploitation.hydrate_queue_from_disk(tmp_path)
-    state.vulnerability_reports.append({"id": "vuln-0007", "cwe": "CWE-639"})
-    # A duplicate, a resume of an older queue or a later revision leaves it without that weakness.
-    item = {"id": "q-0007", "title": "W", "endpoint": "/orders", "report_id": "vuln-0007"}
-    monkeypatch.setitem(exploitation._queue, "q-0007", item)
-    assert [c["cwe"] for c in exploitation.queued_candidates()] == ["CWE-639"]
-    state.vulnerability_reports[-1]["cwe"] = "CWE-89"
-    assert exploitation._persist() is True
-    exploitation.hydrate_queue_from_disk(tmp_path)
-    assert exploitation._queue["q-0007"]["cwe"] == "CWE-89"
+    assert held["scan_completed"] is False, held
 
 
 @pytest.mark.parametrize(
-    ("report", "report_id"),
+    ("findings", "report_id"),
     [
-        ({"id": ["a"], "cwe": "CWE-1"}, "vuln-1"),
-        ({"cwe": "CWE-1"}, None),
-        ({"id": "vuln-1", "cwe": "CWE-1"}, ["vuln-1"]),
-        ({"id": "vuln-1", "cwe": {}}, "vuln-1"),
+        ([], "vuln-0001"),  # A link to a finding that is not in the list drops nothing.
+        ([{"cwe": "CWE-1"}], None),
+        ([{"id": ["a"]}], ["a"]),
+        ([{"id": "v", "update_history": "x"}, "not a finding"], {}),
     ],
 )
-def test_fields_that_name_nothing_give_a_candidate_no_weakness(
-    state: ReportState, monkeypatch: pytest.MonkeyPatch, report: dict[str, Any], report_id: Any
+@pytest.mark.usefixtures("state")
+def test_a_candidate_stays_unless_its_finding_is_in_the_list(
+    monkeypatch: pytest.MonkeyPatch, findings: list[Any], report_id: Any
 ) -> None:
-    state.vulnerability_reports.append(report)
-    item = {"id": "q-0009", "title": "W", "endpoint": "/orders", "report_id": report_id}
-    monkeypatch.setitem(exploitation._queue, "q-0009", item)
-    assert [c["cwe"] for c in exploitation.queued_candidates() if c["title"] == "W"] == [None]
+    _candidate(monkeypatch, report_id=report_id)
+    assert [c["title"] for c in exploitation.queued_candidates(findings)] == ["W"]
