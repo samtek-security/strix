@@ -25,6 +25,7 @@ from strix.core.execution import notify_parent_on_terminal
 from strix.core.handoff import agent_handoff, render_handoff
 from strix.core.hooks import LLM_TURN_KEY
 from strix.core.pacing import describe, early_in_scan
+from strix.core.run_rules import BARRED_SKILLS_KEY, RUN_RULES_KEY
 from strix.report.state import get_global_report_state
 from strix.skills import validate_requested_skills
 from strix.tools.output_store import bound_text
@@ -866,7 +867,10 @@ async def create_agent(  # noqa: PLR0911, PLR0917
         task = f"{task}\n\n{handoff_text}"
         skill_list = skill_list or prior_skills
         class_key = class_key or prior_class_key
-    skill_error = validate_requested_skills(skill_list)
+    if inner.get(RUN_RULES_KEY) and BARRED_SKILLS_KEY not in inner:
+        skill_error = "This run's barred skills are unknown, so no agent was started."
+    else:
+        skill_error = validate_requested_skills(skill_list, barred=inner.get(BARRED_SKILLS_KEY))
     if skill_error:
         return json.dumps(
             {"success": False, "error": skill_error, "agent_id": None},

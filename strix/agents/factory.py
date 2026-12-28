@@ -973,6 +973,7 @@ def build_strix_agent(
     model: str | None = None,
     model_settings: ModelSettings | None = None,
     run_rules: str | None = None,
+    barred_skills: dict[str, str] | None = None,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -994,6 +995,7 @@ def build_strix_agent(
             one (a tiered child). None leaves the run config's model.
         model_settings: That model's settings, set with ``model``.
         run_rules: The run's signed rules, added to the system prompt word for word.
+        barred_skills: Skills those rules bar, left out of what is loaded and listed.
     """
     if instructions_override is not None:
         instructions = instructions_override
@@ -1011,6 +1013,7 @@ def build_strix_agent(
             report_tool=report_tool.name,
             coverage_tools=coverage_tools,
             root_finish_tool=finish_tool.name,
+            barred_skills=barred_skills,
         )
     if not instructions.strip():
         raise RuntimeError(f"Agent {name!r} has an empty system prompt, so it was not started.")
@@ -1092,6 +1095,7 @@ def make_child_factory(
     coverage_tools: bool = True,
     tier_runs: Mapping[str, TierRun | None] | None = None,
     run_rules: str | None = None,
+    barred_skills: dict[str, str] | None = None,
 ) -> Any:
     """Return the runner-owned builder used by ``spawn_child_agent``.
 
@@ -1125,6 +1129,7 @@ def make_child_factory(
             model=run.model if run is not None else None,
             model_settings=run.model_settings if run is not None else None,
             run_rules=run_rules,
+            barred_skills=barred_skills,
         )
 
     return _factory

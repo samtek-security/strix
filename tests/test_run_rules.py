@@ -173,7 +173,9 @@ async def test_recon_starts_no_run_without_rules(
     with pytest.raises(RunRulesError, match="no agent was started"):
         await runner.run_recon_scan(scan_config=config, image="unused")
     assert started == []
-    await runner.run_recon_scan(scan_config={"run_rules": RULES}, image="unused")
+    await runner.run_recon_scan(
+        scan_config={"run_rules": RULES, "barred_skills": {}}, image="unused"
+    )
     assert len(started) == 1
 
 
