@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from agents.lifecycle import RunHooks
 
 from strix.core.agents import BudgetPolicy, coordinator_from_context
+from strix.core.thinking_notice import RECORD_KEY, ThinkingWatch, reply_effort
 from strix.core.tiers import agent_model
 from strix.report.state import get_global_report_state, record_tool_call
 
@@ -206,6 +207,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         interactive: bool = False,
         budget_policy: BudgetPolicy = "stop",
         record_tool_timings: bool = False,
+        reasoning_effort: str | None = None,
     ) -> None:
         _validate_budget(max_budget_usd)
         if max_turns is not None and max_turns <= 0:
@@ -220,6 +222,8 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         self._budget_policy: BudgetPolicy = budget_policy
         self._record_tool_timings = record_tool_timings
         self._tool_starts: dict[str, tuple[datetime, float]] = {}
+        self._reasoning_effort = reasoning_effort
+        self._thinking = ThinkingWatch()
 
     @property
     def max_budget_usd(self) -> float | None:
@@ -478,6 +482,25 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
                     "sub-agent so the root agent can finish the scan."
                 )
 
+    def _watch_thinking(self, report_state: Any, agent: Any, agent_id: str, response: Any) -> None:
+        found = self._thinking.see(
+            agent_id=agent_id,
+            model=agent_model(agent, self._model),
+            effort=reply_effort(agent, self._reasoning_effort),
+            response=response,
+        )
+        # Once per run: a resumed run finds it on its record and stays quiet.
+        record = report_state.run_record
+        if found is None or RECORD_KEY in record:
+            return
+        record[RECORD_KEY] = found
+        logger.warning(
+            "Effort %s is set, and model %s returned no thinking in %d long replies of one agent",
+            found["effort"],
+            found["model"],
+            found["replies"],
+        )
+
     async def on_llm_end(
         self,
         context: RunContextWrapper[dict[str, Any]],
@@ -505,6 +528,11 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             )
         except Exception:
             logger.exception("failed to record SDK usage for agent %s", agent_id)
+
+        try:
+            self._watch_thinking(report_state, agent, agent_id, response)
+        except Exception:
+            logger.exception("failed to check the reply of agent %s for thinking", agent_id)
 
         if self._budget_policy == "pause":
             # The finished call is paid for and its tool calls still run for free;
