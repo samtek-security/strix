@@ -5,6 +5,8 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from agents.usage import Usage
+from openai.types.responses.response_usage import OutputTokensDetails
 
 from strix.core import hooks as hooks_module
 from strix.core import thinking_notice
@@ -100,6 +102,13 @@ def test_each_reply_is_one_log_line_with_its_counts_and_no_content(caplog):
     ]
 
 
+def test_a_thinking_block_without_a_count_is_logged_as_a_thought(caplog):
+    with caplog.at_level(logging.INFO):
+        _see({}, _reply(items=("reasoning", "message"), details=False))
+    assert "thought=yes" in caplog.text
+    assert "thought_tokens=0" in caplog.text
+
+
 def test_the_effort_is_the_agents_own_where_its_settings_carry_one():
     own = SimpleNamespace(
         model_settings=SimpleNamespace(reasoning=SimpleNamespace(effort="low"), extra_body=None)
@@ -112,25 +121,49 @@ def test_the_effort_is_the_agents_own_where_its_settings_carry_one():
     assert reply_effort(SimpleNamespace(model_settings=None), "high") == "high"
 
 
-def test_it_is_said_once_for_the_run_and_a_resumed_run_stays_quiet(monkeypatch, caplog, tmp_path):
+@pytest.fixture
+def run_hook(monkeypatch, tmp_path):
+    """Run replies through the hook with the real report state and its own saves."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(hooks_module, "agent_model", lambda _agent, run_model: run_model)
-    context = SimpleNamespace(context={"agent_id": "a1"})
     agent = SimpleNamespace(name="root", model_settings=None)
 
-    def run(state, times):
+    def run(times, *, agent_id="a1", reply=None, resume=True):
+        state = state_module.ReportState("thinking-watch")
+        if resume:
+            state.hydrate_from_run_dir()
         monkeypatch.setattr(hooks_module, "get_global_report_state", lambda: state)
-        monkeypatch.setattr(state, "record_sdk_usage", lambda **_kw: None)
         hooks = ReportUsageHooks(model=MODEL, reasoning_effort="high", budget_policy="pause")
+        context = SimpleNamespace(context={"agent_id": agent_id})
         for _ in range(times):
-            asyncio.run(hooks.on_llm_end(context, agent, _reply()))
+            answer = reply or _reply()
+            answer.usage = Usage(
+                requests=1,
+                input_tokens=1000,
+                output_tokens=answer.usage.output_tokens,
+                total_tokens=1000 + answer.usage.output_tokens,
+                output_tokens_details=OutputTokensDetails(
+                    reasoning_tokens=answer.usage.output_tokens_details.reasoning_tokens
+                ),
+            )
+            asyncio.run(hooks.on_llm_end(context, agent, answer))
+        return state
 
-    first = state_module.ReportState("thinking-watch")
-    run(first, 5)
-    resumed = state_module.ReportState("thinking-watch")
-    resumed.hydrate_from_run_dir()
-    assert resumed.run_record[THINKING_KEY]["effort"] == "high"  # saved before it was said
-    run(resumed, 12)
+    return run
 
-    said = [r for r in caplog.records if "returned no thinking" in r.getMessage()]
-    assert [r.levelno for r in said] == [logging.ERROR]
+
+def _said(caplog):
+    return [r.levelno for r in caplog.records if "returned no thinking" in r.getMessage()]
+
+
+def test_a_run_resumed_after_four_replies_says_it_on_the_fifth_and_only_once(run_hook, caplog):
+    assert THINKING_KEY not in run_hook(4, resume=False).run_record
+    assert run_hook(1).run_record[THINKING_KEY]["agent_id"] == "a1"
+    run_hook(5, agent_id="a2")  # another agent reaches five after the resume
+    assert _said(caplog) == [logging.ERROR]
+
+
+def test_a_resumed_run_remembers_that_the_model_thought(run_hook, caplog):
+    run_hook(1, resume=False, reply=_reply(thought_tokens=40))
+    assert THINKING_KEY not in run_hook(20).run_record
+    assert _said(caplog) == []

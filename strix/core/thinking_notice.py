@@ -15,8 +15,7 @@ from strix.config.models import _may_take_effort
 
 logger = logging.getLogger(__name__)
 
-# How many replies of one agent, and how long each: a model that decides for itself how much to
-# think may rightly answer short, plain steps without a thought.
+# Replies of one agent without a thought, and the written tokens each needs to count.
 REPLIES = 5
 WRITTEN_TOKENS = 200
 

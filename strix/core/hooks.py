@@ -516,6 +516,12 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         if not isinstance(agent_id, str) or not agent_id:
             agent_id = agent_name or "unknown"
 
+        # Counted first: the usage save below carries the count to disk.
+        try:
+            self._watch_thinking(report_state, agent, agent_id, response)
+        except Exception:
+            logger.exception("failed to check the reply of agent %s for thinking", agent_id)
+
         try:
             report_state.record_sdk_usage(
                 agent_id=agent_id,
@@ -525,11 +531,6 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             )
         except Exception:
             logger.exception("failed to record SDK usage for agent %s", agent_id)
-
-        try:
-            self._watch_thinking(report_state, agent, agent_id, response)
-        except Exception:
-            logger.exception("failed to check the reply of agent %s for thinking", agent_id)
 
         if self._budget_policy == "pause":
             # The finished call is paid for and its tool calls still run for free;
