@@ -674,7 +674,11 @@ async def test_a_filed_candidate_does_not_count_beside_its_finding(
     state.publish_report_changes()
     _candidate(monkeypatch, **candidate)
     held = await _finish(_Proxy("/orders"))
-    assert held["scan_completed"] is False, held
+    assert held["untested_pages"] == [f"GET {BASE}/orders (only the access was checked)"], held
+    state.vulnerability_reports[-1]["class_key"] = "b"
+    state.publish_report_changes()
+    done = await _finish(_Proxy("/orders"))
+    assert done["scan_completed"] is True, done
 
 
 @pytest.mark.parametrize(
@@ -692,3 +696,74 @@ def test_a_candidate_stays_unless_its_finding_is_in_the_list(
 ) -> None:
     _candidate(monkeypatch, report_id=report_id)
     assert [c["title"] for c in exploitation.queued_candidates(findings)] == ["W"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "left"),
+    [
+        ({"kind": "proof_merge", "merged_from_queue_item": "q-0001"}, []),
+        ({"kind": "proof_merge", "previous_queue_item_id": "q-0001"}, []),
+        ({"kind": "proof_merge", "merged_from_queue_item": "q-0002"}, ["W"]),
+        ({"kind": "revision", "merged_from_queue_item": "q-0001"}, ["W"]),
+    ],
+)
+@pytest.mark.usefixtures("state")
+def test_a_finding_names_a_candidate_it_merged(
+    monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any], left: list[str]
+) -> None:
+    _candidate(monkeypatch, status="queued")
+    findings = [{"id": "vuln-0001", "update_history": [entry]}]
+    assert [c["title"] for c in exploitation.queued_candidates(findings)] == left
+
+
+@pytest.mark.usefixtures("state")
+async def test_a_rule_that_fails_on_one_result_still_reads_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def breaks_on_orders(result: dict[str, Any]) -> bool:
+        if "orders" in str(result.get("surface")):
+            raise TypeError(result)
+        return _access_rule(result)
+
+    monkeypatch.setattr(input_pages, "only_about_access", breaks_on_orders)
+    _row("GET /orders", "access: who may open it")
+    _row("GET /contact", "access: who may open it")
+    held = await _finish(_Proxy("/orders", "/contact"))
+    assert held["untested_pages"] == [f"GET {BASE}/contact (only the access was checked)"], held
+
+
+@pytest.mark.usefixtures("access_rule")
+async def test_the_record_for_the_report_says_that_only_the_access_was_checked(
+    state: ReportState,
+) -> None:
+    _row("GET /orders", "access: who may open it")
+    proxy = _Proxy("/orders", "/contact")
+
+    def reasons() -> dict[str, str]:
+        rows = state.run_record[input_pages.RUN_RECORD_KEY]["untested"]
+        return {row["url"].removeprefix(BASE): row["reason"] for row in rows}
+
+    held = await _finish(proxy)
+    assert reasons()["/orders"] == "only the access was checked", held
+    assert reasons()["/contact"].startswith("no result and no reason was recorded")
+    await _finish(proxy)
+    done = await _finish(proxy)
+    assert done["scan_completed"] is True, done
+    assert reasons()["/orders"] == "only the access was checked"
+    assert "naming their address" not in held["error"]
+    assert "no coverage entry, finding or queued candidate about their input" in held["error"]
+
+
+@pytest.mark.usefixtures("state")
+def test_a_candidate_queued_while_the_others_are_read_does_not_break_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _candidate(monkeypatch)
+    real = exploitation._became
+
+    def queues_another(*args: Any) -> bool:
+        monkeypatch.setitem(exploitation._queue, "q-0002", {"title": "X", "endpoint": "/x"})
+        return real(*args)
+
+    monkeypatch.setattr(exploitation, "_became", queues_another)
+    assert [c["title"] for c in exploitation.queued_candidates([{"id": "vuln-0001"}])] == ["W"]

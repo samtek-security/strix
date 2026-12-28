@@ -340,6 +340,20 @@ def _why_untested(inner: dict[str, Any], holds: int) -> tuple[str, str]:
     return "no_result", f"no result and no reason was recorded{asked}"
 
 
+def _why_rows(
+    pages: list[dict[str, Any]], access_only: set[str], code: str, reason: str
+) -> list[dict[str, Any]]:
+    """The record's rows. A page whose access was checked does not read as one with no result."""
+    from strix.report.input_pages import describe_page, with_reasons
+
+    return [
+        {**row, "reason": "only the access was checked"}
+        if row["code"] == code and describe_page(row) in access_only
+        else row
+        for row in with_reasons(pages, code, reason)
+    ]
+
+
 def _only_about_access(result: dict[str, Any]) -> bool:
     """The host's rule, and "no" where it fails: a result it cannot read must not hold the scan."""
     from strix.report import input_pages
@@ -360,7 +374,6 @@ def _settle_input_pages(
         list_note,
         merge_lists,
         pages_without_result,
-        with_reasons,
     )
     from strix.report.state import get_global_report_state
     from strix.tools.coverage.tools import assessed_entries
@@ -394,7 +407,7 @@ def _settle_input_pages(
         report_state.run_record[RUN_RECORD_KEY] = {
             "holds": holds + 1,
             "lists": lists,
-            "untested": with_reasons(untested, *_why_untested(inner, holds + 1)),
+            "untested": _why_rows(untested, access_only, *_why_untested(inner, holds + 1)),
         }
         report_state.save_run_data()
         checked = sum(describe_page(page) in access_only for page in open_pages)
@@ -430,7 +443,7 @@ def _settle_input_pages(
     record = {
         "holds": holds,
         "lists": lists,
-        "untested": with_reasons(untested, *_why_untested(inner, holds)),
+        "untested": _why_rows(untested, access_only, *_why_untested(inner, holds)),
         "note": list_note(fetched),
     }
     report_state.run_record[RUN_RECORD_KEY] = record
