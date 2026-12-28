@@ -229,7 +229,12 @@ async def _scan_with_cap(
     monkeypatch.setattr(runner, "run_agent_loop", stop_at_loop)
     monkeypatch.setenv("STRIX_CHILD_MODEL_TIER", "medium")
     await runner.run_recon_scan(
-        scan_config={"targets": [], "scan_mode": "deep", "run_rules": "Stay in scope."},
+        scan_config={
+            "targets": [],
+            "scan_mode": "deep",
+            "run_rules": "Stay in scope.",
+            "barred_skills": {},
+        },
         scan_id="scan-tier",
         image="img",
         coordinator=coordinator or AgentCoordinator(),

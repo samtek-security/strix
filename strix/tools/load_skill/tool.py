@@ -6,6 +6,7 @@ from __future__ import annotations
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
+from strix.core.run_rules import BARRED_SKILLS_KEY, RUN_RULES_KEY
 from strix.skills import load_skills, validate_requested_skills
 from strix.skills.limits import SKILL_LIMITS
 
@@ -28,10 +29,12 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
             ``recon/skills/<category>/<name>.md``.
     """
     requested = list(skills or [])
-    err = validate_requested_skills(requested)
+    context = ctx.context if isinstance(ctx.context, dict) else {}
+    if context.get(RUN_RULES_KEY) and BARRED_SKILLS_KEY not in context:
+        return "load_skill: this run's barred skills are unknown, so no skill was loaded."
+    err = validate_requested_skills(requested, barred=context.get(BARRED_SKILLS_KEY))
     if err:
         return f"load_skill: {err}"
-    context = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(context)
     contents = load_skills(
         requested,

@@ -12,10 +12,14 @@ import hashlib
 from typing import Any
 
 from strix.agents.prompt import CACHE_POINT
+from strix.skills import barred_by
 
 
 # The scan_config key a host sets, and the key of the same text in every agent's context.
 RUN_RULES_KEY = "run_rules"
+# The scan_config key with the skills the signed rules bar, and the same in every agent's context:
+# skill name to the signed words that bar it.
+BARRED_SKILLS_KEY = "barred_skills"
 MAX_BYTES = 200_000  # about 50,000 tokens; more would leave a model little room to work
 
 _OPEN = "<signed_rules>"
@@ -52,6 +56,25 @@ def run_rules_from(scan_config: dict[str, Any]) -> str | None:
             f"The signed rules take {size} bytes and may take {MAX_BYTES}, so no agent was started."
         )
     return rules
+
+
+def barred_skills_from(scan_config: dict[str, Any]) -> dict[str, str] | None:
+    """The barred skills the host named, or None for a host that names none. An empty map says that
+    nothing is barred. A name that matches no skill is an error: it would bar nothing."""
+    if BARRED_SKILLS_KEY not in scan_config:
+        return None
+    barred = scan_config[BARRED_SKILLS_KEY]
+    if not isinstance(barred, dict) or not all(
+        isinstance(name, str) and isinstance(words, str) and words.strip()
+        for name, words in barred.items()
+    ):
+        raise RunRulesError("The list of barred skills cannot be read, so no agent was started.")
+    for name, words in barred.items():
+        if barred_by(name, {name: words}) is None:
+            raise RunRulesError(
+                f"The barred skill {name!r} does not exist, so no agent was started."
+            )
+    return dict(barred)
 
 
 def with_rules(instructions: str, rules: str | None) -> str:

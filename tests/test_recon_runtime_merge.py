@@ -533,7 +533,12 @@ async def test_a_chosen_finish_tool_still_runs_coverage_before_teardown(
     seen = _wire_runner(monkeypatch, tmp_path, events)
 
     await runner.run_recon_scan(
-        scan_config={"targets": [], "scan_mode": "deep", "run_rules": "Stay in scope."},
+        scan_config={
+            "targets": [],
+            "scan_mode": "deep",
+            "run_rules": "Stay in scope.",
+            "barred_skills": {},
+        },
         scan_id="scan-finish",
         image="img",
         root_finish_tool=finish_assessment,
@@ -569,7 +574,7 @@ async def test_entrypoints_forward_the_upstream_scan_options(
     }
 
     await getattr(runner, entrypoint)(
-        scan_config={"run_rules": "Stay in scope."}, image="img", **options
+        scan_config={"run_rules": "Stay in scope.", "barred_skills": {}}, image="img", **options
     )
 
     assert {key: forwarded[key] for key in options} == options

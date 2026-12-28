@@ -8,7 +8,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from strix.skills import get_available_skills, load_skills, skill_search_dirs
+from strix.skills import barred_by, get_available_skills, load_skills, skill_search_dirs
 from strix.skills.limits import SKILL_LIMITS
 from strix.utils.resource_paths import get_strix_resource_path
 
@@ -92,6 +92,7 @@ def render_system_prompt(
     report_tool: str = "create_vulnerability_report",
     coverage_tools: bool = True,
     root_finish_tool: str = "finish_scan",
+    barred_skills: dict[str, str] | None = None,
 ) -> str:
     """Render the system prompt. Raises when a template fails, so no agent runs without one.
 
@@ -127,7 +128,7 @@ def render_system_prompt(
             is_diff_scoped=is_diff_scoped,
         )
         skill_content = load_skills(
-            skills_to_load,
+            [name for name in skills_to_load if not barred_by(name, barred_skills)],
             supports_images=supports_images,
             coverage_tools=coverage_tools,
             root_finish_tool=root_finish_tool,
@@ -140,7 +141,7 @@ def render_system_prompt(
             shared_skill_names=[name for name in skill_content if name in shared],
             requested_skill_names=[name for name in skill_content if name not in shared],
             skill_limits=SKILL_LIMITS,
-            available_skills=get_available_skills(),
+            available_skills=get_available_skills(barred_skills),
             interactive=interactive,
             parallel_tool_calls=parallel_tool_calls,
             is_root=is_root,

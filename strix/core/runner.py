@@ -73,7 +73,13 @@ from strix.core.interception import (
 )
 from strix.core.pacing import ELAPSED_BUDGET_KEY, elapsed_budget_from
 from strix.core.paths import heartbeat_dir, run_dir_for, runtime_state_dir
-from strix.core.run_rules import RUN_RULES_KEY, RunRulesError, run_rules_from
+from strix.core.run_rules import (
+    BARRED_SKILLS_KEY,
+    RUN_RULES_KEY,
+    RunRulesError,
+    barred_skills_from,
+    run_rules_from,
+)
 from strix.core.sealed_state import read_snapshot
 from strix.core.sessions import open_agent_session, session_write_lock
 from strix.core.tiers import (
@@ -629,6 +635,7 @@ async def _run_scan(
     # with nothing started.
     env_child_tier = parse_child_tier(os.environ.get("STRIX_CHILD_MODEL_TIER"))
     run_rules = run_rules_from(scan_config)
+    barred_skills = barred_skills_from(scan_config)
 
     def report(phase: str) -> None:
         if status_sink is not None:
@@ -1028,6 +1035,7 @@ async def _run_scan(
             system_prompt_context=root_context,
             instructions_override=root_instructions,
             run_rules=run_rules,
+            barred_skills=barred_skills,
             supports_images=supports_images,
             finish_tool=root_finish_tool,
             report_tool=report_tool,
@@ -1059,6 +1067,7 @@ async def _run_scan(
             coverage_tools=coverage_tools,
             tier_runs=tier_runs,
             run_rules=run_rules,
+            barred_skills=barred_skills,
         )
 
         async def spawn_child_agent(**kwargs: Any) -> dict[str, Any]:
@@ -1115,6 +1124,7 @@ async def _run_scan(
             FINISH_PRECHECK_KEY: finish_precheck,
             STOP_DESCENDANTS_ONLY_KEY: stop_descendants_only,
             RUN_RULES_KEY: run_rules,
+            BARRED_SKILLS_KEY: barred_skills,
         }
 
         root_session = open_agent_session(root_id, agents_db)
@@ -1934,11 +1944,13 @@ async def run_recon_scan(
     destructive or state-changing decision about a session a genuinely concurrent attempt might
     still own is never made on timing alone.
 
-    Unlike :func:`run_strix_scan`, it refuses a ``scan_config`` without ``run_rules``: a Recon run
-    always has signed rules, so one that names none has lost them.
+    Unlike :func:`run_strix_scan`, it refuses a ``scan_config`` without ``run_rules`` or
+    ``barred_skills``: a Recon run always has both, so one that names neither has lost them.
     """
     if run_rules_from(scan_config) is None:
         raise RunRulesError("Recon named no signed rules for this run, so no agent was started.")
+    if barred_skills_from(scan_config) is None:
+        raise RunRulesError("Recon named no barred skills for this run, so no agent was started.")
     return await _run_scan(
         scan_config=scan_config,
         scan_id=scan_id,

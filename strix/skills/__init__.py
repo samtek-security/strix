@@ -220,9 +220,29 @@ def _read_skill_metadata(file_path: Path) -> dict[str, str]:
     return metadata
 
 
-def get_available_skills() -> dict[str, list[dict[str, str]]]:
+def barred_by(skill_name: str, barred: Mapping[str, str] | None) -> str | None:
+    """The signed words that bar this skill, or None. ``barred`` maps a skill name to them, and the
+    match is by file, so every spelling of a name counts."""
+    if not barred:
+        return None
+    files = set(_candidate_skill_files(skill_name))
+    return next(
+        (
+            words
+            for name, words in barred.items()
+            if files.intersection(_candidate_skill_files(name))
+        ),
+        None,
+    )
+
+
+def get_available_skills(
+    barred: Mapping[str, str] | None = None,
+) -> dict[str, list[dict[str, str]]]:
     grouped: dict[str, list[dict[str, str]]] = {}
     for category, name in _iter_user_skill_files():
+        if barred_by(f"{category}/{name}", barred):
+            continue
         file_path = _qualified_skill_file_for_name(f"{category}/{name}")
         if file_path is None:
             logger.warning(
@@ -237,7 +257,9 @@ def get_available_skills() -> dict[str, list[dict[str, str]]]:
     return grouped
 
 
-def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str | None:
+def validate_requested_skills(
+    skill_list: list[str], max_skills: int = 5, barred: Mapping[str, str] | None = None
+) -> str | None:
     """Validate a list of user-passed skill names.
 
     Returns ``None`` on success, or a model-readable error message
@@ -250,7 +272,13 @@ def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str
         )
     if not skill_list:
         return None
-    available = get_all_skill_names()
+    for name in skill_list:
+        if words := barred_by(name, barred):
+            return (
+                f"The skill {name!r} is not available: the signed rules of this run "
+                f"exclude {words}."
+            )
+    available = {name for name in get_all_skill_names() if not barred_by(name, barred)}
     available_keys = _get_all_skill_keys()
     invalid = sorted({s for s in skill_list if s not in available and s not in available_keys})
     if invalid:
@@ -259,7 +287,7 @@ def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str
     if ambiguous:
         return (
             f"Ambiguous skill name(s): {ambiguous}. Use category-qualified names from: "
-            f"{sorted(available_keys)}"
+            f"{sorted(k for k in available_keys if not barred_by(k, barred))}"
         )
     return None
 
