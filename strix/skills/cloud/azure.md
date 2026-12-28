@@ -2,8 +2,11 @@
 name: azure
 description: Microsoft Azure and Entra security testing covering RBAC, Privileged Identity Management, Conditional Access, service principals, managed identities, Storage SAS, Key Vault, workload escalation, and cross-plane privilege paths
 ---
+<!-- Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE. -->
 
 # Azure and Microsoft Entra Security
+
+The `az` command line tool isn't in the sandbox: read the commands, don't run them.
 
 Azure security spans two related but distinct control planes:
 
@@ -242,20 +245,9 @@ For each finding, include:
 
 ## Tooling
 
-### Azure CLI and Microsoft Graph
+### Azure CLI and Microsoft Graph (to read: `az` is not in the sandbox)
 
 Use the official Azure CLI for resource context and `az rest` for reviewed ARM/Graph queries not exposed cleanly by a command group. Record CLI/API versions and requested permissions. Broad directory inventory often requires Microsoft Graph application permissions and admin consent; absence of results under a weak token is not proof that objects do not exist.
-
-### Prowler (Conditional)
-
-[Prowler](https://github.com/prowler-cloud/prowler) provides maintained Azure configuration/compliance checks. Install a reviewed pinned release in an isolated environment:
-
-```bash
-python -m pip install 'prowler==<reviewed-version>'
-prowler azure --az-cli-auth --subscription-ids <subscription-id>
-```
-
-Other documented modes include service-principal, browser, and managed-identity authentication. Use a dedicated read-only audit principal with only the documented tenant/subscription permissions. Scope subscription IDs explicitly, protect reports as sensitive asset/identity inventories, account for API volume/throttling, and do not enable cloud upload for assessment data unless approved. Prowler findings are configuration leads; trace effective principal/action/resource paths before treating them as exploitable.
 
 ## Summary
 

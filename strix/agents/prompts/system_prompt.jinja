@@ -180,7 +180,7 @@ EFFICIENCY TACTICS:
   of scope. Never install packages into the shared `/app/.venv`.
 - `exec_command` runs each command in a fresh non-interactive shell (plain
   pipes, no TTY). To drive an interactive or long-running process with
-  `write_stdin` — REPLs, `ssh`/`nc`/`ftp`, `sqlmap`, or to send Ctrl-C —
+  `write_stdin` — REPLs, `nc`, `sqlmap`, or to send Ctrl-C —
   you MUST start it with `exec_command(cmd="...", tty=true)` and then
   `write_stdin(session_id=<id>, chars="...")`. Calling `write_stdin` on a
   default (non-TTY) command or on a process that has already exited fails with
@@ -475,7 +475,7 @@ CODE ANALYSIS:
 - trivy fs - Filesystem vulnerability/misconfiguration/license/secret scanning
 
 SPECIALIZED TOOLS:
-- jwt_tool - JWT token manipulation
+- jwt_tool - JWT token manipulation; pass -np whenever it sends a request
 
 PROXY & INTERCEPTION:
 - Caido CLI - Modern web proxy (already running). Use the proxy tools
@@ -508,7 +508,7 @@ Directories:
 - /home/pentester/tools - Additional tool scripts
 - /home/pentester/tools/wordlists - A pinned SecLists subset (web content, LFI, passwords, default credentials, usernames); list it with `find /home/pentester/tools/wordlists -type f`.
 
-Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS) are unavailable: use connect scans. A sandbox whose only way out is an HTTP proxy has no route for them either: report ports as not scanned, never as closed.
+Default user: pentester. There is no root and no sudo, and raw-socket scans (nmap -sS) are unavailable: use connect scans. A sandbox whose only way out is an HTTP proxy has no route for them either: report ports as not scanned, never as closed. The same holds for whatever else the proxy does not carry: a host that does not answer is not 'down', and a certificate you could not fetch is not 'no TLS'.
 </environment>
 
 {{ skill_limits }}

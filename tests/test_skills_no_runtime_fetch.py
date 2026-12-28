@@ -28,32 +28,8 @@ FETCH = re.compile(
 # instruction fails, and the counts must match exactly, so a rewritten site fails until its
 # entry is removed.
 PREDATING = [
-    # git clone https://github.com/andresriancho/enumerate-iam && cd enumerate-iam
-    ("skills/cloud/aws.md", "0ca1fe99c3bfca9e"),
-    # env -u UV_PROJECT uv --directory / pip install --python /app/.venv/bin/python --target "$P
-    ("skills/cloud/aws.md", "6c6649103356e45d"),
-    # pipx install cloudsplaining
-    ("skills/cloud/aws.md", "541dd60942042913"),
-    # python -m pip install 'prowler==<reviewed-version>'
-    ("skills/cloud/azure.md", "fb2444c5348d1456"),
     # - **pip-audit** (PyPA) — dependency CVE scanner for known-vuln Django/DRF/simplejwt versio
     ("skills/frameworks/django.md", "63bc3d1672bc2ee1"),
-    # **None of the AD tools below ship in the sandbox by default** (the image is Kali-rolling b
-    ("skills/technologies/active_directory.md", "4827099dd820a093"),
-    # pipx install impacket
-    ("skills/technologies/active_directory.md", "e87b422631f320c2"),
-    # pipx install netexec            # nxc — CME successor: ldap/smb/winrm enum, roasting, bloo
-    ("skills/technologies/active_directory.md", "b3120d40fa4bb8a0"),
-    # pipx install certipy-ad         # AD CS enum + ESC1-ESC17 abuse, shadow credentials
-    ("skills/technologies/active_directory.md", "3a9788328ff879cf"),
-    # pipx install bloodhound-ce      # bloodhound-ce-python collector (BloodHound CE ingestor)
-    ("skills/technologies/active_directory.md", "1f92c53ecdb2435e"),
-    # pipx install coercer            # multi-protocol coercion (MS-EFSR/RPRN/DFSNM/FSRVP)
-    ("skills/technologies/active_directory.md", "1dc1851054b87463"),
-    # pipx install bloodyAD           # DACL / LDAP object edits over LDAP
-    ("skills/technologies/active_directory.md", "3a7a87b01d06a65d"),
-    # pipx install ldapdomaindump     # LDAP dumper (bloodhound.py author)
-    ("skills/technologies/active_directory.md", "c2cc1bdc1604f25d"),
     # - **[Promptfoo](https://github.com/promptfoo/promptfoo)** — use for repeatable model/appli
     ("skills/technologies/llm_applications.md", "389ecf8b222b9009"),
     # - **[MCP Inspector](https://github.com/modelcontextprotocol/inspector)** — use for LLM01/L

@@ -154,7 +154,8 @@ JWT/OIDC failures often enable token forgery, token confusion, cross-service acc
 
 ## Tooling
 
-- `jwt_tool -t <url> -rh "Authorization: Bearer <token>" -M at` runs the
+- Pass `-np` whenever `jwt_tool` sends a request: without it the tool uses a proxy of its own and reaches nothing.
+- `jwt_tool -np -t <url> -rh "Authorization: Bearer <token>" -M at` runs the
   full attack matrix (alg=none, RS→HS confusion, kid injection, claim
   edits) and reports which mutations the server still accepts.
 - `jwt_tool <token> -C -d <wordlist>` brute-forces HMAC secrets when an

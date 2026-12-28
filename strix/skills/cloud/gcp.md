@@ -6,6 +6,8 @@ description: GCP cloud security testing covering IAM misconfigurations, public s
 
 # Google Cloud Platform (GCP)
 
+The `gcloud` and `gsutil` command line tools aren't in the sandbox: read the commands, don't run them.
+
 GCP misconfigurations expose project data, service account keys, and lateral movement paths across Compute, Cloud Storage, Cloud Functions, and GKE. This skill covers direct GCP API testing and post-compromise enumeration from VMs/containers. For SSRF-mediated metadata access, combine with the `ssrf` skill.
 
 ## Attack Surface

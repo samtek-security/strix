@@ -51,10 +51,6 @@ Do not assume the approved application inventory contains every agent, model end
 Baseline local discovery from the host before interpreting network or SSO signals:
 
 ```bash
-# macOS
-lsof -nP -iTCP -sTCP:LISTEN
-ps -axo pid,ppid,user,command
-
 # Linux
 ss -lntp
 ps -eo pid,ppid,user,args
