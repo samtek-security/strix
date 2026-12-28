@@ -663,8 +663,15 @@ async def test_the_refusal_does_not_say_that_nothing_names_a_checked_page() -> N
     assert "no coverage entry, finding or queued candidate about their input" in held["error"]
 
 
-def test_a_resolved_candidate_takes_the_weakness_its_report_names(state: ReportState) -> None:
-    state.vulnerability_reports.append({"id": "vuln-0001", "cwe": "CWE-639"})
-    item: dict[str, Any] = {"report_id": "vuln-0001", "class_key": None}
-    exploitation._attribute(item)
-    assert item["cwe"] == "CWE-639"
+def test_a_resolved_candidate_always_shows_its_reports_current_weakness(
+    state: ReportState, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    exploitation.hydrate_queue_from_disk(tmp_path)
+    state.vulnerability_reports.append({"id": "vuln-0007", "cwe": "CWE-639"})
+    # A duplicate, a resume of an older queue or a later revision leaves it without that weakness.
+    item = {"id": "q-0007", "title": "W", "endpoint": "/orders", "report_id": "vuln-0007"}
+    monkeypatch.setitem(exploitation._queue, "q-0007", item)
+    assert [c["cwe"] for c in exploitation.queued_candidates()] == ["CWE-639"]
+    state.vulnerability_reports[-1]["cwe"] = "CWE-89"
+    exploitation._persist()
+    assert exploitation._queue["q-0007"]["cwe"] == "CWE-89"
