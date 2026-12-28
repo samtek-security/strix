@@ -344,6 +344,7 @@ def _settle_input_pages(
     inner: dict[str, Any], fetched: dict[str, Any] | None
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Why the root may not finish yet, if so, and otherwise what the report says of these pages."""
+    from strix.report import input_pages
     from strix.report.input_pages import (
         describe_page,
         list_note,
@@ -368,12 +369,15 @@ def _settle_input_pages(
         return None, record
 
     lists, fetched = merge_lists(lists, fetched, resumed=inner.get("resumed") is True)
-    untested = pages_without_result(
-        fetched,
-        assessed_entries(),
-        report_state.get_existing_vulnerabilities(),
-        queued_candidates(),
-    )
+    results = (assessed_entries(), report_state.get_existing_vulnerabilities(), queued_candidates())
+    about_input = [
+        [item for item in found if not input_pages.only_about_access(item)] for found in results
+    ]
+    untested = pages_without_result(fetched, *about_input)
+    # Pages that do have a result, one that only says who may reach them.
+    access_only = {describe_page(page) for page in untested} - {
+        describe_page(page) for page in pages_without_result(fetched, *results)
+    }
     # A result without a host needs no second test where only one listed host has the route.
     open_pages = [p for p in untested if not p.get("excluded") and p.get("unnamed") != "likely"]
     progress = early_in_scan(inner)
@@ -384,7 +388,12 @@ def _settle_input_pages(
             "untested": with_reasons(untested, *_why_untested(inner, holds + 1)),
         }
         report_state.save_run_data()
-        named = [describe_page(page) for page in open_pages[:_INPUT_PAGES_NAMED]]
+        checked = sum(describe_page(page) in access_only for page in open_pages)
+        named = [
+            describe_page(page)
+            + (" (only the access was checked)" if describe_page(page) in access_only else "")
+            for page in open_pages[:_INPUT_PAGES_NAMED]
+        ]
         return {
             "success": False,
             "scan_completed": False,
@@ -396,6 +405,13 @@ def _settle_input_pages(
                 f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
                 "still open is reported as having no result. If one of them was tested and only "
                 "its host was left out, record the result again with the full address."
+                + (
+                    f" On {checked} of them only the access was checked: an input test is missing. "
+                    "A page with nothing to test is settled by recording that, with risk_area "
+                    "about its input and the reason in evidence."
+                    if checked
+                    else ""
+                )
             ),
             "untested_pages": named,
             "untested_pages_not_shown": len(open_pages) - len(named),
