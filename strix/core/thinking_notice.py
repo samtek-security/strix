@@ -40,7 +40,9 @@ class ThinkingWatch:
         self._thought: set[str] = set()
         self._without: dict[tuple[str, str], int] = {}
 
-    def see(self, *, agent_id: str, model: str, effort: str | None, response: Any) -> dict[str, Any] | None:
+    def see(
+        self, *, agent_id: str, model: str, effort: str | None, response: Any
+    ) -> dict[str, Any] | None:
         """Log one line for this reply, and return the finding the first time the run has one."""
         usage = response.usage
         details = getattr(usage, "output_tokens_details", None)
