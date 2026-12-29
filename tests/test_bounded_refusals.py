@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from agents.tool import FunctionTool
 from agents.tool_context import ToolContext
 
 from strix.agents import factory
@@ -330,3 +331,39 @@ async def test_the_third_new_agent_is_let_through() -> None:
     said = [json.loads(await create_agent.on_invoke_tool(ctx, arguments)) for _ in range(4)]
 
     assert [answer["success"] for answer in said] == [False, False, True, True]
+
+
+@pytest.mark.usefixtures("run_state")
+async def test_the_wrapped_finish_answers_for_every_agent() -> None:
+    exploitation._queue["q-0001"] = _seen_item("sibling", kept=True)
+
+    async def finished(_ctx: Any, _raw: str) -> str:
+        return json.dumps({"success": True})
+
+    tool = factory._with_filing_hold(
+        FunctionTool(
+            name="finish_scan",
+            description="",
+            params_json_schema={},
+            on_invoke_tool=finished,
+        )
+    )
+    answer = json.loads(
+        await tool.on_invoke_tool(SimpleNamespace(context={"agent_id": "root"}), "")
+    )
+
+    assert answer["kept_as_leads"] == ["q-0001"]
+
+
+@pytest.mark.usefixtures("run_state")
+def test_the_third_request_elsewhere_goes_through() -> None:
+    exploitation._queue["q-0001"] = _seen_item("child")
+    exploitation._queue["q-0001"]["endpoint"] = "/record/2"
+    for _ in range(4):
+        exploitation.note_turn("child")
+    ctx = SimpleNamespace(context={"agent_id": "child"})
+    elsewhere = json.dumps({"cmd": "curl https://app.example/other"})
+
+    said = [factory._filing_hold("exec_command", ctx, elsewhere) for _ in range(4)]
+
+    assert [refusal is None for refusal in said] == [False, False, True, True]
