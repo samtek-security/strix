@@ -342,3 +342,27 @@ async def test_the_hold_ends_only_at_the_wind_down_and_never_stops_a_validator(
 
     monkeypatch.setattr("strix.core.pacing.scan_progress", lambda _inner: {"spend": 0.5})
     assert not (await _queue("child"))["success"]
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+@pytest.mark.asyncio
+async def test_each_write_failing_alone_is_answered_as_the_disk_stands(
+    run: Path, monkeypatch: pytest.MonkeyPatch, failing: int
+) -> None:
+    persist, writes = ex._persist, []
+
+    def flaky() -> bool:
+        writes.append(1)
+        return False if len(writes) == failing else persist()
+
+    monkeypatch.setattr(ex, "_persist", flaky)
+    said = await _queue("child", seen_exchange_id=_RECORDED)
+
+    path = run / "exploitation_queue.json"
+    stored = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    # Success only when the second write put the item and its mark on disk.
+    assert said["success"] == (failing == 1)
+    assert stored.get(said["item_id"], {}).get("seen", {}).get("exchange_id", "") == (
+        _RECORDED if failing == 1 else ""
+    )
+    assert ex.unfiled_seen("child") == [said["item_id"]]
