@@ -29,8 +29,16 @@ class _Reads:
 
 
 class _Older:
-    async def observe(self, *, item_id: str, proof_id: str, render_route: str, session: Any, bundles: Any,
-                      form: Any = None) -> Any:
+    async def observe(
+        self,
+        *,
+        item_id: str,
+        proof_id: str,
+        render_route: str,
+        session: Any,
+        bundles: Any,
+        form: Any = None,
+    ) -> Any:
         raise AssertionError("a host that cannot read another page is not asked")
 
 
@@ -38,19 +46,40 @@ class _Older:
 def _queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     ex.hydrate_queue_from_disk(tmp_path)
-    ex._queue["q-1"] = {"id": "q-1", "status": "queued", "endpoint": "POST /comments",
-                        "browser_proof": {"proof_id": "p-1", "outcome": "prepared"}}
+    ex._queue["q-1"] = {
+        "id": "q-1",
+        "status": "queued",
+        "endpoint": "POST /comments",
+        "browser_proof": {"proof_id": "p-1", "outcome": "prepared"},
+    }
     yield
     ex._queue.clear()
 
 
 def _observe(host: Any, page: str = "/posts/5") -> dict[str, Any]:
     tool = bp.observe_browser_xss_proof
-    context = ToolContext(context={bp.BROWSER_XSS_PROOF_KEY: host, "caido_client": SimpleNamespace()},
-                          tool_name=tool.name, tool_call_id="c", tool_arguments="{}")
-    return json.loads(asyncio.run(tool.on_invoke_tool(context, json.dumps({
-        "item_id": "q-1", "proof_id": "p-1", "render_route": "/comments",
-        "form_fields": [["text", "x"]], "form_page": page}))))
+    context = ToolContext(
+        context={bp.BROWSER_XSS_PROOF_KEY: host, "caido_client": SimpleNamespace()},
+        tool_name=tool.name,
+        tool_call_id="c",
+        tool_arguments="{}",
+    )
+    return json.loads(
+        asyncio.run(
+            tool.on_invoke_tool(
+                context,
+                json.dumps(
+                    {
+                        "item_id": "q-1",
+                        "proof_id": "p-1",
+                        "render_route": "/comments",
+                        "form_fields": [["text", "x"]],
+                        "form_page": page,
+                    }
+                ),
+            )
+        )
+    )
 
 
 def test_the_forms_page_reaches_the_host() -> None:
@@ -77,7 +106,9 @@ class _Proves:
     async def observe(self, *, form: Any = None, form_page: str | None = None, **_: Any) -> Any:
         return SimpleNamespace(
             render_capture_id="doc-1",
-            observation=SimpleNamespace(outcome="proved", reason=None, beacon_capture_id="beacon-1"),
+            observation=SimpleNamespace(
+                outcome="proved", reason=None, beacon_capture_id="beacon-1"
+            ),
         )
 
 
