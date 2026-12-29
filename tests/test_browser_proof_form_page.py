@@ -44,13 +44,13 @@ def _queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ex._queue.clear()
 
 
-def _observe(host: Any) -> dict[str, Any]:
+def _observe(host: Any, page: str = "/posts/5") -> dict[str, Any]:
     tool = bp.observe_browser_xss_proof
     context = ToolContext(context={bp.BROWSER_XSS_PROOF_KEY: host, "caido_client": SimpleNamespace()},
                           tool_name=tool.name, tool_call_id="c", tool_arguments="{}")
     return json.loads(asyncio.run(tool.on_invoke_tool(context, json.dumps({
         "item_id": "q-1", "proof_id": "p-1", "render_route": "/comments",
-        "form_fields": [["text", "x"]], "form_page": "/posts/5"}))))
+        "form_fields": [["text", "x"]], "form_page": page}))))
 
 
 def test_the_forms_page_reaches_the_host() -> None:
@@ -63,3 +63,26 @@ def test_a_host_that_cannot_read_another_page_is_not_asked() -> None:
     answer = _observe(_Older())
     assert not answer["success"]
     assert "cannot read a form from another page" in answer["error"]
+
+
+def test_an_over_long_page_address_leaves_the_proof_prepared() -> None:
+    host = _Reads()
+    answer = _observe(host, "/" + "a" * bp._MAX_ROUTE)
+    assert not answer["success"]
+    assert not host.asked
+    assert ex._queue["q-1"]["browser_proof"]["outcome"] == "prepared"
+
+
+class _Proves:
+    async def observe(self, *, form: Any = None, form_page: str | None = None, **_: Any) -> Any:
+        return SimpleNamespace(
+            render_capture_id="doc-1",
+            observation=SimpleNamespace(outcome="proved", reason=None, beacon_capture_id="beacon-1"),
+        )
+
+
+def test_the_record_and_its_summary_say_which_page_served_the_form() -> None:
+    assert _observe(_Proves())["outcome"] == "proved"
+    item = ex._queue["q-1"]
+    assert item["browser_proof"]["form_page"] == "/posts/5"
+    assert "the form as served by the page '/posts/5'" in bp.browser_proof_summary(item)
