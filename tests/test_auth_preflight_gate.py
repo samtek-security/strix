@@ -799,16 +799,22 @@ def test_visible_password_outside_form_refuses_login() -> None:
     assert result["authenticated"] is False
 
 
+def _node(script: str) -> str:
+    """What ``node`` prints for ``script``. A node that cannot run fails with its own message."""
+    node = shutil.which("node")
+    assert node is not None, "no node on PATH"
+    result = subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)  # noqa: S603 - fixed test script
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
 def test_formless_visible_password_is_a_sign_in_screen() -> None:
     script = (
         "global.document = {querySelectorAll: () => [{form: null, getClientRects: () => [1]}]};"
         'global.getComputedStyle = () => ({visibility: "visible"});'
         "console.log(" + ap._LOGIN_FORM_JS + ");"
     )
-    node = shutil.which("node")
-    assert node is not None
-    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)  # noqa: S603 - fixed test script
-    assert result.stdout.strip() == "true"
+    assert _node(script) == "true"
 
 
 def test_protected_probe_refuses_different_path_redirect() -> None:
@@ -962,10 +968,7 @@ def test_hidden_new_password_does_not_hide_visible_password() -> None:
         'global.getComputedStyle = () => ({visibility: "visible"});'
         "console.log(" + ap._LOGIN_FORM_JS + ");"
     )
-    node = shutil.which("node")
-    assert node is not None
-    result = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)  # noqa: S603 - fixed test script
-    assert result.stdout.strip() == "true"
+    assert _node(script) == "true"
 
 
 @pytest.mark.parametrize("mechanism", ["javascript", "meta-refresh"])
