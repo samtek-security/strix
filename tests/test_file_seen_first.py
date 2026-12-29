@@ -46,6 +46,8 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         return ("b" * 64, None, False) if request_id == _BROKEN else (None, None, None)
 
     monkeypatch.setattr(ex, "_fetch_capture_integrity", capture)
+    # What holds is tested here; how often one reason may hold, in test_bounded_refusals.py.
+    monkeypatch.setattr("strix.core.holds.may_hold", lambda _reason: True)
     ex.hydrate_queue_from_disk(tmp_path)
     set_global_report_state(ReportState("file-seen-first"))
     yield tmp_path

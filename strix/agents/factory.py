@@ -725,23 +725,37 @@ def _filing_hold(tool_name: str, ctx: Any, raw_input: str) -> str | None:
     return test_refusal(ctx, sent) if _sends_requests(sent) else None
 
 
-_FILING_TOOLS = ("queue_finding", "promote_finding", "create_vulnerability_report")
+_FILING_TOOLS = (
+    "queue_finding",
+    "promote_finding",
+    "create_vulnerability_report",
+    "create_agent",
+    "agent_finish",
+    "finish_scan",
+)
 
 
 def _name_unfiled(ctx: Any, result: Any) -> Any:
-    """A filing tool's answer, naming what still holds the caller. Every other field passes as is."""
-    from strix.tools.exploitation.tool import unfiled_seen  # noqa: PLC0415
+    """A filing tool's answer, naming what still holds the caller and what was kept as a lead
+    instead. Every other field passes as is."""
+    from strix.tools.exploitation.tool import kept_unfiled, unfiled_seen  # noqa: PLC0415
 
     inner = getattr(ctx, "context", None)
     agent_id = inner.get("agent_id") if isinstance(inner, dict) else None
-    held = unfiled_seen(agent_id) if isinstance(agent_id, str) else []
-    if not held:
+    if not isinstance(agent_id, str):
+        return result
+    kept = kept_unfiled(agent_id)
+    held = [item for item in unfiled_seen(agent_id) if item not in kept]
+    if not held and not kept:
         return result
     try:
         answer = json.loads(result)
     except (json.JSONDecodeError, TypeError):
         return result
-    return json.dumps({**answer, "unfiled_seen": held}) if isinstance(answer, dict) else result
+    if not isinstance(answer, dict):
+        return result
+    named = {"unfiled_seen": held, "kept_as_leads": kept}
+    return json.dumps({**answer, **{key: ids for key, ids in named.items() if ids}})
 
 
 def _with_filing_hold(tool: FunctionTool) -> FunctionTool:
