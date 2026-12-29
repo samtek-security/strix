@@ -803,7 +803,9 @@ def _node(script: str) -> str:
     """What ``node`` prints for ``script``. A node that cannot run fails with its own message."""
     node = shutil.which("node")
     assert node is not None, "no node on PATH"
-    result = subprocess.run([node, "-e", script], check=False, capture_output=True, text=True)  # noqa: S603 - fixed test script
+    result = subprocess.run(  # noqa: S603 - fixed test script
+        [node, "-e", script], check=False, capture_output=True, text=True, timeout=60
+    )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
