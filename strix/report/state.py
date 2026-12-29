@@ -16,6 +16,7 @@ from uuid import uuid4
 from strix.config import codex
 from strix.config.loader import load_settings
 from strix.core.paths import run_dir_for, runtime_state_dir
+from strix.core.thinking_notice import THINKING_KEY, WATCH_KEY, see_reply
 from strix.report.coverage import write_coverage
 from strix.report.pricing import resolve_litellm_model
 from strix.report.sarif import write_sarif
@@ -1276,6 +1277,17 @@ class ReportState:
 
         self._sync_llm_usage_record()
         self._save_artifacts()
+
+    @_one_writer
+    def record_thinking(self, **reply: Any) -> dict[str, Any] | None:
+        """Count a model reply for the thinking watch. Returns the run's finding the one time it is
+        made, saved before anything says it, so an interrupted run does not say it twice."""
+        found = see_reply(self.run_record.setdefault(WATCH_KEY, {}), **reply)
+        if found is None or THINKING_KEY in self.run_record:
+            return None
+        self.run_record[THINKING_KEY] = found
+        self.save_run_data()
+        return found
 
     @_one_writer
     def record_audit_failure(self) -> None:

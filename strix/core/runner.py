@@ -933,6 +933,7 @@ async def _run_scan(
 
         hooks = ReportUsageHooks(
             model=resolved_model,
+            reasoning_effort=settings.llm.reasoning_effort,
             max_budget_usd=max_budget_usd,
             max_turns=max_turns,
             interactive=interactive,
