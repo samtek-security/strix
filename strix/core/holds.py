@@ -1,3 +1,4 @@
+# Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
 """The one place that limits the refusals for work left open.
 
 The kinds are a seen effect not filed, a planned class not started and a page with no result.
