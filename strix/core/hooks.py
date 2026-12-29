@@ -484,6 +484,10 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         agent: Agent[dict[str, Any]],
         response: ModelResponse,
     ) -> None:
+        from strix.tools.exploitation.tool import note_turn  # noqa: PLC0415
+
+        if isinstance(context.context, dict) and isinstance(context.context.get("agent_id"), str):
+            note_turn(context.context["agent_id"])
         report_state = get_global_report_state()
         if report_state is None:
             return

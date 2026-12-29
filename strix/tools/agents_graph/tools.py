@@ -41,6 +41,12 @@ _CLASS_KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 VALIDATES_TAG = "validates"
 
 
+def _filing_refusal(ctx: RunContextWrapper, action: str, agent_id: Any) -> str | None:
+    from strix.tools.exploitation.tool import filing_refusal  # noqa: PLC0415
+
+    return filing_refusal(ctx, action, agent_id) if isinstance(agent_id, str) else None
+
+
 def _queued_candidate(item_id: str) -> dict[str, Any] | None:
     from strix.tools.exploitation import tool as exploitation  # noqa: PLC0415
 
@@ -758,7 +764,7 @@ async def _continuation(
 
 
 @function_tool(timeout=120)
-async def create_agent(  # noqa: PLR0911, PLR0917
+async def create_agent(  # noqa: PLR0911, PLR0912, PLR0917
     ctx: RunContextWrapper,
     name: str,
     task: str,
@@ -879,6 +885,13 @@ async def create_agent(  # noqa: PLR0911, PLR0917
         )
 
     candidate = (validates or "").strip()
+    # An agent started to validate a candidate is how it gets filed, so only that one is allowed.
+    if not candidate and (refusal := _filing_refusal(ctx, "start an agent", inner.get("agent_id"))):
+        return json.dumps(
+            {"success": False, "error": refusal, "agent_id": None},
+            ensure_ascii=False,
+            default=str,
+        )
     if candidate:
         item = _queued_candidate(candidate)
         if item is None:
@@ -1059,6 +1072,13 @@ async def agent_finish(
                     f"{coordinator.root_finish_tool} instead"
                 ),
             },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    if refusal := _filing_refusal(ctx, "finish", me):
+        return json.dumps(
+            {"success": False, "agent_completed": False, "error": refusal},
             ensure_ascii=False,
             default=str,
         )

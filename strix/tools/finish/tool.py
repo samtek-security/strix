@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
+from strix.core.holds import HOLD_LIMIT, may_hold
 from strix.core.hooks import ROOT_WIND_DOWN_FRACTION
 from strix.core.pacing import describe, early_in_scan, scan_progress
 from strix.report.input_pages import RUN_RECORD_KEY, input_page_limitations
@@ -288,7 +289,7 @@ def _early_finish_refusal(inner: dict[str, Any]) -> dict[str, Any] | None:
     report_state = get_global_report_state()
     reports = report_state.get_existing_vulnerabilities() if report_state is not None else []
     skipped = open_class_skips(assessed_entries(), reports, _UNSTARTED_SKIPS)
-    if not skipped:
+    if not skipped or not may_hold("unstarted_classes", work=",".join(sorted(skipped))):
         return None
     return {
         "success": False,
@@ -307,8 +308,7 @@ def _early_finish_refusal(inner: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-#: How often a run is held for pages without a result, and how many it is told of at a time.
-_INPUT_PAGE_HOLDS = 2
+#: How many pages without a result a held run is told of at a time.
 _INPUT_PAGES_NAMED = 20
 
 
@@ -441,7 +441,7 @@ def _settle_input_pages(
     # A result without a host needs no second test where only one listed host has the route.
     open_pages = [p for p in untested if not p.get("excluded") and p.get("unnamed") != "likely"]
     progress = early_in_scan(inner)
-    if open_pages and progress is not None and holds < _INPUT_PAGE_HOLDS:
+    if open_pages and progress is not None and may_hold("input_pages", already=holds):
         report_state.run_record[RUN_RECORD_KEY] = {
             "holds": holds + 1,
             "lists": lists,
@@ -468,7 +468,7 @@ def _settle_input_pages(
                 + ", and the scan "
                 f"has used only {describe(progress)}. Give each to an agent, or call "
                 "record_coverage with its full address in surface and why it was not tested in "
-                f"evidence. After {_INPUT_PAGE_HOLDS} refusals the scan may finish, and what is "
+                f"evidence. After {HOLD_LIMIT} refusals the scan may finish, and what is "
                 "still open is reported as having no result. If one of them was tested and only "
                 "its host was left out, record the result again with the full address."
                 + (
@@ -496,6 +496,11 @@ async def _open_work(
     ctx: RunContextWrapper, inner: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """The refusal over classes or pages still open, if any, and the record of the pages."""
+    from strix.tools.exploitation.tool import filing_refusal
+
+    # Every agent's: the scan's end is the last chance to file what any of them saw.
+    if unfiled := filing_refusal(ctx, "finish the scan", None):
+        return {"success": False, "error": unfiled}, {}
     if (early := _early_finish_refusal(inner)) is not None:
         return early, {}
     return await asyncio.to_thread(_settle_input_pages, inner, await _fetched_input_pages(ctx))

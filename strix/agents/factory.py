@@ -681,6 +681,122 @@ def _annotate_running_non_tty(parsed: dict[str, Any], result: Any) -> Any:
     return f"{result[: header.end()]}{notice}\n{result[header.end() :]}"
 
 
+_HTTP_CLIENTS = frozenset(
+    [
+        "curl",
+        "wget",
+        "httpx",
+        "http",
+        "https",
+        "nc",
+        "ncat",
+        "sqlmap",
+        "ffuf",
+        "nmap",
+        "nikto",
+        "websocat",
+        "agent-browser",
+        "recon-browser",
+    ]
+)
+_INTERPRETERS = frozenset(["python", "python3", "node", "bash", "sh", "ruby", "perl"])
+_PREFIXES = frozenset(["sudo", "env", "timeout", "nohup", "time", "xargs", "stdbuf"])
+
+
+def _sends_requests(command: str) -> bool:
+    """Whether a part of the command runs a client, or an interpreter given an address. A name or
+    an address another command only reads does not count; a script that hides its target passes."""
+    for part in re.split(r"[;|&\n]|\$\(|`", command):
+        words = part.split()
+        while words and (
+            words[0] in _PREFIXES or "=" in words[0] or words[0].lstrip("-").isdigit()
+        ):
+            words = words[1:]
+        if not words:
+            continue
+        program = words[0].rsplit("/", 1)[-1]
+        if program in _HTTP_CLIENTS or (program in _INTERPRETERS and "://" in part):
+            return True
+    return False
+
+
+def _filing_hold(tool_name: str, ctx: Any, raw_input: str) -> str | None:
+    """The refusal of a call that would test elsewhere while something seen is unfiled."""
+    from strix.tools.exploitation.tool import test_refusal  # noqa: PLC0415
+
+    try:
+        args = json.loads(raw_input)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(args, dict):
+        return None
+    if tool_name == "repeat_request":
+        # Where a recorded request goes is not read here, so the call has to say: a control
+        # carries the held place's own address.
+        changes = args.get("modifications")
+        url = changes.get("url") if isinstance(changes, dict) else None
+        return test_refusal(ctx, str(url or ""))
+    if tool_name == "websocket_probe":
+        return test_refusal(ctx, str(args.get("url") or ""))
+    sent = str(args.get("cmd") or args.get("chars") or "")
+    return test_refusal(ctx, sent) if _sends_requests(sent) else None
+
+
+_FILING_TOOLS = (
+    "queue_finding",
+    "promote_finding",
+    "create_vulnerability_report",
+    "create_agent",
+    "agent_finish",
+    "finish_scan",
+)
+
+
+def _name_unfiled(ctx: Any, result: Any, *, run_wide: bool = False) -> Any:
+    """A filing tool's answer, naming what still holds the caller and what was kept as a lead
+    instead. Every other field passes as is."""
+    from strix.tools.exploitation.tool import kept_unfiled, unfiled_seen  # noqa: PLC0415
+
+    inner = getattr(ctx, "context", None)
+    agent_id = inner.get("agent_id") if isinstance(inner, dict) else None
+    if not isinstance(agent_id, str):
+        return result
+    whose = None if run_wide else agent_id
+    kept = kept_unfiled(whose)
+    held = sorted(set(unfiled_seen(whose)) - set(kept))
+    if not held and not kept:
+        return result
+    try:
+        answer = json.loads(result)
+    except (json.JSONDecodeError, TypeError):
+        return result
+    if not isinstance(answer, dict):
+        return result
+    named = {"unfiled_seen": held, "kept_as_leads": kept}
+    return json.dumps({**answer, **{key: ids for key, ids in named.items() if ids}})
+
+
+def _with_filing_hold(tool: FunctionTool) -> FunctionTool:
+    if tool.name in _FILING_TOOLS:
+        filing = tool.on_invoke_tool
+
+        async def filed(ctx: Any, raw_input: str) -> Any:
+            answer = await filing(ctx, raw_input)
+            return _name_unfiled(ctx, answer, run_wide=tool.name == "finish_scan")
+
+        return dataclasses.replace(tool, on_invoke_tool=filed)
+    if tool.name not in ("repeat_request", "websocket_probe"):
+        return tool
+    invoke_tool = tool.on_invoke_tool
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        if refusal := _filing_hold(tool.name, ctx, raw_input):
+            return json.dumps({"success": False, "error": refusal})
+        return await invoke_tool(ctx, raw_input)
+
+    return dataclasses.replace(tool, on_invoke_tool=invoke)
+
+
 def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
     invoke_tool = tool.on_invoke_tool
     tool.description = f"{tool.description.rstrip()} {_EXEC_COMMAND_DESCRIPTION_NOTE}"
@@ -695,6 +811,8 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 parsed["shell"] = "bash"
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+        if refusal := _filing_hold("exec_command", ctx, raw_input):
+            return refusal
         try:
             result = await invoke_tool(ctx, raw_input)
         except ValidationError as exc:
@@ -727,6 +845,8 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
                 parsed["chars"] = _decode_chars_escape(parsed["chars"])
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+        if refusal := _filing_hold("write_stdin", ctx, raw_input):
+            return refusal
         try:
             return with_registration_reminder(await invoke_tool(ctx, raw_input))
         except ValidationError as exc:
@@ -1036,7 +1156,9 @@ def build_strix_agent(
     tools = [
         _with_function_tool_interception(
             _with_bounded_result(
-                _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+                _with_strictness(
+                    _with_coerced_arguments(_with_filing_hold(tool)), strict_tool_schemas
+                )
             )
         )
         if isinstance(tool, FunctionTool)
