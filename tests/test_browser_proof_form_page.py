@@ -148,3 +148,14 @@ def test_any_other_word_from_the_host_is_not_kept() -> None:
 
     assert _observe(_Leaks())["outcome"] == "proved"
     assert "form_compared" not in ex._queue["q-1"]["browser_proof"]
+
+
+def test_the_record_names_the_fields_that_were_really_sent() -> None:
+    class _Builds(_Proves):
+        async def observe(self, *, form: Any = None, form_page: str | None = None, **_: Any) -> Any:
+            result = await super().observe(form=form, form_page=form_page)
+            result.observation.form_sent = ("text", "csrf", "Submit")
+            return result
+
+    assert _observe(_Builds())["outcome"] == "proved"
+    assert ex._queue["q-1"]["browser_proof"]["render_form"] == ["text", "csrf", "Submit"]
