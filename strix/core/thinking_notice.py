@@ -10,8 +10,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from strix.config.models import _may_take_effort
-
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +38,9 @@ def see_reply(
 ) -> dict[str, Any] | None:
     """Log one line for this reply and count it into ``counted``. A finding comes back when this
     agent and model reach the number of replies; the caller keeps only the run's first."""
+    # Imported here: it pulls in the agents SDK, which importing strix.report must not.
+    from strix.config.models import _may_take_effort
+
     usage = response.usage
     details = getattr(usage, "output_tokens_details", None)
     thought_tokens = getattr(details, "reasoning_tokens", 0) or 0

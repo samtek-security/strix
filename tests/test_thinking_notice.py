@@ -8,8 +8,8 @@ import pytest
 from agents.usage import Usage
 from openai.types.responses.response_usage import OutputTokensDetails
 
+from strix.config import models
 from strix.core import hooks as hooks_module
-from strix.core import thinking_notice
 from strix.core.hooks import ReportUsageHooks
 from strix.core.thinking_notice import THINKING_KEY, reply_effort, see_reply
 from strix.report import state as state_module
@@ -21,7 +21,7 @@ MODEL = "gateway/some-alias"  # not in the registry, so it may think
 @pytest.fixture(autouse=True)
 def _registry(monkeypatch):
     monkeypatch.setattr(
-        thinking_notice, "_may_take_effort", lambda name: not name.startswith("cannot-")
+        models, "_may_take_effort", lambda name: not name.startswith("cannot-")
     )
 
 
