@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.tool_context import ToolContext
 
-from strix.agents.factory import _filing_hold
+from strix.agents.factory import _filing_hold, _with_filing_hold
 from strix.core.agents import AgentCoordinator
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.agents_graph.tools import agent_finish, create_agent
@@ -202,3 +202,13 @@ async def test_an_item_that_names_no_place_holds_no_request() -> None:
     ctx = ToolContext(context={"agent_id": "child"}, tool_name="exec_command", tool_call_id="c", tool_arguments="{}")
 
     assert _filing_hold("exec_command", ctx, json.dumps({"cmd": "curl /api/renewals"})) is None
+
+
+@pytest.mark.asyncio
+async def test_a_filing_answer_names_what_still_holds_the_agent() -> None:
+    queue = _with_filing_hold(ex.queue_finding)
+
+    said = await _call(queue, "child", title="Loan record", guard_evidence="seen", minimal_witness="GET /x", seen=True)
+
+    assert said["unfiled_seen"] == [said["item_id"]]
+    assert "unfiled_seen" not in await _call(queue, "sibling", title="t", guard_evidence="g", minimal_witness="m")

@@ -700,7 +700,33 @@ def _filing_hold(tool_name: str, ctx: Any, raw_input: str) -> str | None:
     return test_refusal(ctx, raw_input)
 
 
+_FILING_TOOLS = ("queue_finding", "promote_finding", "create_vulnerability_report")
+
+
+def _name_unfiled(ctx: Any, result: Any) -> Any:
+    """A filing tool's answer, naming what still holds the caller. Every other field passes as is."""
+    from strix.tools.exploitation.tool import unfiled_seen  # noqa: PLC0415
+
+    inner = getattr(ctx, "context", None)
+    agent_id = inner.get("agent_id") if isinstance(inner, dict) else None
+    held = unfiled_seen(agent_id) if isinstance(agent_id, str) else []
+    if not held:
+        return result
+    try:
+        answer = json.loads(result)
+    except (json.JSONDecodeError, TypeError):
+        return result
+    return json.dumps({**answer, "unfiled_seen": held}) if isinstance(answer, dict) else result
+
+
 def _with_filing_hold(tool: FunctionTool) -> FunctionTool:
+    if tool.name in _FILING_TOOLS:
+        filing = tool.on_invoke_tool
+
+        async def filed(ctx: Any, raw_input: str) -> Any:
+            return _name_unfiled(ctx, await filing(ctx, raw_input))
+
+        return dataclasses.replace(tool, on_invoke_tool=filed)
     if tool.name not in ("repeat_request", "websocket_probe"):
         return tool
     invoke_tool = tool.on_invoke_tool
