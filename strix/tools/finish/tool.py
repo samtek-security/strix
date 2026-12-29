@@ -496,6 +496,11 @@ async def _open_work(
     ctx: RunContextWrapper, inner: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """The refusal over classes or pages still open, if any, and the record of the pages."""
+    from strix.tools.exploitation.tool import filing_refusal
+
+    # Every agent's: the scan's end is the last chance to file what any of them saw.
+    if unfiled := filing_refusal(ctx, "finish the scan", None):
+        return {"success": False, "error": unfiled}, {}
     if (early := _early_finish_refusal(inner)) is not None:
         return early, {}
     return await asyncio.to_thread(_settle_input_pages, inner, await _fetched_input_pages(ctx))
