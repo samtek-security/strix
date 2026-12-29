@@ -1,5 +1,5 @@
 # Modified by Samtek for Recon. Derived from Apache-2.0 Strix (OmniSecure Inc.). See NOTICE.
-"""The page that shows a form is handed to the proof host, only to one that can read it (recon#5990)."""
+"""The page that shows a form is handed to the proof host, only to one that can read it (recon#5990)."""  # noqa: E501
 
 from __future__ import annotations
 
@@ -32,12 +32,12 @@ class _Older:
     async def observe(
         self,
         *,
-        item_id: str,
-        proof_id: str,
-        render_route: str,
-        session: Any,
-        bundles: Any,
-        form: Any = None,
+        item_id: str,  # noqa: ARG002
+        proof_id: str,  # noqa: ARG002
+        render_route: str,  # noqa: ARG002
+        session: Any,  # noqa: ARG002
+        bundles: Any,  # noqa: ARG002
+        form: Any = None,  # noqa: ARG002
     ) -> Any:
         raise AssertionError("a host that cannot read another page is not asked")
 
@@ -103,7 +103,7 @@ def test_an_over_long_page_address_leaves_the_proof_prepared() -> None:
 
 
 class _Proves:
-    async def observe(self, *, form: Any = None, form_page: str | None = None, **_: Any) -> Any:
+    async def observe(self, *, form: Any = None, form_page: str | None = None, **_: Any) -> Any:  # noqa: ARG002
         return SimpleNamespace(
             render_capture_id="doc-1",
             observation=SimpleNamespace(
