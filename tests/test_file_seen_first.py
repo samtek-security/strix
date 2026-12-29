@@ -47,7 +47,7 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
     monkeypatch.setattr(ex, "_fetch_capture_integrity", capture)
     # What holds is tested here; how often one reason may hold, in test_bounded_refusals.py.
-    monkeypatch.setattr("strix.core.holds.may_hold", lambda _reason: True)
+    monkeypatch.setattr("strix.core.holds.may_hold", lambda *_a, **_k: True)
     ex.hydrate_queue_from_disk(tmp_path)
     set_global_report_state(ReportState("file-seen-first"))
     yield tmp_path

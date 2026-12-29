@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from agents.tool_context import ToolContext
 
 from strix.agents import factory
-from strix.core.holds import HOLD_LIMIT, may_hold
+from strix.core.holds import HOLD_LIMIT, RUN_HOLD_LIMIT, may_hold
 from strix.report import state as report_module
 from strix.tools.coverage.tools import record_coverage
 from strix.tools.exploitation import tool as exploitation
@@ -38,6 +40,30 @@ def test_a_reason_holds_twice_until_something_is_filed_or_judged(
     assert may_hold("classes")
     exploitation._queue["q-0001"] = {"status": "lead"}
     assert [may_hold("pages") for _ in range(3)] == [True, True, False]
+    # A filed report restarts the count too, and deleting it is not progress.
+    state._report_snapshot = [{"id": "vuln-0001"}]
+    assert [may_hold("pages") for _ in range(3)] == [True, True, False]
+    state.run_record["deleted_vulnerability_reports"] = [{"id": "vuln-0001"}]
+    state._report_snapshot = []
+    assert not may_hold("pages")
+    # Other work is another reason, and another holder has its own two.
+    assert may_hold("pages", work="/other")
+    assert may_hold("pages", holder="child")
+
+
+def test_progress_cannot_carry_one_kind_past_the_runs_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state = report_module.ReportState("holds")
+    state._run_dir = tmp_path
+    monkeypatch.setattr(report_module, "_global_report_state", state)
+
+    refused = 0
+    for number in range(40):
+        exploitation._queue[f"q-{number:04d}"] = {"status": "lead"}
+        refused += may_hold("pages")
+    assert refused == RUN_HOLD_LIMIT
+    assert may_hold("classes")
 
 
 _REPORT = {
@@ -70,6 +96,7 @@ async def test_a_run_that_never_files_ends_and_keeps_what_it_saw(
 
     calls = script.seen["Root Agent"]
     assert len(calls) == 1 + HOLD_LIMIT + 1
+    assert report_module.get_global_report_state().run_record["status"] == "completed"
     assert "File what you have seen first" in calls[-1][1]
     [item] = exploitation._queue.values()
     assert item["status"] == "queued"
@@ -133,3 +160,93 @@ async def test_a_stuck_run_takes_fifteen_calls_over_all_its_agents(
     assert [item["status"] for item in exploitation._queue.values()] == ["queued", "queued"]
     pages_record = report_module.get_global_report_state().run_record["input_pages"]
     assert [row["url"] for row in pages_record["untested"]] == ["https://app.example/search"]
+
+
+async def test_filing_between_tries_cannot_keep_a_run_going(
+    scan: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worst case: before every try to finish, the root files something, so the count of two
+    restarts each time, while one seen effect stays unfiled, a class unstarted and a page open."""
+
+    async def pages(_ctx: Any) -> dict[str, Any]:
+        page = {
+            "method": "GET",
+            "url": "https://app.example/search",
+            "input": "form",
+            "excluded": False,
+        }
+        return {"gateway": "one", "one_host": True, "pages": [page], "partial": False}
+
+    monkeypatch.setattr(finish, "_fetched_input_pages", pages)
+    monkeypatch.setattr(
+        factory, "_EXTRA_TOOLS", [exploitation.queue_finding, exploitation.promote_finding]
+    )
+    skip = {
+        "surface": "class-skip",
+        "risk_area": "ssrf",
+        "outcome": "needs_follow_up",
+        "evidence": "self_reported_agent_not_reached",
+    }
+
+    def file_one(number: int) -> list[tuple[str, dict[str, Any]]]:
+        seen = dict(_SEEN[1], title=f"Another {number}", endpoint=f"/other/{number}")
+        lead = {
+            "item_id": f"q-{number:04d}",
+            "status": "lead",
+            "reason": "One answer only.",
+            "cwe": "CWE-639",
+        }
+        return [("queue_finding", seen), ("promote_finding", lead)]
+
+    turns = [_SEEN, (record_coverage.name, skip)]
+    for number in range(2, 60):
+        turns += [*file_one(number), ("finish_scan", _REPORT)]
+    script = _Script({"Root Agent": turns}, {"Root Agent"})
+    await scan(
+        script,
+        run_rules=RULES,
+        options={"max_budget_usd": 100.0},
+        elapsed_budget={"started_at": time.time(), "seconds": 3600},
+    )
+
+    state = report_module.get_global_report_state()
+    assert state.run_record["status"] == "completed"
+    held = state.run_record["holds"]
+    assert {kind: record["total"] for kind, record in held.items()} == {
+        "unfiled": RUN_HOLD_LIMIT,
+        "unstarted_classes": RUN_HOLD_LIMIT,
+        "input_pages": RUN_HOLD_LIMIT,
+    }
+    # Two calls of set-up; then three calls a try, for thirty refused tries and the one that ends.
+    assert len(script.seen["Root Agent"]) == 2 + 3 * (3 * RUN_HOLD_LIMIT + 1)
+    assert exploitation._queue["q-0001"]["seen"]["kept"]
+
+
+async def test_the_third_try_names_what_it_kept_and_later_ones_are_free(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    exploitation.hydrate_queue_from_disk(tmp_path)
+    state = report_module.ReportState("kept")
+    state._run_dir = tmp_path
+    monkeypatch.setattr(report_module, "_global_report_state", state)
+    queue = factory._with_filing_hold(exploitation.queue_finding)
+
+    async def call(agent: str, **more: Any) -> dict[str, Any]:
+        arguments = {"title": "t", "guard_evidence": "g", "minimal_witness": "m", **more}
+        ctx = ToolContext(
+            context={"agent_id": agent}, tool_name=queue.name, tool_call_id="c", tool_arguments="{}"
+        )
+        said: dict[str, Any] = json.loads(await queue.on_invoke_tool(ctx, json.dumps(arguments)))
+        return said
+
+    seen = (await call("child", seen=True))["item_id"]
+    assert not (await call("child"))["success"]
+    assert not (await call("child"))["success"]
+    third = await call("child")
+    assert third["success"]
+    assert third["kept_as_leads"] == [seen]
+    assert "unfiled_seen" not in third
+    assert (await call("child"))["success"]
+    assert "kept_as_leads" not in await call("sibling")

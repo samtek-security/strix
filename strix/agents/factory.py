@@ -735,7 +735,7 @@ _FILING_TOOLS = (
 )
 
 
-def _name_unfiled(ctx: Any, result: Any) -> Any:
+def _name_unfiled(ctx: Any, result: Any, *, run_wide: bool = False) -> Any:
     """A filing tool's answer, naming what still holds the caller and what was kept as a lead
     instead. Every other field passes as is."""
     from strix.tools.exploitation.tool import kept_unfiled, unfiled_seen  # noqa: PLC0415
@@ -744,8 +744,9 @@ def _name_unfiled(ctx: Any, result: Any) -> Any:
     agent_id = inner.get("agent_id") if isinstance(inner, dict) else None
     if not isinstance(agent_id, str):
         return result
-    kept = kept_unfiled(agent_id)
-    held = [item for item in unfiled_seen(agent_id) if item not in kept]
+    whose = None if run_wide else agent_id
+    kept = kept_unfiled(whose)
+    held = sorted(set(unfiled_seen(whose)) - set(kept))
     if not held and not kept:
         return result
     try:
@@ -763,7 +764,8 @@ def _with_filing_hold(tool: FunctionTool) -> FunctionTool:
         filing = tool.on_invoke_tool
 
         async def filed(ctx: Any, raw_input: str) -> Any:
-            return _name_unfiled(ctx, await filing(ctx, raw_input))
+            answer = await filing(ctx, raw_input)
+            return _name_unfiled(ctx, answer, run_wide=tool.name == "finish_scan")
 
         return dataclasses.replace(tool, on_invoke_tool=filed)
     if tool.name not in ("repeat_request", "websocket_probe"):
