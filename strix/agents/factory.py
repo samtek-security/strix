@@ -20,7 +20,7 @@ from agents.sandbox.session.pty_types import PTY_YIELD_TIME_MS_MAX
 from agents.tool import CustomTool, FunctionTool, Tool, default_tool_error_function
 from pydantic import ValidationError
 
-from strix.agents.prompt import render_system_prompt
+from strix.agents.prompt import BASE_INSTRUCTIONS, render_system_prompt
 from strix.config import load_settings
 from strix.config.tool_call_arguments import describe_malformed_arguments, describe_schema_faults
 from strix.core import interception
@@ -1055,6 +1055,7 @@ def build_strix_agent(
 
     agent = SandboxAgent(
         name=name,
+        base_instructions=BASE_INSTRUCTIONS,
         instructions=instructions,
         tools=tools,
         tool_use_behavior=_finish_tool_use_behavior,
