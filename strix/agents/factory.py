@@ -682,10 +682,25 @@ def _annotate_running_non_tty(parsed: dict[str, Any], result: Any) -> Any:
 
 
 _HTTP_CLIENTS = frozenset(
-    "curl wget httpx http https nc ncat sqlmap ffuf nmap nikto websocat agent-browser recon-browser".split()
+    [
+        "curl",
+        "wget",
+        "httpx",
+        "http",
+        "https",
+        "nc",
+        "ncat",
+        "sqlmap",
+        "ffuf",
+        "nmap",
+        "nikto",
+        "websocat",
+        "agent-browser",
+        "recon-browser",
+    ]
 )
-_INTERPRETERS = frozenset("python python3 node bash sh ruby perl".split())
-_PREFIXES = frozenset("sudo env timeout nohup time xargs stdbuf".split())
+_INTERPRETERS = frozenset(["python", "python3", "node", "bash", "sh", "ruby", "perl"])
+_PREFIXES = frozenset(["sudo", "env", "timeout", "nohup", "time", "xargs", "stdbuf"])
 
 
 def _sends_requests(command: str) -> bool:
@@ -693,7 +708,9 @@ def _sends_requests(command: str) -> bool:
     an address another command only reads does not count; a script that hides its target passes."""
     for part in re.split(r"[;|&\n]|\$\(|`", command):
         words = part.split()
-        while words and (words[0] in _PREFIXES or "=" in words[0] or words[0].lstrip("-").isdigit()):
+        while words and (
+            words[0] in _PREFIXES or "=" in words[0] or words[0].lstrip("-").isdigit()
+        ):
             words = words[1:]
         if not words:
             continue
@@ -1139,7 +1156,9 @@ def build_strix_agent(
     tools = [
         _with_function_tool_interception(
             _with_bounded_result(
-                _with_strictness(_with_coerced_arguments(_with_filing_hold(tool)), strict_tool_schemas)
+                _with_strictness(
+                    _with_coerced_arguments(_with_filing_hold(tool)), strict_tool_schemas
+                )
             )
         )
         if isinstance(tool, FunctionTool)

@@ -81,7 +81,12 @@ async def _queue(agent: str, **mark: Any) -> dict[str, Any]:
 
 async def _lead(agent: str, item_id: str) -> None:
     said = await _call(
-        ex.promote_finding, agent, item_id=item_id, status="lead", reason="One answer only.", cwe="CWE-639"
+        ex.promote_finding,
+        agent,
+        item_id=item_id,
+        status="lead",
+        reason="One answer only.",
+        cwe="CWE-639",
     )
     assert said["success"], said
 
@@ -132,7 +137,9 @@ async def test_only_a_verified_exchange_id_is_stored(run: Path) -> None:
         await _queue("child", seen_exchange_id=cited)
 
     stored = (run / "exploitation_queue.json").read_text(encoding="utf-8")
-    assert [(m["seen"]["exchange_id"], m["seen"]["recorded"]) for m in json.loads(stored).values()] == [
+    assert [
+        (m["seen"]["exchange_id"], m["seen"]["recorded"]) for m in json.loads(stored).values()
+    ] == [
         (_RECORDED, True),
         ("", False),
         ("", False),
@@ -142,7 +149,9 @@ async def test_only_a_verified_exchange_id_is_stored(run: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_item_holds_while_its_exchange_is_still_being_read(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_item_holds_while_its_exchange_is_still_being_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     held_meanwhile: list[list[str]] = []
 
     async def slow(_ctx: Any, _request_id: str) -> tuple[str | None, str | None, bool | None]:
@@ -164,7 +173,10 @@ async def test_a_bad_sign_is_refused_and_a_failed_save_keeps_the_hold(
     assert ex.unfiled_seen() == []
     monkeypatch.setattr(ex, "_persist", lambda: False)
 
-    for unsaved in (await _queue("child", seen=True), await _queue("child", seen_exchange_id=_RECORDED)):
+    for unsaved in (
+        await _queue("child", seen=True),
+        await _queue("child", seen_exchange_id=_RECORDED),
+    ):
         assert not unsaved["success"]
         assert unsaved["retriable"]
         assert unsaved["item_id"] in ex.unfiled_seen("child")
@@ -199,7 +211,10 @@ async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Pa
 
     [stored] = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8")).values()
     assert stored["status"] == "queued"
-    assert (stored["seen"]["proof_signal"], stored["seen"]["control_request_id"]) == (sign, _CONTROL)
+    assert (stored["seen"]["proof_signal"], stored["seen"]["control_request_id"]) == (
+        sign,
+        _CONTROL,
+    )
 
     # Filed with exactly what the mark holds, and no record behind the ids: a lead, as ever.
     said = await _call(
@@ -218,8 +233,13 @@ async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Pa
         remediation_steps="Check the loan's owner.",
         counterevidence="One answer only.",
         cvss_breakdown={
-            "attack_vector": "N", "attack_complexity": "L", "privileges_required": "L",
-            "user_interaction": "N", "scope": "U", "confidentiality": "H", "integrity": "N",
+            "attack_vector": "N",
+            "attack_complexity": "L",
+            "privileges_required": "L",
+            "user_interaction": "N",
+            "scope": "U",
+            "confidentiality": "H",
+            "integrity": "N",
             "availability": "N",
         },
         cwe="CWE-639",
@@ -233,7 +253,9 @@ async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Pa
 async def test_after_three_turns_only_the_seen_places_own_requests_go_on() -> None:
     seen = (await _queue("child", endpoint="GET /api/loans/{id}", seen=True))["item_id"]
     context = {"agent_id": "child", "parent_id": "root"}
-    ctx = ToolContext(context=context, tool_name="exec_command", tool_call_id="c", tool_arguments="{}")
+    ctx = ToolContext(
+        context=context, tool_name="exec_command", tool_call_id="c", tool_arguments="{}"
+    )
     elsewhere = json.dumps({"cmd": "curl https://library.example.test/api/renewals/3"})
     control = json.dumps({"cmd": "curl https://library.example.test/api/loans/18"})
 
@@ -255,7 +277,13 @@ async def test_after_three_turns_only_the_seen_places_own_requests_go_on() -> No
         ("exec_command", {"cmd": "curl https://library.example.test/api/loans-archive"}),
         ("exec_command", {"cmd": "curl https://library.example.test/x/api/loans/18"}),
         ("exec_command", {"cmd": f"curl {loans} https://library.example.test/api/renewals"}),
-        ("exec_command", {"cmd": "cd /w && timeout 5 curl https://library.example.test/api/renewals -d /api/loans/1"}),
+        (
+            "exec_command",
+            {
+                "cmd": "cd /w && timeout 5 curl "
+                "https://library.example.test/api/renewals -d /api/loans/1"
+            },
+        ),
         ("exec_command", {"cmd": "python3 probe.py https://library.example.test/api/renewals"}),
     ):
         assert _filing_hold(blocked[0], ctx, json.dumps(blocked[1])) is not None, blocked
@@ -277,7 +305,12 @@ async def test_an_item_that_names_no_place_holds_no_request() -> None:
     await _queue("child", seen=True)
     for _ in range(9):
         ex.note_turn("child")
-    ctx = ToolContext(context={"agent_id": "child"}, tool_name="exec_command", tool_call_id="c", tool_arguments="{}")
+    ctx = ToolContext(
+        context={"agent_id": "child"},
+        tool_name="exec_command",
+        tool_call_id="c",
+        tool_arguments="{}",
+    )
 
     assert _filing_hold("exec_command", ctx, json.dumps({"cmd": "curl /api/renewals"})) is None
 
@@ -286,10 +319,19 @@ async def test_an_item_that_names_no_place_holds_no_request() -> None:
 async def test_a_filing_answer_names_what_still_holds_the_agent() -> None:
     queue = _with_filing_hold(ex.queue_finding)
 
-    said = await _call(queue, "child", title="Loan record", guard_evidence="seen", minimal_witness="GET /x", seen=True)
+    said = await _call(
+        queue,
+        "child",
+        title="Loan record",
+        guard_evidence="seen",
+        minimal_witness="GET /x",
+        seen=True,
+    )
 
     assert said["unfiled_seen"] == [said["item_id"]]
-    assert "unfiled_seen" not in await _call(queue, "sibling", title="t", guard_evidence="g", minimal_witness="m")
+    assert "unfiled_seen" not in await _call(
+        queue, "sibling", title="t", guard_evidence="g", minimal_witness="m"
+    )
 
 
 @pytest.mark.asyncio
@@ -307,7 +349,9 @@ async def test_the_runs_own_hook_counts_turns_and_they_outlive_a_reload(run: Pat
 
 
 @pytest.mark.asyncio
-async def test_the_wrapped_tools_themselves_refuse_and_the_hold_outlives_a_reload(run: Path) -> None:
+async def test_the_wrapped_tools_themselves_refuse_and_the_hold_outlives_a_reload(
+    run: Path,
+) -> None:
     seen = (await _queue("child", endpoint="/api/loans/17", seen=True))["item_id"]
     for _ in range(4):
         ex.note_turn("child")
@@ -315,14 +359,16 @@ async def test_the_wrapped_tools_themselves_refuse_and_the_hold_outlives_a_reloa
     assert ex.unfiled_seen("child") == [seen]
 
     replay = await _call(_with_filing_hold(repeat_request), "child", request_id="7")
-    probe = await _call(_with_filing_hold(websocket_probe), "child", url="wss://library.example.test/feed")
+    probe = await _call(
+        _with_filing_hold(websocket_probe), "child", url="wss://library.example.test/feed"
+    )
 
     for refused in (replay, probe):
         assert seen in refused["error"]
 
 
 @pytest.mark.asyncio
-async def test_every_filing_tools_answer_names_what_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_every_filing_tools_answer_names_what_holds() -> None:
     seen = (await _queue("child", seen=True))["item_id"]
 
     async def answered(_ctx: Any, _raw: str) -> str:

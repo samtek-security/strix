@@ -42,7 +42,7 @@ VALIDATES_TAG = "validates"
 
 
 def _filing_refusal(ctx: RunContextWrapper, action: str, agent_id: Any) -> str | None:
-    from strix.tools.exploitation.tool import filing_refusal
+    from strix.tools.exploitation.tool import filing_refusal  # noqa: PLC0415
 
     return filing_refusal(ctx, action, agent_id) if isinstance(agent_id, str) else None
 
@@ -764,7 +764,7 @@ async def _continuation(
 
 
 @function_tool(timeout=120)
-async def create_agent(  # noqa: PLR0911, PLR0917
+async def create_agent(  # noqa: PLR0911, PLR0912, PLR0917
     ctx: RunContextWrapper,
     name: str,
     task: str,
