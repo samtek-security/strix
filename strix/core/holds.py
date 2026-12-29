@@ -33,11 +33,11 @@ def may_hold(kind: str, *, holder: str = "", work: str = "", already: int = 0) -
         done = _done()
         record = state.run_record.setdefault(_RECORD_KEY, {})
         kind_record = record.setdefault(kind, {"total": already, "held": {}})
-        held = kind_record["held"].get(holder)
-        if held is None:
-            count = already
-        else:
-            count = held["count"] if (held["work"], held["done"]) == (work, done) else 0
+        # A holder first met starts at what the run had recorded, from here on as any other.
+        held = kind_record["held"].setdefault(
+            holder, {"count": already, "work": work, "done": done}
+        )
+        count = held["count"] if (held["work"], held["done"]) == (work, done) else 0
         if count >= HOLD_LIMIT or kind_record["total"] >= RUN_HOLD_LIMIT:
             return False
         kind_record["held"][holder] = {"count": count + 1, "work": work, "done": done}

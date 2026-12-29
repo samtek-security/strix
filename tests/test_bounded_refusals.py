@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from agents.tool_context import ToolContext
 
 from strix.agents import factory
+from strix.core.agents import AgentCoordinator
 from strix.core.holds import HOLD_LIMIT, RUN_HOLD_LIMIT, may_hold
 from strix.report import state as report_module
+from strix.tools.agents_graph.tools import create_agent
 from strix.tools.coverage.tools import record_coverage
 from strix.tools.exploitation import tool as exploitation
 from strix.tools.finish import tool as finish
@@ -156,6 +160,7 @@ async def test_a_stuck_run_takes_fifteen_calls_over_all_its_agents(
     # The child: what it saw, two refusals, gone. The root: four calls of set-up, then two
     # refusals each for the unfiled effect, the class and the page, and the call that ends it.
     assert calls == {"Root Agent": 4 + 3 * HOLD_LIMIT + 1, "worker": 1 + HOLD_LIMIT + 1}
+    assert report_module.get_global_report_state().run_record["status"] == "completed"
     assert sum(calls.values()) == 15
     assert [item["status"] for item in exploitation._queue.values()] == ["queued", "queued"]
     pages_record = report_module.get_global_report_state().run_record["input_pages"]
@@ -250,3 +255,78 @@ async def test_the_third_try_names_what_it_kept_and_later_ones_are_free(
     assert "unfiled_seen" not in third
     assert (await call("child"))["success"]
     assert "kept_as_leads" not in await call("sibling")
+
+
+@pytest.fixture
+def run_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    monkeypatch.chdir(tmp_path)
+    exploitation.hydrate_queue_from_disk(tmp_path)
+    state = report_module.ReportState("kept")
+    state._run_dir = tmp_path
+    monkeypatch.setattr(report_module, "_global_report_state", state)
+    return state
+
+
+def _seen_item(agent: str, *, kept: bool = False) -> dict[str, Any]:
+    mark = {"agent": agent, "kept": kept} if kept else {"agent": agent}
+    return {"status": "queued", "seen": mark}
+
+
+@pytest.mark.usefixtures("run_state")
+def test_the_answer_keeps_held_and_kept_apart() -> None:
+    exploitation._queue["q-0001"] = _seen_item("child", kept=True)
+    exploitation._queue["q-0002"] = _seen_item("child")
+    exploitation._queue["q-0003"] = _seen_item("sibling", kept=True)
+    ctx = SimpleNamespace(context={"agent_id": "root"})
+    child = SimpleNamespace(context={"agent_id": "child"})
+
+    own = json.loads(factory._name_unfiled(child, json.dumps({"success": True, "n": 1})))
+    assert own == {"success": True, "n": 1, "unfiled_seen": ["q-0002"], "kept_as_leads": ["q-0001"]}
+    everyone = json.loads(factory._name_unfiled(ctx, json.dumps({"success": True}), run_wide=True))
+    assert everyone["unfiled_seen"] == ["q-0002"]
+    assert everyone["kept_as_leads"] == ["q-0001", "q-0003"]
+
+
+@pytest.mark.usefixtures("run_state")
+@pytest.mark.parametrize("broken", [lambda: False, lambda: (_ for _ in ()).throw(OSError("full"))])
+def test_nothing_is_called_kept_that_was_not_saved(
+    monkeypatch: pytest.MonkeyPatch, broken: Any
+) -> None:
+    exploitation._queue["q-0001"] = _seen_item("child")
+    monkeypatch.setattr(exploitation, "_persist", broken)
+    ctx = SimpleNamespace(context={})
+    for _ in range(HOLD_LIMIT):
+        assert exploitation.filing_refusal(ctx, "finish", "child")
+    with contextlib.suppress(OSError):
+        assert "could not be saved" in str(exploitation.filing_refusal(ctx, "finish", "child"))
+    assert "kept" not in exploitation._queue["q-0001"]["seen"]
+
+
+@pytest.mark.usefixtures("run_state")
+def test_a_count_recorded_before_restarts_when_something_is_filed() -> None:
+    assert not may_hold("input_pages", already=HOLD_LIMIT)
+    exploitation._queue["q-0001"] = {"status": "lead"}
+    assert may_hold("input_pages", already=HOLD_LIMIT)
+
+
+@pytest.mark.usefixtures("run_state")
+async def test_the_third_new_agent_is_let_through() -> None:
+    exploitation._queue["q-0001"] = _seen_item("child")
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "root", None)
+    await coordinator.register("child", "child", parent_id="root")
+
+    async def spawn(**_kwargs: Any) -> dict[str, Any]:
+        return {"success": True, "agent_id": "new"}
+
+    context = {"agent_id": "child", "parent_id": "root", "coordinator": coordinator}
+    ctx = ToolContext(
+        context={**context, "spawn_child_agent": spawn},
+        tool_name="create_agent",
+        tool_call_id="c",
+        tool_arguments="{}",
+    )
+    arguments = json.dumps({"name": "next", "task": "Look."})
+    said = [json.loads(await create_agent.on_invoke_tool(ctx, arguments)) for _ in range(4)]
+
+    assert [answer["success"] for answer in said] == [False, False, True, True]
