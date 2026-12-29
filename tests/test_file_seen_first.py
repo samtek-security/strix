@@ -127,3 +127,46 @@ async def test_an_unmarked_item_changes_nothing() -> None:
     assert (await _queue("child"))["success"]
     assert (await _queue("child"))["success"]
     assert ex.unfiled_seen() == []
+
+
+@pytest.mark.asyncio
+async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Path) -> None:
+    sign = {"body_marker": "member 4211"}
+    queued = await _queue(
+        "child",
+        endpoint="/api/loans/17",
+        seen_exchange_id="cap-9999",
+        seen_proof_signal=sign,
+        seen_control_request_id="cap-9998",
+    )
+
+    [stored] = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8")).values()
+    assert stored["status"] == "queued"
+    assert (stored["seen"]["proof_signal"], stored["seen"]["control_request_id"]) == (sign, "cap-9998")
+
+    # Filed with exactly what the mark holds, and no record behind the ids: a lead, as ever.
+    said = await _call(
+        ex.promote_finding,
+        "child",
+        item_id=queued["item_id"],
+        status="exploited",
+        caido_request_id="cap-9999",
+        control_request_id="cap-9998",
+        proof_signal=sign,
+        request="GET /api/loans/17 HTTP/1.1",
+        response="HTTP/1.1 200 OK\n\nmember 4211",
+        impact="Another member's loans are read.",
+        technical_analysis="The loan id is not checked against the member.",
+        poc_script_code="curl https://library.example.test/api/loans/17",
+        remediation_steps="Check the loan's owner.",
+        counterevidence="One answer only.",
+        cvss_breakdown={
+            "attack_vector": "N", "attack_complexity": "L", "privileges_required": "L",
+            "user_interaction": "N", "scope": "U", "confidentiality": "H", "integrity": "N",
+            "availability": "N",
+        },
+        cwe="CWE-639",
+    )
+    assert said["success"], said
+    [stored] = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8")).values()
+    assert stored["status"] == "lead"
