@@ -137,3 +137,14 @@ def test_the_record_says_which_way_the_form_was_checked(way: str, said: str) -> 
     item = ex._queue["q-1"]
     assert item["browser_proof"]["form_compared"] == way
     assert said in bp.browser_proof_summary(item)
+
+
+def test_any_other_word_from_the_host_is_not_kept() -> None:
+    class _Leaks(_Proves):
+        async def observe(self, *, form: Any = None, form_page: str | None = None, **_: Any) -> Any:
+            result = await super().observe(form=form, form_page=form_page)
+            result.observation.form_compared = "token=s3cret"
+            return result
+
+    assert _observe(_Leaks())["outcome"] == "proved"
+    assert "form_compared" not in ex._queue["q-1"]["browser_proof"]
