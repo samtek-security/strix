@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from agents.tool_context import ToolContext
 
+from strix.agents.factory import _filing_hold
 from strix.core.agents import AgentCoordinator
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.agents_graph.tools import agent_finish, create_agent
@@ -170,3 +171,34 @@ async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Pa
     assert said["success"], said
     [stored] = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8")).values()
     assert stored["status"] == "lead"
+
+
+@pytest.mark.asyncio
+async def test_after_three_turns_only_the_seen_places_own_requests_go_on() -> None:
+    seen = (await _queue("child", endpoint="GET /api/loans/{id}", seen=True))["item_id"]
+    context = {"agent_id": "child", "parent_id": "root"}
+    ctx = ToolContext(context=context, tool_name="exec_command", tool_call_id="c", tool_arguments="{}")
+    elsewhere = json.dumps({"cmd": "curl https://library.example.test/api/renewals/3"})
+    control = json.dumps({"cmd": "curl https://library.example.test/api/loans/18"})
+
+    for _ in range(3):
+        ex.note_turn("child")
+        assert _filing_hold("exec_command", ctx, elsewhere) is None
+    ex.note_turn("child")
+
+    assert seen in (_filing_hold("exec_command", ctx, elsewhere) or "")
+    assert _filing_hold("exec_command", ctx, control) is None
+    assert _filing_hold("repeat_request", ctx, json.dumps({"request_id": "cap-0042"})) is None
+    assert _filing_hold("write_stdin", ctx, json.dumps({"chars": ""})) is None
+    await _lead("child", seen)
+    assert _filing_hold("exec_command", ctx, elsewhere) is None
+
+
+@pytest.mark.asyncio
+async def test_an_item_that_names_no_place_holds_no_request() -> None:
+    await _queue("child", seen=True)
+    for _ in range(9):
+        ex.note_turn("child")
+    ctx = ToolContext(context={"agent_id": "child"}, tool_name="exec_command", tool_call_id="c", tool_arguments="{}")
+
+    assert _filing_hold("exec_command", ctx, json.dumps({"cmd": "curl /api/renewals"})) is None

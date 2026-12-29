@@ -681,6 +681,38 @@ def _annotate_running_non_tty(parsed: dict[str, Any], result: Any) -> Any:
     return f"{result[: header.end()]}{notice}\n{result[header.end() :]}"
 
 
+def _filing_hold(tool_name: str, ctx: Any, raw_input: str) -> str | None:
+    """The refusal of a call that would test elsewhere while something seen is unfiled."""
+    from strix.tools.exploitation.tool import test_refusal  # noqa: PLC0415
+
+    try:
+        args = json.loads(raw_input)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(args, dict):
+        return None
+    if tool_name == "write_stdin" and not args.get("chars"):
+        return None  # reading a running command's output
+    if tool_name == "repeat_request":
+        # Without a new address it repeats a recorded request: how a control is sent.
+        url = (args.get("modifications") or {}).get("url")
+        return test_refusal(ctx, str(url)) if url else None
+    return test_refusal(ctx, raw_input)
+
+
+def _with_filing_hold(tool: FunctionTool) -> FunctionTool:
+    if tool.name not in ("repeat_request", "websocket_probe"):
+        return tool
+    invoke_tool = tool.on_invoke_tool
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        if refusal := _filing_hold(tool.name, ctx, raw_input):
+            return json.dumps({"success": False, "error": refusal})
+        return await invoke_tool(ctx, raw_input)
+
+    return dataclasses.replace(tool, on_invoke_tool=invoke)
+
+
 def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
     invoke_tool = tool.on_invoke_tool
     tool.description = f"{tool.description.rstrip()} {_EXEC_COMMAND_DESCRIPTION_NOTE}"
@@ -695,6 +727,8 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 parsed["shell"] = "bash"
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+        if refusal := _filing_hold("exec_command", ctx, raw_input):
+            return refusal
         try:
             result = await invoke_tool(ctx, raw_input)
         except ValidationError as exc:
@@ -727,6 +761,8 @@ def _wrap_write_stdin(tool: FunctionTool) -> FunctionTool:
                 parsed["chars"] = _decode_chars_escape(parsed["chars"])
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+        if refusal := _filing_hold("write_stdin", ctx, raw_input):
+            return refusal
         try:
             return with_registration_reminder(await invoke_tool(ctx, raw_input))
         except ValidationError as exc:
@@ -1036,7 +1072,7 @@ def build_strix_agent(
     tools = [
         _with_function_tool_interception(
             _with_bounded_result(
-                _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+                _with_strictness(_with_coerced_arguments(_with_filing_hold(tool)), strict_tool_schemas)
             )
         )
         if isinstance(tool, FunctionTool)
