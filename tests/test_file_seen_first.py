@@ -5,6 +5,7 @@ The application here is made up: a library's loan system.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -19,6 +20,8 @@ from strix.report.state import ReportState, set_global_report_state
 from strix.tools.agents_graph.tools import agent_finish, create_agent
 from strix.tools.exploitation import tool as ex
 from strix.tools.finish.tool import _open_work
+from strix.tools.proxy.tools import repeat_request, websocket_probe
+from strix.tools.reporting.tool import create_vulnerability_report
 
 
 if TYPE_CHECKING:
@@ -151,17 +154,27 @@ async def test_the_item_holds_while_its_exchange_is_still_being_read(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_mark_that_cannot_be_saved_or_read_as_a_sign_is_refused(
+async def test_a_bad_sign_is_refused_and_a_failed_save_keeps_the_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bad = await _queue("child", seen=True, seen_proof_signal={"password": "hunter2"})
     assert not bad["success"]
-    monkeypatch.setattr(ex, "_persist", lambda: False)
-    unsaved = await _queue("child", seen=True)
-
-    assert not unsaved["success"]
-    assert unsaved["retriable"]
     assert ex.unfiled_seen() == []
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+
+    for unsaved in (await _queue("child", seen=True), await _queue("child", seen_exchange_id=_RECORDED)):
+        assert not unsaved["success"]
+        assert unsaved["retriable"]
+        assert unsaved["item_id"] in ex.unfiled_seen("child")
+
+
+@pytest.mark.asyncio
+async def test_the_answer_says_which_ids_were_not_kept(run: Path) -> None:
+    said = await _queue("child", seen_exchange_id=_BROKEN, seen_control_request_id="x" * 500)
+
+    assert "seen_exchange_id, seen_control_request_id" in said["note"]
+    [stored] = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8")).values()
+    assert stored["seen"]["integrity_failed"]
 
 
 @pytest.mark.asyncio
@@ -229,18 +242,28 @@ async def test_after_three_turns_only_the_seen_places_own_requests_go_on() -> No
 
     assert seen in (_filing_hold("exec_command", ctx, elsewhere) or "")
     assert _filing_hold("exec_command", ctx, control) is None
-    # A replay of another exchange is a new test; a local command and a key press are not.
+    # A replay has to name the held place; local reading and a key press are free.
+    loans = "https://library.example.test/api/loans/18"
     for blocked in (
-        ("repeat_request", {"request_id": "7"}),
+        ("repeat_request", {"request_id": _RECORDED}),
         ("repeat_request", {"request_id": "7", "modifications": "no object"}),
+        ("repeat_request", {"request_id": "7", "modifications": {"url": "/api/renewals/3"}}),
         ("websocket_probe", {"url": "wss://library.example.test/feed"}),
+        ("write_stdin", {"chars": "curl https://library.example.test/api/renewals\n"}),
         ("exec_command", {"cmd": "curl https://library.example.test/api/loans-archive"}),
+        ("exec_command", {"cmd": "curl https://library.example.test/x/api/loans/18"}),
+        ("exec_command", {"cmd": f"curl {loans} https://library.example.test/api/renewals"}),
+        ("exec_command", {"cmd": "cd /w && timeout 5 curl https://library.example.test/api/renewals -d /api/loans/1"}),
+        ("exec_command", {"cmd": "python3 probe.py https://library.example.test/api/renewals"}),
     ):
         assert _filing_hold(blocked[0], ctx, json.dumps(blocked[1])) is not None, blocked
     for free in (
+        ("repeat_request", {"request_id": "7", "modifications": {"url": loans}}),
         ("write_stdin", {"chars": ""}),
         ("write_stdin", {"chars": "\x03"}),
         ("exec_command", {"cmd": "ls -la"}),
+        ("exec_command", {"cmd": "grep curl notes.txt"}),
+        ("exec_command", {"cmd": "cat https-notes.md | head"}),
     ):
         assert _filing_hold(free[0], ctx, json.dumps(free[1])) is None, free
     await _lead("child", seen)
@@ -279,3 +302,43 @@ async def test_the_runs_own_hook_counts_turns_and_they_outlive_a_reload(run: Pat
     ex.hydrate_queue_from_disk(run)
 
     assert [item["seen"]["turns"] for item in ex._queue.values()] == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_the_wrapped_tools_themselves_refuse_and_the_hold_outlives_a_reload(run: Path) -> None:
+    seen = (await _queue("child", endpoint="/api/loans/17", seen=True))["item_id"]
+    for _ in range(4):
+        ex.note_turn("child")
+    ex.hydrate_queue_from_disk(run)
+    assert ex.unfiled_seen("child") == [seen]
+
+    replay = await _call(_with_filing_hold(repeat_request), "child", request_id="7")
+    probe = await _call(_with_filing_hold(websocket_probe), "child", url="wss://library.example.test/feed")
+
+    for refused in (replay, probe):
+        assert seen in refused["error"]
+
+
+@pytest.mark.asyncio
+async def test_every_filing_tools_answer_names_what_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = (await _queue("child", seen=True))["item_id"]
+
+    async def answered(_ctx: Any, _raw: str) -> str:
+        return json.dumps({"success": True, "check": {"ok": False}})
+
+    for tool in (ex.promote_finding, create_vulnerability_report):
+        stub = dataclasses.replace(tool, on_invoke_tool=answered)
+        said = await _call(_with_filing_hold(stub), "child")
+        assert said == {"success": True, "check": {"ok": False}, "unfiled_seen": [seen]}
+
+
+@pytest.mark.asyncio
+async def test_the_hold_ends_only_at_the_wind_down_and_never_stops_a_validator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = (await _queue("child", seen=True))["item_id"]
+    validator = await _call(create_agent, "child", name="Check", task="Check it.", validates=seen)
+    assert "File what you have seen first" not in validator.get("error", "")
+
+    monkeypatch.setattr("strix.core.pacing.scan_progress", lambda _inner: {"spend": 0.5})
+    assert not (await _queue("child"))["success"]
