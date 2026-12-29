@@ -681,6 +681,11 @@ def _annotate_running_non_tty(parsed: dict[str, Any], result: Any) -> Any:
     return f"{result[: header.end()]}{notice}\n{result[header.end() :]}"
 
 
+_SENDS_REQUESTS = re.compile(
+    r"https?://|wss?://|\b(curl|wget|httpx|nc|ncat|sqlmap|ffuf|nmap|nikto|websocat|agent-browser|recon-browser)\b"
+)
+
+
 def _filing_hold(tool_name: str, ctx: Any, raw_input: str) -> str | None:
     """The refusal of a call that would test elsewhere while something seen is unfiled."""
     from strix.tools.exploitation.tool import test_refusal  # noqa: PLC0415
@@ -691,13 +696,16 @@ def _filing_hold(tool_name: str, ctx: Any, raw_input: str) -> str | None:
         return None
     if not isinstance(args, dict):
         return None
-    if tool_name == "write_stdin" and not args.get("chars"):
-        return None  # reading a running command's output
     if tool_name == "repeat_request":
-        # Without a new address it repeats a recorded request: how a control is sent.
-        url = (args.get("modifications") or {}).get("url")
-        return test_refusal(ctx, str(url)) if url else None
-    return test_refusal(ctx, raw_input)
+        # Without a new address it sends a recorded request again: free for a held item's own.
+        changes = args.get("modifications")
+        url = changes.get("url") if isinstance(changes, dict) else None
+        return test_refusal(ctx, str(url or args.get("request_id") or ""))
+    # A local command and a key press test nothing. A script that hides its target passes.
+    sent = str(args.get("cmd") or args.get("chars") or args.get("url") or raw_input)
+    if tool_name != "websocket_probe" and not _SENDS_REQUESTS.search(sent):
+        return None
+    return test_refusal(ctx, sent)
 
 
 _FILING_TOOLS = ("queue_finding", "promote_finding", "create_vulnerability_report")

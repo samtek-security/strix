@@ -6,6 +6,7 @@ The application here is made up: a library's loan system.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -13,6 +14,7 @@ from agents.tool_context import ToolContext
 
 from strix.agents.factory import _filing_hold, _with_filing_hold
 from strix.core.agents import AgentCoordinator
+from strix.core.hooks import ReportUsageHooks
 from strix.report.state import ReportState, set_global_report_state
 from strix.tools.agents_graph.tools import agent_finish, create_agent
 from strix.tools.exploitation import tool as ex
@@ -24,13 +26,21 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+_RECORDED = "gw-ab-" + "0" * 32
+_CONTROL = "gw-ab-" + "1" * 32
+_BROKEN = "gw-ab-" + "2" * 32
+_UNKNOWN = "gw-ab-" + "9" * 32
+
+
 @pytest.fixture(autouse=True)
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("STRIX_TELEMETRY", "0")
 
     async def capture(_ctx: Any, request_id: str) -> tuple[str | None, str | None, bool | None]:
-        return ("a" * 64, None, True) if request_id == "cap-0042" else (None, None, None)
+        if request_id in (_RECORDED, _CONTROL):
+            return ("a" * 64, None, True)
+        return ("b" * 64, None, False) if request_id == _BROKEN else (None, None, None)
 
     monkeypatch.setattr(ex, "_fetch_capture_integrity", capture)
     ex.hydrate_queue_from_disk(tmp_path)
@@ -112,15 +122,46 @@ async def test_a_run_that_is_winding_down_is_not_held(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
-async def test_the_mark_says_whether_the_record_holds_the_exchange(run: Path) -> None:
-    await _queue("child", seen_exchange_id="cap-0042")
-    await _queue("child", seen_exchange_id="cap-9999")
+async def test_only_a_verified_exchange_id_is_stored(run: Path) -> None:
+    for cited in (_RECORDED, _UNKNOWN, _BROKEN, "member 4211, card 9"):
+        await _queue("child", seen_exchange_id=cited)
 
-    stored = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8"))
-    assert [item["seen"] for item in stored.values()] == [
-        {"agent": "child", "exchange_id": "cap-0042", "recorded": True},
-        {"agent": "child", "exchange_id": "cap-9999", "recorded": False},
+    stored = (run / "exploitation_queue.json").read_text(encoding="utf-8")
+    assert [(m["seen"]["exchange_id"], m["seen"]["recorded"]) for m in json.loads(stored).values()] == [
+        (_RECORDED, True),
+        ("", False),
+        ("", False),
+        ("", False),
     ]
+    assert "member 4211" not in stored
+
+
+@pytest.mark.asyncio
+async def test_the_item_holds_while_its_exchange_is_still_being_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    held_meanwhile: list[list[str]] = []
+
+    async def slow(_ctx: Any, _request_id: str) -> tuple[str | None, str | None, bool | None]:
+        held_meanwhile.append(ex.unfiled_seen("child"))
+        return (None, None, None)
+
+    monkeypatch.setattr(ex, "_fetch_capture_integrity", slow)
+    item_id = (await _queue("child", seen_exchange_id=_RECORDED))["item_id"]
+
+    assert held_meanwhile == [[item_id]]
+
+
+@pytest.mark.asyncio
+async def test_a_mark_that_cannot_be_saved_or_read_as_a_sign_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bad = await _queue("child", seen=True, seen_proof_signal={"password": "hunter2"})
+    assert not bad["success"]
+    monkeypatch.setattr(ex, "_persist", lambda: False)
+    unsaved = await _queue("child", seen=True)
+
+    assert not unsaved["success"]
+    assert unsaved["retriable"]
+    assert ex.unfiled_seen() == []
 
 
 @pytest.mark.asyncio
@@ -136,14 +177,14 @@ async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Pa
     queued = await _queue(
         "child",
         endpoint="/api/loans/17",
-        seen_exchange_id="cap-9999",
+        seen_exchange_id=_RECORDED,
         seen_proof_signal=sign,
-        seen_control_request_id="cap-9998",
+        seen_control_request_id=_CONTROL,
     )
 
     [stored] = json.loads((run / "exploitation_queue.json").read_text(encoding="utf-8")).values()
     assert stored["status"] == "queued"
-    assert (stored["seen"]["proof_signal"], stored["seen"]["control_request_id"]) == (sign, "cap-9998")
+    assert (stored["seen"]["proof_signal"], stored["seen"]["control_request_id"]) == (sign, _CONTROL)
 
     # Filed with exactly what the mark holds, and no record behind the ids: a lead, as ever.
     said = await _call(
@@ -151,8 +192,8 @@ async def test_a_mark_with_a_sign_and_a_control_proves_nothing_by_itself(run: Pa
         "child",
         item_id=queued["item_id"],
         status="exploited",
-        caido_request_id="cap-9999",
-        control_request_id="cap-9998",
+        caido_request_id=_UNKNOWN,
+        control_request_id=_UNKNOWN,
         proof_signal=sign,
         request="GET /api/loans/17 HTTP/1.1",
         response="HTTP/1.1 200 OK\n\nmember 4211",
@@ -188,8 +229,20 @@ async def test_after_three_turns_only_the_seen_places_own_requests_go_on() -> No
 
     assert seen in (_filing_hold("exec_command", ctx, elsewhere) or "")
     assert _filing_hold("exec_command", ctx, control) is None
-    assert _filing_hold("repeat_request", ctx, json.dumps({"request_id": "cap-0042"})) is None
-    assert _filing_hold("write_stdin", ctx, json.dumps({"chars": ""})) is None
+    # A replay of another exchange is a new test; a local command and a key press are not.
+    for blocked in (
+        ("repeat_request", {"request_id": "7"}),
+        ("repeat_request", {"request_id": "7", "modifications": "no object"}),
+        ("websocket_probe", {"url": "wss://library.example.test/feed"}),
+        ("exec_command", {"cmd": "curl https://library.example.test/api/loans-archive"}),
+    ):
+        assert _filing_hold(blocked[0], ctx, json.dumps(blocked[1])) is not None, blocked
+    for free in (
+        ("write_stdin", {"chars": ""}),
+        ("write_stdin", {"chars": "\x03"}),
+        ("exec_command", {"cmd": "ls -la"}),
+    ):
+        assert _filing_hold(free[0], ctx, json.dumps(free[1])) is None, free
     await _lead("child", seen)
     assert _filing_hold("exec_command", ctx, elsewhere) is None
 
@@ -212,3 +265,17 @@ async def test_a_filing_answer_names_what_still_holds_the_agent() -> None:
 
     assert said["unfiled_seen"] == [said["item_id"]]
     assert "unfiled_seen" not in await _call(queue, "sibling", title="t", guard_evidence="g", minimal_witness="m")
+
+
+@pytest.mark.asyncio
+async def test_the_runs_own_hook_counts_turns_and_they_outlive_a_reload(run: Path) -> None:
+    await _queue("child", endpoint="https://[", seen=True)
+    await _queue("child", endpoint="/api/loans/17", seen=True)
+    hooks = ReportUsageHooks(model="m")
+    context = SimpleNamespace(context={"agent_id": "child"})
+    reply = SimpleNamespace(usage=None)
+
+    await hooks.on_llm_end(context, SimpleNamespace(name="a"), reply)
+    ex.hydrate_queue_from_disk(run)
+
+    assert [item["seen"]["turns"] for item in ex._queue.values()] == [1, 1]
